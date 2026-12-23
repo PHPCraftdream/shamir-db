@@ -31,7 +31,7 @@ You are an engineer on **S.H.A.M.I.R.** — a production-grade, self-contained, 
 `crates/client/shamir-client-ts` (pure TypeScript, no `Cargo.toml` — kept out so the
 `crates/*/*` glob doesn't try to load it). Crates live in layer folders
 `crates/<group>/<crate>/` (names do not change; at most 7 crates per group). The
-default workspace ships **41 crates** (including the `shamir-client-node`
+default workspace ships **43 crates** (including the `shamir-client-node`
 napi-rs binding, a regular member; MSVC-only on Windows) plus the vendored
 `vendor/hnsw_rs` member:
 
@@ -41,9 +41,9 @@ napi-rs binding, a regular member; MSVC-only on Windows) plus the vendored
 | `storage` | `shamir-storage`, `shamir-wal`, `shamir-tx` |
 | `query` | `shamir-query-types`, `shamir-query-builder`, `shamir-query-builder-macros`, `shamir-funclib`, `shamir-wire-derive` |
 | `index` | `shamir-index-core`, `shamir-index`, `shamir-vector` |
-| `engine` | `shamir-engine`, `shamir-engine-repo`, `shamir-engine-table`, `shamir-engine-query`, `shamir-engine-validator`, `shamir-db` |
+| `engine` | `shamir-engine`, `shamir-engine-repo`, `shamir-engine-table`, `shamir-engine-tx`, `shamir-engine-query`, `shamir-engine-validator`, `shamir-db` |
 | `wasm` | `shamir-wasm-host`, `shamir-wasm-admission`, `shamir-lang`, `shamir-sdk`, `shamir-sdk-macros` |
-| `net` | `shamir-connect`, `shamir-transport-ipc`, `shamir-transport-tcp`, `shamir-transport-ws` |
+| `net` | `shamir-connect`, `shamir-transport-http`, `shamir-transport-ipc`, `shamir-transport-tcp`, `shamir-transport-ws` |
 | `server` | `shamir-server`, `shamir-server-security`, `shamir-sync` |
 | `client` | `shamir-client`, `shamir-client-node` (and the TypeScript package `shamir-client-ts`) |
 | `devtools` | `shamir-bench-utils`, `shamir-test-diag`, `shamir-e2e`, `shamir-scram-test-support` |
@@ -203,7 +203,7 @@ post-change runs.
 **Rule.** Always run benchmarks with a dedicated target directory:
 
 ```
-CARGO_TARGET_DIR=D:\dev\rust\.cargo-target-bench \
+CARGO_TARGET_DIR=../.cargo-target-bench \
   cargo bench -p <crate> --bench <name>
 ```
 
@@ -262,7 +262,7 @@ cargo tl -p shamir-tx                      # one-crate lib
 
 ```
 ./scripts/test.sh @tx                      # shamir-tx
-./scripts/test.sh @engine                  # shamir-engine + shamir-engine-query + shamir-engine-validator
+./scripts/test.sh @engine                  # shamir-engine + repo, table, tx, query, validator crates
 ./scripts/test.sh @oracle                  # tx + engine (Version Oracle area)
 ./scripts/test.sh @types                   # shamir-types + shamir-collections
 ./scripts/test.sh @storage                 # shamir-storage + shamir-wal
@@ -391,10 +391,10 @@ without Criterion's adaptive sampling.
 ```
 # Standard invocation, isolated target dir so it doesn't invalidate
 # test/clippy's incremental cache:
-CARGO_TARGET_DIR=D:\dev\rust\.cargo-target-bench cargo bench -p <crate> --bench <name>
+CARGO_TARGET_DIR=../.cargo-target-bench cargo bench -p <crate> --bench <name>
 
 # Release-profile signal (slower build, tighter numbers):
-CARGO_TARGET_DIR=D:\dev\rust\.cargo-target-bench cargo bench -p <crate> --bench <name> --profile=release
+CARGO_TARGET_DIR=../.cargo-target-bench cargo bench -p <crate> --bench <name> --profile=release
 ```
 
 ---
@@ -461,6 +461,7 @@ CI is segmented into two tiers to keep the shared runner pool responsive
 * **test-build — the compile budget, split from the run.** The full matrix
   compiles selected lib test binaries once per OS in `test-build`, then packs
   them for the lib `test` job. Integration builds its selected targets in place.
+  Windows runs that archive on two machines (`--partition hash:<n>/2`).
 * **Alert rules.** The composite action `.github/actions/alert-rules` runs
   `promtool check rules` over `deploy/alerts/*.rules.yml` from a digest-pinned
   `prom/prometheus` image in the `fast` and `fmt` jobs, only when
@@ -568,12 +569,12 @@ and `#[ignore]` changes are never declarable**.
 * `rustdoc` (full tier; mirrored in the fast tier when `shamir-engine` is
   affected) — `cargo doc -p shamir-engine --no-deps --document-private-items
   --locked` with broken/private intra-doc links promoted to errors, once with
-  default features and once with `--no-default-features`; also documents `shamir-engine-query`, `shamir-engine-validator`, `shamir-engine-repo` and `shamir-engine-table` with and without `test-util`. Docs are code.
+  default features and once with `--no-default-features`; also documents `shamir-engine-query`, `shamir-engine-validator`, `shamir-engine-repo`, `shamir-engine-table` and `shamir-engine-tx` with and without `test-util`. Docs are code.
 * `engine-features` / `engine-features-fast` — isolated `-p shamir-engine`
   feature cells (check + clippy per cell), each asserting via
   `scripts/ci/gates/features_matrix_check.py` that the ENABLED feature set
   matches the cell exactly, so "no defaults" is proven, not just labelled.
-  The full matrix also checks isolated query-, validator-, repo- and table-crate features. Fast tier runs cells 1 and 5 on ubuntu, plus the table crate's two lib cells, drafts only.
+  The full matrix also checks isolated query-, validator-, repo-, table- and tx-crate features. Fast tier runs cells 1 and 5 on ubuntu, plus the table and tx crates' two lib cells each, drafts only.
 * `loom-model` discovery — fails before running when
   `cargo nextest list -E 'test(loom_model)'` finds zero tests (plus
   `--no-tests=fail` at run time), so a renamed/gated-away model cannot
@@ -590,6 +591,32 @@ and `#[ignore]` changes are never declarable**.
   it into a clean consumer directory (require-smoke for `ShamirClient` /
   `ShamirDbError`), then `tsc --noEmit`-typechecks
   `tests/e2e/packaging/consumer.ts` against the published `.d.ts`.
+* `semver` (full tier, ubuntu) — `cargo-semver-checks` 0.51.0 on the public Rust
+  crates the matrix selected (`shamir-client`, `shamir-query-builder`,
+  `shamir-query-types`, `shamir-types`, `shamir-collections`, `shamir-connect`,
+  `shamir-sdk`),
+  against the newest ancestor `v*` tag, else the merge base. Pre-release
+  versions: breaking changes go to the job summary and the job passes; without a
+  suffix they fail it; a tool error always fails. Policy and crate list:
+  `scripts/ci/gates/compiled/semver_check.py`.
+* `ts-e2e` / `node-e2e` (full tier, ubuntu / windows-latest) — the live
+  client gate: the pure-TS client and the Node binding (`tests/e2e`) against
+  a real `shamir-server`. Selected by the matrix flag `live` (`run_live`):
+  the change reaches the server or binding build (normal/build dependency
+  closure of `shamir-server` / `shamir-client-node`), the TypeScript client,
+  a `live` edge in `edges.toml`, the whole workspace or the CI pipeline;
+  otherwise the jobs are skipped and the merge gate accepts that skip only
+  from the validated matrix. One definition per lane
+  (`.github/actions/live-ts`, `live-node`) shared with
+  `ts-e2e-nightly.yml` and `release.yml`, including the fail-closed
+  `--live-evidence` contract (a skipped test fails the lane). Each lane builds
+  the server once for its OS; only the gate sets
+  `CARGO_PROFILE_RELEASE_LTO=false` (the nightly and the release keep the
+  shipping fat-LTO profile). A master push with a proven-equal green PR tree
+  skips them like the other test jobs.
+* `ts-e2e` also runs `.github/actions/offline-account-switch`: the offline
+  commands under `sudo` against data of an unprivileged account. The merge gate
+  fails a successful job that did not report `offline_account_switch=passed`.
 * `merge-gate` — `merge gate (required)`, `if: always()`, `needs:` every
   gating job; the ONE required branch-protection check, decided by
   `scripts/ci/gates/merge_gate_check.py` from `toJSON(needs)`. Failure or

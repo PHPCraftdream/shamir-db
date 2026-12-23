@@ -59,18 +59,25 @@ pub(crate) async fn make_deliver_data(
     interner: Option<&InternerReadView>,
     commit_version: u64,
     source_ordinal: u64,
+    incarnation: Option<[u8; 16]>,
     query_limits: &BatchLimits,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
     match deliver {
-        DeliverMode::Records => {
-            make_event_data(change, value_qv, interner, commit_version, source_ordinal)
-        }
+        DeliverMode::Records => make_event_data(
+            change,
+            value_qv,
+            interner,
+            commit_version,
+            source_ordinal,
+            incarnation,
+        ),
         DeliverMode::Keys => make_keys_data(
             &change.table,
             &change.op,
             &change.key,
             commit_version,
             source_ordinal,
+            incarnation,
         ),
         DeliverMode::Batch(sub_batch) => {
             execute_reactive_batch(

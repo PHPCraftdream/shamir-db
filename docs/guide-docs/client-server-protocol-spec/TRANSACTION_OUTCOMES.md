@@ -207,7 +207,9 @@ backpressure, or end-to-end network response time. In async-index mode the
 inner driver awaits its spawned materialization tail on a durability error;
 that await is inside the inner commit and is excluded from the visibility budget.
 A disconnect or client round-trip timeout is unknown acknowledgement, not proof
-of Pending, abort, or absence of writes.
+of Pending, abort, or absence of writes. A disconnect while a commit is still
+waiting to start drops the transaction and releases its pessimistic record
+locks; a commit that already started runs to completion.
 
 Pending skips post-ack soft backpressure. A bounded Visible acknowledgement
 uses only the remaining budget for that soft brake; Strict retains its existing
@@ -311,20 +313,48 @@ This table exhausts the fixed mapping in
 `QueryError.code` values are forwarded verbatim, so this is not a closed
 allowlist of every operation-specific DDL/query code.
 
+The wire carries a numeric `WireFaultCode`, not these strings. Most labels
+have their own code; the following arrive folded: `limits`,
+`pagination_too_large`, `work_budget_exceeded`,
+`too_many_iterations` and `invalid_page_size` as `validation`;
+`tx_cross_repo_not_supported` and `cursor_with_version_not_supported` as
+`unsupported_operation`; `query` as `invalid_request`; `tx_forbidden` as
+`access_denied`; `tx_error`, `cursor_error` and `interner_id_not_issued` as
+`internal`. A label a function or a validator invents arrives as
+`invalid_request`.
+
+Labels with a code of their own beside the ones named elsewhere on this page:
+
+| Code (number) | Refusal |
+|---|---|
+| `rename_index_failed` (98) | `RenameIndex` could not be completed |
+| `cross_family_collision` (99) | the index name exists in several index families; drop it first |
+| `repository_replaced` (100) | the repository was replaced while the batch was running; earlier operations may have run |
+| `gateway_op_disallowed` (101) | a function ran an operation its database gateway does not allow |
+| `invalid_username` (102) | the username is not acceptable |
+| `tx_already_open` (103) | the session already has an open transaction |
+| `tx_wrong_db` (104) | the handle belongs to another database |
+| `tx_wrong_repo` (105) | the handle belongs to another repository; the transaction was discarded |
+| `unknown_repo_scope` (106) | field ids were sent for a repository without its scope; `op_trace` (member 4) holds the slot of the operation that sends them |
+| `buffer_config_no_effect` (107) | the buffer configuration would have no effect |
+| `cursor_id_conflict` (108) | the cursor id is already in use; retry |
+| `unsupported_query_version` (109) | the server does not support the request's query language version |
+| `transaction_aborted` (110) | a sub-batch or loop body aborted |
+
 | Code | Source variant / meaning |
 |---|---|
 | `pagination_too_large` | `LimitExceeded(PageSize / Offset)` |
 | `work_budget_exceeded` | `LimitExceeded(Work / TotalQueries)` |
 | `result_too_large` | `LimitExceeded(ResultBytes)`; policy-enabled execution materialization budget |
-| `nesting_too_deep` | `LimitExceeded(Depth)` or legacy `NestingTooDeep` |
+| `nesting_too_deep` | A nesting bound, see [Nesting refusals](#nesting-refusals) |
 | `too_many_iterations` | `LimitExceeded(Iterations)` or legacy `TooManyIterations` |
-| `limits` | `TooManyQueries`, `TooDeep` (dependency depth), or `ExecutionTimedOut` |
+| `limits` | `TooManyQueries` or `TooDeep` (dependency depth) |
 | `validation` | `CircularDependency`, `UnknownAlias`, `AfterPathIgnored`, `InvalidWhenFilter`, `InvalidCondCondition` |
-| `timeout` | `Timeout` (distinct from the cooperative execution deadline) |
+| `timeout` | `ExecutionTimedOut` (the cooperative execution deadline) or `Timeout`. A non-transactional batch can have applied earlier writes |
 | `lock_timeout` | `LockTimeout` |
 | `server_busy` | Server refused this operation. Examples (not exhaustive): bounded admission above `2 × argon2_concurrent_max`, permit-wait deadline expiry, or clock read/calculation failure; clock failure can also cause a refusal during permit acquisition. The Argon2 refusal counter counts these refusals. Post-auth per-session in-flight-slot refusal also uses `server_busy` but does not increment the Argon2 counter. The refused operation itself made no change; this does not establish that other operations in a mixed batch did not execute or mutate state. Retry only a known-refused, plain top-level `CreateScramUser` with backoff; a generic `query` error does not prove a busy refusal. |
 | `unknown_db` | Untagged `QueryError` with empty alias and message containing `not found` (legacy heuristic, can include repository lookup failures) |
-| `access_denied` | Untagged `QueryError` beginning `access denied:`; also forwarded when explicitly coded |
+| `access_denied` | Untagged `QueryError` beginning `access denied:`; also forwarded when explicitly coded, including `the authorized table registration changed during the request` (the table name of a batch or table/index DDL holds another table than the one authorized; retry authorizes again) |
 | `query` | Other untagged `QueryError` |
 | `tx_cross_repo_not_supported` | `CrossRepoNotSupported` |
 | `cursor_not_found` | `CursorNotFound` |
@@ -334,6 +364,60 @@ allowlist of every operation-specific DDL/query code.
 | `cursor_with_version_not_supported` | `CursorWithVersionNotSupported` |
 | `invalid_page_size` | `InvalidPageSize` |
 | `cursor_page_too_large` | `CursorPageTooLarge` (serialized cursor page cap) |
+
+### Nesting refusals
+
+`nesting_too_deep` is its own wire code (85). It means "simplify the request",
+never "the client is broken": it is not retryable in any client, and the fault
+carries the bound that was exceeded in `numeric_limit` (member 9), never any
+part of the request. A transaction aborted by it carries the same code and
+bound in its `reason` fault. Depth is refused before the recursion it guards.
+
+| Bound | What is nested |
+|---|---|
+| 256 | MessagePack containers of the whole request body, and of one INSERT record |
+| 10 | Batch operations inside each other, at decode time |
+| `limits.max_nesting_depth` (default 4) | Sub-batches and `ForEach` bodies, at planning time |
+| 64 | Filters, filter values and select expressions; write operands and records; schema-default literals of a schema migration |
+
+The dependency-chain bound stays `limits` and the foreign-key cascade bound
+stays `fk_violation`: neither is the nesting of a body.
+
+## Write refusals: field faults
+
+A write refused by a declarative schema arrives with the code of the violated
+rule, not a generic `validation`:
+
+| Code (number) | Refusal |
+|---|---|
+| `missing_required` (86) | required field absent |
+| `type_mismatch` (87) | wrong type, list element type included |
+| `out_of_range` (88) | `min`, `max` or `unsigned` violated |
+| `not_in_enum` (89) | value outside `one_of` |
+| `wrong_length` (90) | `len` violated (string or collection) |
+| `too_short` (91), `too_long` (92) | `min_len`, `max_len` violated |
+| `null_not_allowed` (93) | null on a field that is not nullable |
+| `bad_format` (94) | `format` violated |
+| `compare_violation` (95) | comparison with another field of the record |
+| `fk_violation` (8), `unique_violation` (7) | `foreign_key`, `unique` rules |
+| `validation` (6) | a custom scalar predicate, or a validator's own refusal |
+
+The DDL refusals that an index resolves are `fk_requires_index` (96) and
+`unique_requires_index` (97). Dropping a referenced table is
+`still_referenced` (44). None of 86..97 is retryable.
+
+One refusal travels as the fault itself: `{0: code, 2: repo, 3: path}`, where
+`repo` is the scope slot of the request and `path` holds field ids of that
+repository's dictionary. Several refusals of one write travel as nested faults
+(member 10, at most 32, each with its own path); the outer code is their common
+code, else `validation`. The same fault is the `reason` of an aborted
+`TransactionInfo`. A WASM validator can name only the codes of this table; any
+other spelling arrives as `validation`.
+
+## Rights of the dictionary operations
+
+`InternerDump` and `InternerTouch` need no superuser: the engine requires `Read`
+and `Write` on the repository, and refuses with `access_denied`.
 
 ### Post-execution response rejection
 
@@ -366,7 +450,7 @@ wait, even when reopening is required. Sources:
 
 ### Interactive handle lifecycle
 
-`TxExecute` removes the handle on **`ExecutionTimedOut`** (`limits`) and
+`TxExecute` removes the handle on **`ExecutionTimedOut`** (`timeout`) and
 **every `LimitExceeded` kind** listed above. It also removes it on `tx_expired`
 (absolute lifetime exhausted) and `tx_too_large` (staged bytes above the server
 transaction cap). Removal initiates rollback/RAII cleanup, not a commit.
@@ -376,7 +460,7 @@ cause (source: `crates/server/shamir-server/src/db_handler/tx_handlers.rs`).
 Classification uses the **variant**, not merely the wire string. Legacy
 `TooManyQueries`/`TooDeep` also map to `limits`, but are not in the handle-removal
 match; legacy `TooManyIterations`/`NestingTooDeep` similarly share codes with
-`LimitExceeded` without its cleanup rule. `Timeout` (`timeout`), `LockTimeout`,
+`LimitExceeded` without its cleanup rule. `Timeout` (also `timeout`), `LockTimeout`,
 and ordinary `QueryError` do not trigger that match. In particular a
 `string_agg` accumulator-cap error is a query error, not `LimitExceeded`.
 
@@ -405,7 +489,8 @@ Commit errors are mapped to transaction metadata, not necessarily to a top-level
 | `abort_code: "version_conflict"` | Commit-time CAS mismatch; also used by staging-time CAS errors. Re-read and refresh the expected version before retrying; do not blindly resend the stale expectation. |
 | `abort_code: "unique_violation"` | Unique constraint failure. Not retryable without changing input/state. |
 | `abort_code: "skip_aborted"` | A `QueryEntry` with `abort_on_skip: true` was skipped in a single-call transactional batch; the whole batch was aborted. Not retryable without changing the input. |
-| `abort_code: "table_migrating"` | Source table is frozen for migration. Wait for migration completion/cancellation and resolve the active table before submitting a new write. |
+| `abort_code: "table_migrating"` | Source table is frozen for migration, or a table the transaction wrote was dropped, re-created or renamed after the writes were staged; nothing was applied. Wait for any migration to finish, resolve the active table and submit a new transaction. |
+| `schema_migration_in_progress` / `schema_migration_in_doubt` (60 / 61) | An application-schema migration holds the database: writes, DDL and stored-procedure calls are refused before any effect. `_in_progress` is retryable after the runner finishes; `_in_doubt` needs migration recovery first. Every schema-migration refusal has its own code (60–69, [operations guide](../guide/07-operations.md)). |
 | `status: "indeterminate"` + `error: "wal_outcome_unknown"` | WAL outcome unknown AFTER the frame was queued; carries the ATTEMPTED `commit_version` (no success claim). Reopen and reconcile by reading first; never blind-retry and never treat as rolled back. Implicit single ops fail with the stable `wal_requires_reopen` code carrying the attempted commit_version as a typed field of the batch error. An admission refusal BEFORE admission is `status: "aborted"` with `reason: "wal_requires_reopen"`. |
 | `abort_code: "wal_retention_exceeded"` | Retained sealed WAL exceeded `durability.wal_retention_max_bytes` under `on_wal_retention_exceeded: refuse_writes`. Retryable: transient admission refusal; clears once the drainer truncates, then a retried commit succeeds. |
 | `reason` beginning `storage: ` | Storage diagnostic, not a stable retry code. Investigate the underlying failure. |
@@ -475,6 +560,17 @@ Semantics:
   vanished: if `visible_through` is below your write's commit version, the
   write is committed-but-pending — reconcile with `WaitForVisibility` and do
   not resend.
+- Each change's `value` is the stored record, keyed by field ids. Name it with
+  the dictionary the request declared: Rust `Client::changes_since_with_dictionary`
+  returns it, and `Client::name_record` names by that dictionary only.
+- A change names its table by name. A table dropped and created again under
+  that name is another table: request `incarnations: true` (Rust
+  `Client::changes_since_with_incarnations`, TS
+  `client.changesSince(db, repo, cursor, limit, true)`, shell
+  `changes REPO FROM --incarnations`) and each change also carries `incarnation`,
+  the 16 bytes of the table it was written to. It is absent for journal entries
+  written by an earlier build, and a server that does not know the request member
+  refuses the request.
 - `gap_at` / retention truncation still require a full resynchronisation;
   `changes_since` is not the primary reconciliation API and its sample is not
   a visibility receipt.

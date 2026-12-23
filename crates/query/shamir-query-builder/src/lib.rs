@@ -72,8 +72,8 @@ mod read;
 pub use batch::visibility;
 pub use read::{cursor, filter, query, select, val};
 pub use wire::admin::{
-    cancel_cursor_admin, cancel_request, cancel_tx, list_activity, list_shape_stats,
-    reset_shape_stats,
+    cancel_cursor_admin, cancel_request, cancel_tx, kick_sessions, list_activity, list_shape_stats,
+    logout, reset_shape_stats, KickSessions,
 };
 pub use wire::auth_key;
 pub use wire::response;
@@ -301,6 +301,10 @@ macro_rules! filter {
 /// `Rc<dyn FieldResolver>`; textual field spellings lower through it, an
 /// unresolved spelling refuses). Read/insert/update/delete/upsert evaluate
 /// to `Result`s; call returns its DTO.
+///
+/// The results are bare wire values, so a scope that declares a repository is
+/// refused: use the builders with a `Batch::try_*` entry, or wrap the scope in
+/// [`dict::Detached`] and declare the repository yourself.
 #[macro_export]
 macro_rules! q {
     ($scope:expr; $($t:tt)*) => { $crate::__macros::__q!($crate; $scope; $($t)*) };

@@ -1,11 +1,15 @@
 use zeroize::Zeroizing;
 
 use crate::common::credential::{
-    verify_user_signature, CredentialAlgorithm, HolderKind, HolderProof, HolderSigner,
-    HolderVerifier, UserPublicKey, UserSignature,
+    build_auth_key_enrollment_transcript, verify_user_signature, CredentialAlgorithm, HolderKind,
+    HolderProof, HolderSigner, HolderVerifier, UserPublicKey, UserSignature,
 };
 use crate::common::crypto::{sha256, Ed25519Keypair};
-use crate::common::domain_tags::AUTH_KEY_FINGERPRINT_V1;
+use crate::common::domain_tags::{
+    AUTH_KEY_ENROLL_V1, AUTH_KEY_FINGERPRINT_V1, KEY_LOGIN_CREDENTIAL_PROOF_V1,
+};
+use crate::common::key_login::build_key_login_credential_proof_transcript;
+use crate::common::username::NormalizedUsername;
 
 fn fixed_keypair(seed_byte: u8) -> Ed25519Keypair {
     Ed25519Keypair::from_seed(&[seed_byte; 32])
@@ -238,4 +242,146 @@ fn auth_key_session_vector_pins_fingerprint_and_credential_signature() {
         &transcript,
         &UserSignature::from_bytes(signature)
     ));
+}
+
+#[derive(serde::Deserialize)]
+struct EnrollmentVector {
+    fixed: EnrollmentVectorFixed,
+    domain_tags: EnrollmentVectorTags,
+    expected: EnrollmentVectorExpected,
+    username_forms: Vec<UsernameForm>,
+}
+
+#[derive(serde::Deserialize)]
+struct UsernameForm {
+    raw: String,
+    normalized: String,
+}
+
+#[derive(serde::Deserialize)]
+struct EnrollmentVectorFixed {
+    server_identity_public_hex: String,
+    user_credential_seed_hex: String,
+    user_credential_public_hex: String,
+    account: String,
+    challenge_id: String,
+    nonce_hex: String,
+    expires_at_ns: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct EnrollmentVectorTags {
+    auth_key_enroll_v1: String,
+}
+
+#[derive(serde::Deserialize)]
+struct EnrollmentVectorExpected {
+    server_identity_pin_hex: String,
+    fingerprint_hex: String,
+    transcript_hex: String,
+    signature_hex: String,
+}
+
+fn hex32(text: &str) -> [u8; 32] {
+    hex::decode(text).unwrap().try_into().unwrap()
+}
+
+#[test]
+fn auth_key_enrollment_vector_pins_transcript_and_signature() {
+    let vector: EnrollmentVector = toml::from_str(include_str!(
+        "../../../../test-vectors/auth_key_enrollment_v1.toml"
+    ))
+    .unwrap();
+    assert_eq!(
+        hex::encode(AUTH_KEY_ENROLL_V1),
+        vector.domain_tags.auth_key_enroll_v1
+    );
+
+    let keypair = Ed25519Keypair::from_seed(&hex32(&vector.fixed.user_credential_seed_hex));
+    assert_eq!(
+        keypair.public_bytes(),
+        hex32(&vector.fixed.user_credential_public_hex)
+    );
+    let public_key = UserPublicKey::from_bytes(keypair.public_bytes());
+    assert_eq!(
+        hex::encode(public_key.fingerprint()),
+        vector.expected.fingerprint_hex
+    );
+    let pin = sha256(&hex32(&vector.fixed.server_identity_public_hex));
+    assert_eq!(hex::encode(pin), vector.expected.server_identity_pin_hex);
+
+    let transcript = build_auth_key_enrollment_transcript(
+        &pin,
+        &vector.fixed.account,
+        &public_key,
+        &vector.fixed.challenge_id,
+        &hex32(&vector.fixed.nonce_hex),
+        vector.fixed.expires_at_ns,
+    );
+    assert_eq!(hex::encode(&transcript), vector.expected.transcript_hex);
+    assert_eq!(
+        hex::encode(keypair.sign(&transcript)),
+        vector.expected.signature_hex
+    );
+}
+
+/// The raw spellings of the shared vector reach the names the TypeScript
+/// client signs over.
+#[test]
+fn username_forms_of_the_vector_match_the_server_profile() {
+    let vector: EnrollmentVector = toml::from_str(include_str!(
+        "../../../../test-vectors/auth_key_enrollment_v1.toml"
+    ))
+    .unwrap();
+    assert!(!vector.username_forms.is_empty());
+    for form in &vector.username_forms {
+        let name = NormalizedUsername::from_raw(&form.raw).expect("accepted name");
+        assert_eq!(name.as_str(), form.normalized, "raw {:?}", form.raw);
+    }
+}
+
+#[test]
+fn enrollment_and_login_credential_signatures_never_cross_verify() {
+    let keypair = fixed_keypair(0x42);
+    let public_key = UserPublicKey::from_bytes(keypair.public_bytes());
+    let login = build_key_login_credential_proof_transcript(b"challenge transcript");
+    // A hostile nonce: the hash another server's login proof would cover.
+    let enrollment = build_auth_key_enrollment_transcript(
+        &[1; 32],
+        "alice",
+        &public_key,
+        "challenge",
+        &sha256(b"challenge transcript"),
+        7,
+    );
+
+    let login_signature = UserSignature::from_bytes(keypair.sign(&login));
+    let enrollment_signature = UserSignature::from_bytes(keypair.sign(&enrollment));
+    assert!(verify_user_signature(&public_key, &login, &login_signature));
+    assert!(verify_user_signature(
+        &public_key,
+        &enrollment,
+        &enrollment_signature
+    ));
+    assert!(!verify_user_signature(
+        &public_key,
+        &login,
+        &enrollment_signature
+    ));
+    assert!(!verify_user_signature(
+        &public_key,
+        &enrollment,
+        &login_signature
+    ));
+    // The tags diverge inside their common length, so no choice of fields can
+    // make the two transcripts equal.
+    assert!(enrollment.starts_with(AUTH_KEY_ENROLL_V1));
+    assert!(login.starts_with(KEY_LOGIN_CREDENTIAL_PROOF_V1));
+    let common = AUTH_KEY_ENROLL_V1
+        .len()
+        .min(KEY_LOGIN_CREDENTIAL_PROOF_V1.len());
+    assert_ne!(
+        AUTH_KEY_ENROLL_V1[..common],
+        KEY_LOGIN_CREDENTIAL_PROOF_V1[..common]
+    );
 }

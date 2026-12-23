@@ -10,6 +10,7 @@
 
 use shamir_collections::TMap;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_engine_query::query::read::projection::row_number::without_decimals;
 use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::group_by::GroupBy;
 use shamir_query_types::read::{FieldId, FieldTarget, OutputSlot, QueryRecord, Select, SelectItem};
@@ -19,6 +20,7 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map, new_map_wc};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
+use std::borrow::Cow;
 
 /// Row contract for a read execution path.
 ///
@@ -222,7 +224,29 @@ fn overlay_last_spelling(
 struct NumericRowKeys {
     slots: TMap<OutputSlot, String>,
     group_slots: Vec<(OutputSlot, String)>,
+    /// Computed slots whose decimals a row converts; `true` = always `F64`.
+    computed: TMap<OutputSlot, bool>,
     all: bool,
+}
+
+/// The slots a query computes. A picked stored value (field, `min`, `max`) is
+/// not computed, so a stored decimal stays refused.
+fn computed_slots(select: &Select) -> TMap<OutputSlot, bool> {
+    select
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            SelectItem::AggregateFn { name, alias, .. } => match name.as_str() {
+                "avg" | "stddev" | "variance" => Some((*alias, true)),
+                "sum" | "range" => Some((*alias, false)),
+                _ => None,
+            },
+            SelectItem::Function { alias, .. } | SelectItem::Expression { alias, .. } => {
+                Some((*alias, false))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn numeric_row_keys(
@@ -251,6 +275,7 @@ fn numeric_row_keys(
     Ok(NumericRowKeys {
         slots,
         group_slots,
+        computed: computed_slots(select),
         all: crate::read::execution::dispatch::is_select_all(select),
     })
 }
@@ -280,7 +305,11 @@ fn numeric_qv_row(
     let mut slots: TMap<OutputSlot, DVal> = new_map();
     for (slot, label) in &keys.slots {
         if let Some(value) = map.get(label) {
-            slots.insert(*slot, query_value_to_dval_ctx(value, ctx)?);
+            let value = match keys.computed.get(slot) {
+                Some(&always_float) => without_decimals(value, always_float),
+                None => Cow::Borrowed(value),
+            };
+            slots.insert(*slot, query_value_to_dval_ctx(&value, ctx)?);
         }
     }
     for (slot, label) in &keys.group_slots {

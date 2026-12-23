@@ -3,9 +3,8 @@
 //! # Provenance (how the fixture was produced)
 //!
 //! `fixtures/captured_named_ping_body.bin` holds exactly the bytes the
-//! named encoder emits for `DbRequest::Ping` —
-//! `rmp_serde::to_vec_named(&DbRequest::Ping)`, the internally tagged
-//! `{"op":"ping"}` form:
+//! retired named encoder emitted for `DbRequest::Ping`, the internally
+//! tagged `{"op":"ping"}` form:
 //!
 //! ```text
 //! 0x81                              fixmap1
@@ -15,7 +14,7 @@
 //!
 //! The crate does not depend on `rmp_serde`, so the loader compares the
 //! blob with the matrix's hand-pinned `NAMED_PING` literal (the same
-//! bytes, confirmed there against the sniff-test sample in
+//! bytes, confirmed there against the root-admission test sample in
 //! `shamir-query-types`): the blob is the frozen captured body, and any
 //! drift of either copy fails right here.
 //! Recount (1): 1 + 3 + 5 = 9 bytes. Recount (2): map header 1, key

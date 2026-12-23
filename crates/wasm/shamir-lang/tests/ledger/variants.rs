@@ -11,17 +11,18 @@ use shamir_query_types::admin::{
     AccessTreeOp, ActivityKind, ActivityScope, AddGroupMemberOp, AddSchemaRuleOp,
     AlterBufferConfigOp, AlterFunctionOp, AlterRepoOp, AlterSubscriptionOp, BackupStatusOp,
     BindValidatorOp, BufferConfigDto, BufferConfigPatch, CancelBackupOp, CancelExportOp,
-    ChangesSinceOp, CheckFunctionOp, CheckFunctionSpec, ChgrpOp, ChmodOp, ChownOp,
-    CommitMigrationOp, ConstraintsDto, CreateDbOp, CreateFunctionFolderOp, CreateFunctionOp,
-    CreateGroupOp, CreateIndexOp, CreatePublicationOp, CreateReplicationProfileOp, CreateRepoOp,
-    CreateSubscriptionOp, CreateTableOp, CreateValidatorOp, DescribeFunctionOp, DescribeRepoOp,
-    DescribeTableOp, DropDbOp, DropFunctionOp, DropGroupOp, DropIndexOp, DropPublicationOp,
-    DropReplicationProfileOp, DropRepoOp, DropSubscriptionOp, DropTableOp, DropValidatorOp,
-    ExportFunctionOp, ExportStatusOp, FieldRuleDto, GetBufferConfigOp, GetTableSchemaOp, GroupRef,
-    InternerDumpOp, InternerTouchOp, ListActivityReq, ListOp, ListPublicationsOp,
-    ListShapeStatsReq, ListSubscriptionsOp, ListValidatorsOp, MigrationStatusOp, PurgeHistoryOp,
-    PurgeScope, RemoveGroupMemberOp, RemoveSchemaRuleOp, RenameDbOp, RenameFunctionFolderOp,
-    RenameFunctionOp, RenameGroupOp, RenameIndexOp, RenameRepoOp, RenameTableOp, RenameValidatorOp,
+    CancelJournalHoldOp, ChangesSinceOp, CheckFunctionOp, CheckFunctionSpec, ChgrpOp, ChmodOp,
+    ChownOp, CommitMigrationOp, ConstraintsDto, CreateDbOp, CreateFunctionFolderOp,
+    CreateFunctionOp, CreateGroupOp, CreateIndexOp, CreatePublicationOp,
+    CreateReplicationProfileOp, CreateRepoOp, CreateSubscriptionOp, CreateTableOp,
+    CreateValidatorOp, DescribeFunctionOp, DescribeRepoOp, DescribeTableOp, DropDbOp,
+    DropFunctionOp, DropGroupOp, DropIndexOp, DropPublicationOp, DropReplicationProfileOp,
+    DropRepoOp, DropSubscriptionOp, DropTableOp, DropValidatorOp, ExportFunctionOp, ExportStatusOp,
+    FieldRuleDto, GetBufferConfigOp, GetTableSchemaOp, GroupRef, InternerDumpOp, InternerTouchOp,
+    ListActivityReq, ListJournalHoldsOp, ListOp, ListPublicationsOp, ListShapeStatsReq,
+    ListSubscriptionsOp, ListValidatorsOp, MigrationStatusOp, PurgeHistoryOp, PurgeScope,
+    RemoveGroupMemberOp, RemoveSchemaRuleOp, RenameDbOp, RenameFunctionFolderOp, RenameFunctionOp,
+    RenameGroupOp, RenameIndexOp, RenameRepoOp, RenameTableOp, RenameValidatorOp,
     ReplicationStatusOp, RequestExecId, ResetShapeStatsReq, ResourceRef, Retention,
     RollbackMigrationOp, SetBufferConfigOp, SetRetentionOp, SetTableSchemaOp, StartBackupOp,
     StartExportOp, StartMigrationOp, SubAction, UnbindValidatorOp,
@@ -440,6 +441,7 @@ pub fn all_variants() -> Vec<BatchOp> {
             hmac: None,
         }),
         BatchOp::ChangesSince(ChangesSinceOp {
+            incarnations: false,
             changes_since: 1,
             repo: "m".into(),
             limit: None,
@@ -459,6 +461,7 @@ pub fn all_variants() -> Vec<BatchOp> {
             batch: sample_request(),
         }),
         BatchOp::Subscribe(SubscribeOp {
+            incarnations: false,
             subscribe: vec![SubscriptionSource {
                 table: TableRef::new("t"),
                 filter: None,
@@ -555,5 +558,12 @@ pub fn all_variants() -> Vec<BatchOp> {
             limit: None,
         }),
         BatchOp::ResetShapeStats(ResetShapeStatsReq { repo: "m".into() }),
+        BatchOp::ListJournalHolds(ListJournalHoldsOp {
+            list_journal_holds: "m".into(),
+        }),
+        BatchOp::CancelJournalHold(CancelJournalHoldOp {
+            cancel_journal_hold: "h".into(),
+            repo: "m".into(),
+        }),
     ]
 }

@@ -2,6 +2,7 @@
 
 use crate::batch::limit_kind::LimitKind;
 use crate::read::OpSlot;
+use crate::wire::WireFault;
 
 /// Errors during batch processing.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +55,14 @@ pub enum BatchError {
         message: String,
         #[doc(hidden)]
         code: Option<String>,
+    },
+
+    /// A write a validator refused. `fault` is the whole wire fault: one
+    /// refusal with its code and field path, or several as nested faults.
+    Rejected {
+        alias: String,
+        message: String,
+        fault: std::boxed::Box<WireFault>,
     },
 
     /// Allocated AsOf position did not settle within the selected read budget.
@@ -335,6 +344,17 @@ impl std::fmt::Display for BatchError {
                     write!(f, "Query '{}' failed: {}", alias, message)
                 }
             }
+            BatchError::Rejected {
+                alias,
+                message,
+                fault,
+            } => write!(
+                f,
+                "Query '{}' failed [{}]: {}",
+                alias,
+                fault.code.label(),
+                message
+            ),
             BatchError::AsOfVisibilityTimeout {
                 alias,
                 requested,
@@ -365,7 +385,10 @@ impl std::fmt::Display for BatchError {
                 repos.join(", ")
             ),
             BatchError::NestingTooDeep { depth, max } => {
-                write!(f, "Sub-batch nesting too deep: {} (max: {})", depth, max)
+                write!(
+                    f,
+                    "Sub-batch nesting too deep: {depth}, nesting limit {max}"
+                )
             }
             BatchError::TooManyIterations { alias, actual, max } => {
                 write!(
@@ -467,9 +490,11 @@ impl BatchError {
         match self {
             BatchError::Cancelled => Some("cancelled"),
             BatchError::QueryError { code, .. } => code.as_deref(),
+            BatchError::Rejected { fault, .. } => Some(fault.code.label()),
             BatchError::AsOfVisibilityTimeout { .. } => Some("as_of_visibility_timeout"),
             BatchError::WalOutcomeUnknown { .. } => Some("wal_requires_reopen"),
             BatchError::ResyncRequired { .. } => Some("resync_required"),
+            BatchError::NestingTooDeep { .. } => Some("nesting_too_deep"),
             _ => None,
         }
     }

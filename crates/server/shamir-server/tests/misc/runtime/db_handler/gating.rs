@@ -139,7 +139,7 @@ async fn admin_batch_denied_for_non_superuser() {
     match res {
         DbResponse::Error { fault } => {
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied");
+            assert_eq!(code, "permission_denied");
         }
         other => panic!("expected permission_denied, got {:?}", other),
     }
@@ -166,6 +166,7 @@ async fn server_query_limits_cap_clamps_max_queries() {
     // max=2, not max=50.
     let mut b = Batch::new();
     b.id(3);
+    b.scopes([repo_scope(handler.db(), "prod", "main", &[]).await.1]);
     for alias in ["q1", "q2", "q3", "q4", "q5"] {
         b.try_query(alias, Query::from("items"))
             .expect("query registers");
@@ -223,7 +224,7 @@ async fn unsupported_query_version_rejected_before_db_work() {
     match res {
         DbResponse::Error { fault } => {
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request");
+            assert_eq!(code, "unsupported_query_version");
         }
         other => panic!("expected unsupported_query_version, got {:?}", other),
     }
@@ -237,6 +238,7 @@ async fn current_query_version_accepted() {
 
     let mut b = Batch::new();
     b.id(5);
+    b.scopes([repo_scope(handler.db(), "prod", "main", &[]).await.1]);
     b.try_query("all", Query::from("items"))
         .expect("query registers");
     let req = execute_built_with_version(

@@ -22,7 +22,7 @@ use shamir_client::builder::dict::FieldResolver;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
-use shamir_client::{Client, ConnectLocalOptions, ResumeLocalOptions};
+use shamir_client::{Client, ConnectLocalOptions, ReconnectLocalOptions};
 use shamir_query_types::read::OpSlot;
 
 use shamir_server::config::{
@@ -84,6 +84,7 @@ fn make_config(temp: &TempDir, addr: &str) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -130,6 +131,7 @@ async fn sdk_full_lifecycle_over_local_ipc() {
         accept_new_host: true,
         trusted_pin: None,
         connect_timeout: None,
+        handshake_timeout: None,
         request_timeout: None,
     })
     .await
@@ -140,12 +142,6 @@ async fn sdk_full_lifecycle_over_local_ipc() {
     // applies over a transport with no TLS at all.
     let pin = client.server_pub_key_pin();
     assert_ne!(pin, [0u8; 32], "production v2 TOFU pin capture");
-
-    // Resumption ticket should have been issued by default, same as TCP.
-    assert!(
-        client.resumption_ticket().is_some(),
-        "server should issue a resumption ticket over the unix transport"
-    );
 
     // 1. ping
     client.ping().await.expect("ping");
@@ -217,33 +213,24 @@ async fn sdk_full_lifecycle_over_local_ipc() {
     assert_eq!(rd.records[0].get_value_str("sku"), Some("X1"));
     assert_eq!(rd.records[0].get_value_i64("qty"), Some(42));
 
-    // 5. resume over local IPC with the ticket issued above (binding 0x00, ticket first, no
-    //    identity-proof preamble): a fresh independent connection, same pin, new session id.
-    let ticket = client.resumption_ticket().expect("ticket").to_vec();
-    let resumed = Client::resume_local(ResumeLocalOptions {
-        addr: bound_addr.clone(),
-        ticket: Zeroizing::new(ticket),
-        pinned_hash: pin,
-        connect_timeout: None,
-    })
-    .await
-    .expect("resume_local");
+    // 5. reconnect over local IPC (binding 0x00): a fresh connection that
+    //    continues the same session under the same pin.
+    let resumed = client
+        .reconnect_local(ReconnectLocalOptions {
+            addr: bound_addr,
+            connect_timeout: None,
+            handshake_timeout: None,
+            request_timeout: None,
+        })
+        .await
+        .expect("reconnect_local");
     assert_eq!(resumed.server_pub_key_pin(), pin);
+    assert_eq!(resumed.session_id(), client.session_id());
     resumed
         .ping()
         .await
-        .expect("ping over the resumed IPC session");
+        .expect("ping over the reconnected IPC session");
     resumed.close().await;
-
-    // 5b. a forged ticket is refused over IPC (no panic, a clean error).
-    let forged = Client::resume_local(ResumeLocalOptions {
-        addr: bound_addr,
-        ticket: Zeroizing::new(vec![0x51; 64]),
-        pinned_hash: pin,
-        connect_timeout: None,
-    })
-    .await;
-    assert!(forged.is_err(), "forged ticket must be refused over IPC");
 
     // 6. clean close
     client.close().await;

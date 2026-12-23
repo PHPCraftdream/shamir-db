@@ -187,13 +187,11 @@ Embedded pin защищает **только** от: server identity (Ed25519 pr
 
 Документировано как known limitation в SECURITY_MODEL §4.9 + §2 threat coverage table.
 
-### 4.3. Anti-downgrade в resumption
+### 4.3. Переподключение
 
-Browser sessions создают tickets с `binding_mode_at_auth = 0x02`. По SESSION_RESUMPTION §6.1:
-- Browser ticket → native endpoint = upgrade ALLOWED
-- Native (TLS exporter) ticket → browser endpoint = downgrade BLOCKED
-
-То есть украденный browser ticket НЕ может быть escalated в native session.
+Браузерная сессия (`binding_mode = 0x02`) продолжается только на браузерном
+endpoint и только с тем же Origin (SESSION_RESUMPTION §5). Перейти на native
+endpoint или обратно нельзя: нужен обычный вход.
 
 ---
 
@@ -201,19 +199,17 @@ Browser sessions создают tickets с `binding_mode_at_auth = 0x02`. По S
 
 ### 5.1. CSP
 
-Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузится через `instantiateStreaming(fetch(...))`.
+Strict CSP без `unsafe-inline` и `unsafe-eval`. Argon2id выполняется в WebAssembly, а его компиляцию под CSP браузер разрешает только с `'wasm-unsafe-eval'` в `script-src` (для `instantiateStreaming` тоже). Страница проверки (§6) отдаётся с `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-<import map>'; connect-src 'self' wss://<база>`.
 
 ### 5.2. JS Storage
 
 **НИКОГДА не использовать:**
-- `localStorage` / `sessionStorage` — для **любых** secrets (session_id, ticket, password, ключи)
-- `IndexedDB` без encryption (too complex для v1)
+- `localStorage` / `sessionStorage` — для **любых** secrets (держательский ключ, handle, password)
+- `IndexedDB` — для сырых секретов; допустим только неизвлекаемый `CryptoKey` пользователя
 
 **Использовать:**
 - Memory-only state в JS variable closure-scope админ приложения
-- Resumption ticket — **только в memory** (см. SESSION_RESUMPTION §11). Tab close = re-auth (~2с Argon2id, acceptable).
-
-⚠️ **Изменение от предыдущей версии spec:** ticket НЕ хранится в sessionStorage. XSS = leak ticket = takeover был неприемлемый trade-off. Теперь tab close = full re-auth.
+- Состояние сессии (держательский ключ, handle, nonce) — **только в memory**. Tab close = re-auth.
 
 ### 5.3. Bundle integrity
 
@@ -228,26 +224,97 @@ Strict CSP без `unsafe-inline`, БЕЗ `wasm-unsafe-eval`. WASM грузит�
 
 ---
 
-## 6. Connection Code (Pseudo-API)
+## 6. Connection Code
+
+Код ниже — модуль страницы, которую CI открывает в настоящем headless Chrome и проверяет против настоящего сервера (`crates/client/shamir-client-ts/src/platform/__tests__/live-browser/`).
 
 ```javascript
-import { ShamirClient } from '@shamir-db/browser';
+import {
+  Batch,
+  Query,
+  connect,
+  connectWithKey,
+  filter,
+  generateBrowserKeyCredential,
+  loadBrowserKeyCredential,
+  reconnect,
+} from '@shamir/client/browser';
 
-const client = new ShamirClient({
-  url: 'wss://db.example.com/shamir/v1/browser',
-  serverPin: 'base64url(SHA256(server_pub))',  // out-of-band, embedded in bundle
-  // OR acceptNewHost: true                     // TOFU (dev only)
-});
+// The page's origin must be in the server's `browser_origin_allowlist`.
+const host = location.hostname;
 
-await client.connect();
-await client.auth({ user: 'alice', password: '...' });
-const result = await client.query({ ... });
-await client.logout();
+export function signIn({ port, username, password, trustedPin }) {
+  return connect({ host, port, username, password, trustedPin });
+}
+
+function inCity(city) {
+  return Batch.create('find')
+    .add('people', Query.from('people').where(filter.eq('city', city)))
+    .build();
+}
+
+export async function findByCity(client, db, city) {
+  const reply = await client.execute(db, inCity(city));
+  return reply.results.people.records;
+}
+
+export async function watchCity(client, db, city) {
+  const handle = client.db(db);
+  const batch = handle
+    .batch('watch')
+    .subscribe('people', { store: 'main', table: 'people', where: (f) => f.eq('city', city) });
+  const { subs } = await handle.runLive(batch);
+  return subs.people;
+}
+
+export async function nextRow(subscription) {
+  const { value } = await subscription.next();
+  return (await subscription.nameData(value)).value;
+}
+
+// After a lost connection, in the same page: `state` is `client.reconnectState()`.
+export function resume(port, state) {
+  return reconnect({ host, port, ...state });
+}
+
+// The server answers no cross-origin request: the page is served from the REST authority.
+export async function findOverRest(client, db, city) {
+  const rest = await client.openRestSession(location.host);
+  await rest.ping();
+  const reply = await rest.execute(db, inCity(city));
+  return reply.results.people.records;
+}
+
+// A non-extractable key, kept in IndexedDB under `id`. Enroll its public key from a
+// native client: the server refuses key administration over the browser channel.
+export async function createKey(id) {
+  const generated = await generateBrowserKeyCredential({ id });
+  if (!generated.ok) throw new Error(generated.message);
+  return generated.credential;
+}
+
+// `kid` is the server's id of the enrolled key.
+export async function signInWithKey({ port, username, kid, keyId, trustedPin }) {
+  const stored = await loadBrowserKeyCredential(keyId);
+  if (!stored.ok) throw new Error(stored.message);
+  return connectWithKey({ host, port, username, kid, credentialKey: stored.credential, trustedPin });
+}
 ```
 
-SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той же вкладке (ticket в memory), error mapping, zeroize на `beforeunload`.
+`db` — имя базы с таблицей `people` в репозитории `main`; `port` — порт браузерного listener'а; `trustedPin` — `Uint8Array(32)` = SHA256(server_pub), полученный out-of-band (`acceptNewHost: true` — TOFU, только для разработки и только при входе паролем). `client.logout()` завершает сессию на сервере и стирает её секреты; ключи входа в IndexedDB остаются, удаляет их `deleteBrowserKeyCredential(keyId)`. `client.close()` тоже завершает сессию, `disconnect()` только закрывает соединение (AUTH_PROTOCOL.md §12.4).
 
-Браузерный клиент использует только сессионный WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`); database REST data routes удалены. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
+**Argon2.** `argon2-browser` — не ES-модуль. Страница без сборщика подключает `argon2-browser/dist/argon2-bundled.min.js` обычным `<script>` и отображает в import map имя `argon2-browser` на модуль:
+
+```javascript
+// `argon2-browser/dist/argon2-bundled.min.js`, loaded before as a classic script.
+export default self.argon2;
+```
+
+Остальные записи import map — `@msgpack/msgpack`, `@noble/*` (ESM-сборки из `node_modules`) и `@shamir/client/browser` (`dist/browser.js`); полный список — в `live-browser/support/page-server.ts`.
+
+SDK даёт вход, переподключение в той же вкладке (`reconnect` по `client.reconnectState()`), типизированные ошибки и дедлайны. Он **не** выносит Argon2id в Web Worker и не подписывается на `beforeunload`: если UI не должен замирать, вызывайте `connect` из своего Worker (§3.4), а секреты стирайте сами.
+
+Браузерный клиент входит по сессионному WSS `/shamir/v1/browser` (SCRAM-PIN v2, `binding_mode = 0x02`). Сессионный REST ([TRANSPORT_HTTP.md](TRANSPORT_HTTP.md)) открывается по этому соединению; CORS сервер не поддерживает, поэтому запросы из браузера проходят только со страницы того же origin, что и REST-authority. Browser API не предоставляет TLS-настроек Node или пользовательского Origin.
 
 ---
 
@@ -270,7 +337,7 @@ SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той �
 
 8.1. **Battery / CPU:** Argon2id 2 секунды на mobile = заметно, но acceptable. **Один global default**, не adaptive (см. §3.3 — anti-fingerprinting trade-off).
 
-8.2. **NAT rebinding:** мобильные сессии могут менять IP. Resumption tickets решают это **в пределах одной вкладки** (memory-only).
+8.2. **NAT rebinding:** мобильные сессии могут менять IP. Переподключение решает это **в пределах одной вкладки**.
 
 8.3. **WebView (in-app browsers):** ограничения. WASM работает, performance variable.
 
@@ -280,19 +347,19 @@ SDK responsibilities: Worker для Argon2id, lifecycle, auto-resume в той �
 
 ## 9. Test Checklist (release blockers)
 
-- Headless browser (Playwright) полный auth round-trip
+- Headless browser полный auth round-trip — выполняется в CI (`npm run test:browser`, lane `live-ts`): вход паролем и ключом, переподключение, подписка, REST, logout, отказ по Origin и по pin
 - Argon2id в Web Worker без UI freeze
-- WS reconnect через resumption ticket в same tab
-- New tab = full re-auth (ticket не persist)
+- WS reconnect в same tab
+- New tab = full re-auth
 - TOFU first-connect saves pin, mismatch fails
 - CSP violations blocked (inline script, eval, external resource)
 - SRI verification на bundle
 - WASM via instantiateStreaming (без wasm-unsafe-eval)
 - XSS attempt в username display (sanitization works)
 - Ed25519 strict verify rejects malleable signatures (test vector)
-- Resumption: browser→browser ok; browser→native (upgrade) ok; native→browser (downgrade) blocked
+- Переподключение: browser→browser ok; browser↔native blocked; другой Origin blocked
 - Audit log content (если admin watches metrics) показывает `transport: "ws"` для browser
-- `beforeunload` zeroize ticket + session_id
+- `beforeunload` zeroize состояния сессии
 - Сессионный браузерный WSS `/shamir/v1/browser`: несовпадение Origin/Host отклоняется, damaged-кадры и истечение pre-auth окна закрываются типизированно.
 
 ---

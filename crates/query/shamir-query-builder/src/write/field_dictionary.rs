@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, ScopeTable};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, ReadQuery, ScopeTable};
 
 use super::dict::{snapshot::DictionarySnapshot, FieldNames};
 use crate::val::IntoFieldPath;
@@ -44,6 +44,9 @@ pub enum DictError {
     IncMismatch,
     /// A refresh snapshot would move the watermark backwards (FK1 §B.3).
     WatermarkRegression,
+    /// A bare wire value was asked of a dictionary that declares a repository:
+    /// it carries field ids and no dictionary, so a server would refuse it.
+    ScopeWouldBeDropped,
 }
 
 impl core::fmt::Display for DictError {
@@ -73,6 +76,10 @@ impl core::fmt::Display for DictError {
             DictError::WatermarkRegression => {
                 write!(f, "snapshot watermark would move backwards")
             }
+            DictError::ScopeWouldBeDropped => write!(
+                f,
+                "the value would lose its repository dictionary: register it with a Batch::try_* entry, or lower through dict::Detached and declare the repository yourself (Batch::scope_auto)"
+            ),
         }
     }
 }
@@ -253,10 +260,17 @@ pub trait FieldResolver {
     /// A plain local dictionary carries no repo identity or incarnation, so
     /// the default is empty; a repo-delivered [`crate::write::RepoDictionaryScope`]
     /// returns its exact `[repo, Inc]` entry, which the batch attaches
-    /// automatically when an op built through this scope is registered.
+    /// automatically when an op is registered through a `Batch::try_*` entry.
+    /// A builder terminal that yields a bare wire value refuses such a scope
+    /// ([`DictError::ScopeWouldBeDropped`]).
     fn scope_tables(&self) -> Vec<ScopeTable> {
         Vec::new()
     }
+
+    /// Client-side output labels of a read built against this scope, one per
+    /// select item (`None` = the default label). Never on the wire: a scope
+    /// that names reply rows records them, every other scope ignores them.
+    fn declare_labels(&self, _query: &ReadQuery, _labels: &[Option<String>]) {}
 }
 
 /// Plain delegation: lets an `Rc<dyn FieldResolver>` scope be used anywhere a
@@ -269,6 +283,39 @@ impl FieldResolver for Rc<dyn FieldResolver> {
 
     fn scope_tables(&self) -> Vec<ScopeTable> {
         (**self).scope_tables()
+    }
+
+    fn declare_labels(&self, query: &ReadQuery, labels: &[Option<String>]) {
+        (**self).declare_labels(query, labels);
+    }
+}
+
+/// A scope that lowers like the wrapped one and declares no repository: the
+/// caller declares it ([`crate::batch::Batch::scope_auto`], a cursor's scope
+/// list). Only then do builder terminals yield bare wire values through a
+/// repo-delivered dictionary.
+pub struct Detached<S>(pub S);
+
+impl<S> FieldResolver for Detached<S>
+where
+    S: std::ops::Deref,
+    S::Target: FieldResolver,
+{
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        self.0.field(name)
+    }
+
+    fn declare_labels(&self, query: &ReadQuery, labels: &[Option<String>]) {
+        self.0.declare_labels(query, labels);
+    }
+}
+
+/// Refuse to yield a bare wire value through a scope that declares a repo.
+pub(crate) fn require_detached(scope: &dyn FieldResolver) -> Result<(), DictError> {
+    if scope.scope_tables().is_empty() {
+        Ok(())
+    } else {
+        Err(DictError::ScopeWouldBeDropped)
     }
 }
 

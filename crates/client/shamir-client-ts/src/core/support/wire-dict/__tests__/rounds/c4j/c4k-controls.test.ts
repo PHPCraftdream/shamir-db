@@ -133,6 +133,7 @@ const AT_UNPINNED_FORMS: readonly string[] = [];
 // the typed replies plus the numeric row tags 22/23/24
 // (`query_record.rs` visit_map: `22..=24 => numeric_record`).
 const QUERY_RECORD_PINNED_NAMES = ['queryrecord-full-map-absent-id', 'queryrecord-full-map-present-id',
+  'queryrecord-full-row-id-with-i-and-o',
   'queryrecord-projection-absent-slot', 'queryrecord-projection-present-nil',
   'queryrecord-projection-present-id', 'queryrecord-projection-nested-reflective-key',
   'queryrecord-result-scalar-absent-id', 'queryrecord-result-scalar-present-id',

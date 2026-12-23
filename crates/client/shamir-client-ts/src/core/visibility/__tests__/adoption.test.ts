@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { fixture } from './fixture.js';
 import { VisibilityError, responseError } from '../errors.js';
 import { ShamirDbError } from '../../support/errors.js';
+import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
 
 // Oracle: protocol v3 receipts are committed independently of visibility/durability.
 describe('visibility wire adoption', () => {
@@ -14,7 +15,7 @@ describe('visibility wire adoption', () => {
       expect((await f.nextRequest()).op).toBe('tx_begin');
       f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
       const commit = await f.nextRequest();
-      expect(commit).toMatchObject({ op: 'tx_commit', query_version: 4,
+      expect(commit).toMatchObject({ op: 'tx_commit', query_version: CURRENT_QUERY_LANG_VERSION,
         visibility_wait: { variant: 'bounded', timeout_ms: 0 } });
       f.respondNumeric({ kind: 'tx_committed', transaction: {
         tx_id: 7, status: 'committed', commit_version: version, snapshot_version: 1,
@@ -27,7 +28,7 @@ describe('visibility wire adoption', () => {
         blocking_version: version - 1n, reason: 'timeout' });
       expect(f.requests.map((r) => r.op)).toEqual(['tx_begin', 'tx_commit']);
       const observed = f.client.waitForVisibility('db', 'main', version, { mode: 'bounded', timeout_ms: 0 });
-      expect(await f.nextRequest()).toMatchObject({ op: 'wait_for_visibility', version, query_version: 4 });
+      expect(await f.nextRequest()).toMatchObject({ op: 'wait_for_visibility', version, query_version: CURRENT_QUERY_LANG_VERSION });
       // VisibilityState's `visible` arm is a UNIT variant: the numeric
       // adapter named form is the bare wire string (only `pending` carries
       // the `{variant, ...members}` discriminated object).
@@ -86,7 +87,32 @@ describe('visibility wire adoption', () => {
     [52, 'migration_state_changed'], [53, 'migration_residual_lag'],
     [54, 'replication_destination_bound'], [55, 'replication_destination_quarantined'],
     [56, 'pending_creation_barrier'], [57, 'index_drain_in_progress'],
-    [58, 'server_shutting_down'], [59, 'result_too_large']] as const)('preserves abort classification %s', async (faultCode, reason) => {
+    [58, 'server_shutting_down'], [59, 'result_too_large'],
+    [60, 'schema_migration_in_progress'],
+    [61, 'schema_migration_in_doubt'],
+    [62, 'schema_migration_checksum_mismatch'],
+    [63, 'schema_migration_gap'],
+    [64, 'schema_migration_predecessor_mismatch'],
+    [65, 'schema_migration_follower_read_only'],
+    [66, 'schema_migration_durability_unavailable'],
+    [67, 'schema_migration_postcondition_failed'],
+    [68, 'schema_migration_identity_mismatch'],
+    [69, 'schema_migration_operation_deferred'],
+    [70, 'server_busy'],
+    [71, 'user_exists'],
+    [72, 'tx_not_found'],
+    [73, 'tx_too_large'],
+    [74, 'tx_handle_conflict'],
+    [75, 'timeout'],
+    [76, 'lock_timeout'],
+    [77, 'read_only_replica'],
+    [78, 'online_backup_follower_read_only'],
+    [79, 'permission_denied'],
+    [80, 'hmac_required'],
+    [81, 'hmac_mismatch'],
+    [82, 'invalid_owner'],
+    [83, 'backup_invalid_destination'],
+    [84, 'backup_io_error'], [85, 'nesting_too_deep']] as const)('preserves abort classification %s', async (faultCode, reason) => {
     const f = await fixture();
     try {
       const result = f.client.db('db').tx(async () => 1);
@@ -193,6 +219,20 @@ describe('visibility wire adoption', () => {
     } finally { await f.client.close(); }
   });
 
+  it('a nesting refusal states its limit and is not retryable', async () => {
+    const f = await fixture();
+    try {
+      const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
+      const rejected = expect(result).rejects.toMatchObject({
+        name: 'ShamirDbError', code: 'nesting_too_deep', retryable: false, clientAction: 'simplify_request',
+        detail: 'The request is nested past a server limit; simplify it (limit 64)',
+      });
+      await f.nextRequest();
+      f.respondNumeric({ kind: 'error', code: 'nesting_too_deep', numeric_limit: 64n });
+      await rejected;
+    } finally { await f.client.close(); }
+  });
+
   it('keeps cursor_not_found distinct from cursor_expired and exposes required client actions', () => {
     const notFound = responseError({ kind: 'error', code: 'cursor_not_found' });
     const expired = responseError({ kind: 'error', code: 'cursor_expired' });
@@ -219,6 +259,12 @@ describe('visibility wire adoption', () => {
     [57, 'index_drain_in_progress', true],
     [58, 'server_shutting_down', false],
     [59, 'result_too_large', false],
+    [60, 'schema_migration_in_progress', true],
+    [62, 'schema_migration_checksum_mismatch', false],
+    [70, 'server_busy', true],
+    [75, 'timeout', false],
+    [79, 'permission_denied', false],
+    [85, 'nesting_too_deep', false],
   ] as const)('maps error reply for code %i to ShamirDbError kind %s', async (_faultCode, code, retryable) => {
     const f = await fixture();
     try {

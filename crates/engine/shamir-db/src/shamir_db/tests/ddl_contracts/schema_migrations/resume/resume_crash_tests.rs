@@ -281,6 +281,70 @@ async fn crash_after_create_effect_before_completion_resumes_without_replaying()
     assert!(db.get_db("testdb").unwrap().has_table("main", "items_1"));
 }
 
+#[test]
+fn resume_accepts_a_created_table_only_with_the_rules_of_its_operation() {
+    on_big_stack(|| async {
+        for with_rules in [true, false] {
+            let (dir, db) = persistent_owner_db_fjall_repo().await;
+            let scope = field_scope(&db, "testdb", "main", &["name"]).await;
+            // A client's touch is durable before it replies; so must this id be.
+            db.resolve_repo_interner("testdb", "main")
+                .await
+                .expect("interner")
+                .persist()
+                .await
+                .expect("durable ids");
+            let rule = ddl::field(["name"])
+                .string()
+                .build(scope.resolver.as_ref())
+                .expect("build rule");
+            let create = ddl::create_table("items_1").schema([rule.clone()]);
+            let migration = SchemaMigration::new("alpha-001", 1, "create with rules")
+                .op(create.build())
+                .expect("typed create-table operation is admitted")
+                .build()
+                .expect("test migration body is valid");
+            journal_prefix(
+                &db,
+                &migration,
+                &[(
+                    JournalEventKind::OperationIntent,
+                    0,
+                    Some("pre_state=absent"),
+                )],
+            )
+            .await;
+            let mut b = Batch::new();
+            b.scopes([scope.scope.clone()]);
+            b.create_table(
+                "ct",
+                ddl::create_table("items_1").schema(with_rules.then_some(rule)),
+            );
+            db.execute_as(super::helpers::OWNER, "testdb", &b.try_build().unwrap())
+                .await
+                .unwrap();
+            drop(db);
+
+            let db = reopen_owner_db(&dir).await;
+            let target = identity(&db).await;
+            let resumed = run_apply(
+                &db,
+                apply_request(&target, empty_predecessor(), 0, submission(&migration)),
+            )
+            .await;
+            if with_rules {
+                let value = resumed.expect("the table carries the operation's rules");
+                assert_eq!(str_field(&value, "status"), "applied");
+            } else {
+                assert_code(
+                    resumed.expect_err("a table without the rules is not this effect"),
+                    "schema_migration_in_doubt",
+                );
+            }
+        }
+    })
+}
+
 #[tokio::test]
 async fn crash_after_index_effect_before_completion_resumes_without_replaying() {
     let (dir, db) = persistent_owner_db_fjall_repo().await;

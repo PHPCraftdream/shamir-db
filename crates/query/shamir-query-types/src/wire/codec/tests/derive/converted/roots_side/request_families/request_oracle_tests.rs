@@ -1,14 +1,12 @@
 //! Root-oracle for [`DbRequest`] (task #221 step 6, root-oracle shard):
-//! exhaustive 23-variant coverage of the numeric wire grammar.
+//! exhaustive 27-variant coverage of the numeric wire grammar.
 //!
 //! Per sample (declaration-order variant id from `db_message.rs`):
-//! 1. named bytes via `rmp_serde::to_vec_named` (the pre-existing named form),
-//! 2. numeric bytes via `wire_encode` (WireCodec + IndexedKeys),
-//! 3. numeric variant prefix/id assertion,
-//! 4. `wire_decode` roundtrip with exhaustive variant identification,
-//! 5. strict `wire_decode` REFUSES the named bytes (string identifier),
-//! 6. normal `rmp_serde::from_slice` REFUSES the numeric bytes,
-//! 7. unit variants additionally decode from the `{id: nil}` map form.
+//! 1. numeric bytes via `wire_encode` (WireCodec + IndexedKeys),
+//! 2. numeric variant prefix/id assertion,
+//! 3. `wire_decode` roundtrip with exhaustive variant identification,
+//! 4. strict `wire_decode` REFUSES a named frame (string identifier),
+//! 5. unit variants additionally decode from the `{id: nil}` map form.
 
 use super::fixtures::*;
 use crate::auth::auth_key::AuthKeyAlgorithm;
@@ -16,8 +14,10 @@ use crate::auth::SecretString;
 use crate::batch::{IsolationLevel, VisibilityWait};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
+use crate::wire::{ActiveKeysChoice, ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
+use shamir_types::mpack;
 use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::QueryValue;
 
 // ---------------------------------------------------------------------------
 // Exhaustive variant identification — a NEW DbRequest VARIANT BREAKS
@@ -49,6 +49,10 @@ fn variant_name(req: &DbRequest) -> &'static str {
         DbRequest::BeginAuthKeyEnrollment { .. } => "BeginAuthKeyEnrollment",
         DbRequest::AddAuthKey { .. } => "AddAuthKey",
         DbRequest::RevokeAuthKey { .. } => "RevokeAuthKey",
+        DbRequest::Logout { .. } => "Logout",
+        DbRequest::KickSessions { .. } => "KickSessions",
+        DbRequest::OpenRestSession { .. } => "OpenRestSession",
+        DbRequest::IssueRestNonces { .. } => "IssueRestNonces",
     }
 }
 
@@ -150,6 +154,7 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 new_salt: secret_bytes(3),
                 new_stored_key: secret_bytes(4),
                 new_server_key: secret_bytes(5),
+                active_keys: ActiveKeysChoice::RevokeAll,
             }),
         ),
         (
@@ -253,7 +258,47 @@ fn samples() -> Vec<(&'static str, u8, DbRequest)> {
                 kid: "k-1".into(),
             },
         ),
+        (
+            "Logout",
+            32,
+            DbRequest::Logout {
+                other_sessions: true,
+            },
+        ),
+        (
+            "KickSessions",
+            33,
+            DbRequest::KickSessions {
+                user: "alice".into(),
+                session: Some(7),
+                hmac: Some("00".into()),
+            },
+        ),
+        (
+            "OpenRestSession",
+            34,
+            DbRequest::OpenRestSession {
+                authority: "db.example.com:8443".into(),
+            },
+        ),
+        (
+            "IssueRestNonces",
+            35,
+            DbRequest::IssueRestNonces { count: 4 },
+        ),
     ]
+}
+
+/// The internally tagged `{"op": <snake_case name>}` frame of a variant.
+fn named_tag_frame(name: &str) -> Vec<u8> {
+    let mut op = String::new();
+    for (index, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() && index > 0 {
+            op.push('_');
+        }
+        op.push(c.to_ascii_lowercase());
+    }
+    rmp_serde::to_vec_named(&mpack!({ "op": @ QueryValue::Str(op) })).expect("named frame")
 }
 
 // ---------------------------------------------------------------------------
@@ -273,7 +318,7 @@ const BLOCKED: &[&str] = &[];
 // ---------------------------------------------------------------------------
 
 #[test]
-fn db_request_numeric_oracle_exhaustive_all_23_variants() {
+fn db_request_numeric_oracle_exhaustive_all_27_variants() {
     assert_eq!(
         BLOCKED.len(),
         0,
@@ -281,7 +326,7 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
     );
 
     let table = samples();
-    assert_eq!(table.len(), 23, "DbRequest must keep 23 variants");
+    assert_eq!(table.len(), 27, "DbRequest must keep 27 variants");
 
     let mut failures: Vec<String> = Vec::new();
 
@@ -294,25 +339,7 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             continue;
         }
 
-        // 1. Named bytes, for variants whose nested payload types still admit
-        // their legacy local representation. For the three batch-bearing
-        // variants the local serializer's "named" output embeds the
-        // numeric-keyed manual `BatchRequest` grammar, so it is NOT a valid
-        // named-form oracle; each of those roots carries its OWN exact legacy
-        // named refusal fixture below instead. NO other sample is skipped.
-        let named = if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
-            None
-        } else {
-            match rmp_serde::to_vec_named(&value) {
-                Ok(bytes) => Some(bytes),
-                Err(error) => {
-                    failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
-                    None
-                }
-            }
-        };
-
-        // 2. Numeric bytes (WireCodec + IndexedKeys). Production emits the
+        // Numeric bytes (WireCodec + IndexedKeys). Production emits the
         //    design frame: typed `scopes` at batch member 13 (top-level
         //    batches only; nested batches inherit), retired member 12 never
         //    written, and §B member 4 `scopes` on CreateCursor/GetRecord.
@@ -326,7 +353,7 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             }
         };
 
-        // 3. Numeric variant prefix/id: unit -> bare id; payload -> {id: ..}
+        // Numeric variant prefix/id: unit -> bare id; payload -> {id: ..}
         //    as a one-entry fixmap (every id here is < 16, so the header is
         //    0x81 and the id is a single-byte positive fixint). Checked for
         //    EVERY sample that produced numeric bytes.
@@ -385,8 +412,7 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             }
         }
 
-        // Numeric roundtrip is authoritative for this root. Refuse the former
-        // named form whenever nested field-bearing payloads are present.
+        // Numeric roundtrip is authoritative for this root.
         if let Some(numeric) = numeric.as_deref() {
             let decoded = wire_decode::<DbRequest>(numeric);
             match decoded {
@@ -400,25 +426,15 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
                 }
             }
         }
-        // 6. Strict decode refuses the named bytes (string identifier). Each
+        // Strict decode refuses a named frame (string identifier). Each
         //    batch-bearing variant uses its OWN per-root exact LEGACY named
         //    field-bearing fixture (correct map length for the pairs it
-        //    writes, retired member 12, no §B member 13 `scopes`) fed through
-        //    the numeric wire decoder — the TxExecute fixture is never reused
-        //    for Execute/CreateCursor.
+        //    writes, retired member 12, no §B member 13 `scopes`).
         let named_refusal_stimulus = match name {
             "Execute" => execute_legacy_named(),
             "TxExecute" => tx_execute_nested_named(),
             "CreateCursor" => create_cursor_legacy_named(),
-            _ => {
-                let Some(named_bytes) = named.as_deref() else {
-                    failures.push(format!(
-                        "[{name}/strict-refusal] no named bytes (encode failed above)"
-                    ));
-                    continue;
-                };
-                named_bytes.to_vec()
-            }
+            _ => named_tag_frame(name),
         };
         match wire_decode::<DbRequest>(&named_refusal_stimulus) {
             Ok(_) => failures.push(format!(
@@ -433,17 +449,7 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             }
         }
 
-        // 7. The normal named codec refuses the numeric bytes (the buffered
-        //    integer tag key never matches the string `op` tag).
-        if let Some(numeric) = numeric.as_deref() {
-            if rmp_serde::from_slice::<DbRequest>(numeric).is_ok() {
-                failures.push(format!(
-                    "[{name}/named-refusal] from_slice ACCEPTED the numeric bytes"
-                ));
-            }
-        }
-
-        // 8. Unit variants also decode from the `{id: nil}` map form.
+        // Unit variants also decode from the `{id: nil}` map form.
         if is_unit {
             let nil_form = [0x81, id, 0xc0];
             match wire_decode::<DbRequest>(&nil_form) {

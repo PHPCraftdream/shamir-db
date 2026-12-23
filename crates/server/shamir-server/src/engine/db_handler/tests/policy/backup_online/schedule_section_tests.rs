@@ -34,6 +34,7 @@ use crate::boot::config::diagnostics::backup_online::metrics::{
 use crate::boot::config::diagnostics::backup_online::schedule::runner::spawn_for_test;
 use crate::boot::config::diagnostics::backup_online::OnlineBackupRegistry;
 use crate::config::{BackupRetentionConfig, ResolvedSchedule};
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::sync::durability::backup::online::progress::BackupStage;
 use crate::sync::durability::backup::online::protocol::OnlineBackupError;
@@ -136,8 +137,8 @@ async fn status(
     let conn = ConnectionServices::without_push(0);
     let response = tokio::time::timeout(
         remaining(deadline),
-        handler.execute(
-            &session(superuser),
+        handler.execute_with_rid(
+            &ExecuteCtx::new(&session(superuser), &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             {
@@ -145,7 +146,6 @@ async fn status(
                 batch.op("status", backup_status());
                 batch.build()
             },
-            &conn,
         ),
     )
     .await
@@ -599,7 +599,7 @@ async fn non_superuser_is_refused_with_a_configured_schedule() {
         .await
         .expect("bounded handler");
     match status(&h, false, deadline).await {
-        Err(code) => assert_eq!(code, "access_denied"),
+        Err(code) => assert_eq!(code, "permission_denied"),
         Ok(_) => panic!("non-superuser must be refused"),
     }
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);

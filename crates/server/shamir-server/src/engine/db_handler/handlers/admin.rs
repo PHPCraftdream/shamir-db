@@ -3,16 +3,21 @@ use std::sync::Arc;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::limits;
-use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::common::types::TransportKind;
+use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
+use shamir_connect::server::audit_chain::AuditChainWriter;
 use shamir_connect::server::changepw::{
-    finalize_change_password, start_change_password_challenge,
-    verify_change_password_request_with_sid, ChangePwRequest,
+    start_change_password_challenge, verify_change_password_request_with_sid, ChangePwRequest,
 };
-use shamir_connect::server::session::{Session, SessionStore};
+use shamir_connect::server::session::Session;
+use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_db::query::batch::{BatchOp, BatchRequest};
+use shamir_db::ShamirDb;
 use shamir_query_types::auth::SecretString;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::wire::ActiveKeysChoice;
+use shamir_server_security::background::JobKind;
 
 use crate::tables_registry::TablesRegistry;
 use crate::user_directory::FjallUserDirectory;
@@ -20,7 +25,8 @@ use shamir_server_security::user_directory::{
     derive_scram_record_gated, ScramDerivationError, ScramDerivationGate,
 };
 
-use crate::db_handler::handler::DbResponse;
+use crate::db_handler::handler::{session_actor, DbResponse};
+use crate::engine::db_handler::activity::server_busy_response;
 
 /// Optional admin glue — supplied by the boot path so admin ops that
 /// require server-side state (the SCRAM user directory + KDF cost
@@ -237,6 +243,7 @@ pub(crate) async fn create_scram_user(
 pub(crate) async fn set_superuser(
     admin: Option<&AdminGlue>,
     session: &Session,
+    maintenance: Option<WriterDrainGuard>,
     user: String,
     on: bool,
     hmac: Option<String>,
@@ -290,7 +297,24 @@ pub(crate) async fn set_superuser(
             return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
-    match admin.user_dir.set_superuser(&user, on, now_ns) {
+    // The write fsyncs and ends the sessions it revokes: off the async worker.
+    let user_dir = Arc::clone(&admin.user_dir);
+    let target = user.clone();
+    let Some(job) = user_dir
+        .background_jobs()
+        .try_start(JobKind::DirectoryWrite)
+    else {
+        return server_busy_response();
+    };
+    let written = tokio::task::spawn_blocking(job.cover_blocking(move || {
+        let _maintenance = maintenance;
+        user_dir.set_superuser(&target, on, now_ns)
+    }))
+    .await;
+    let Ok(written) = written else {
+        return crate::db_handler::db_error_response("internal_error", "set_superuser failed");
+    };
+    match written {
         Ok(_) => DbResponse::SuperuserSet { user, on },
         Err(e) => {
             let msg = e.to_string();
@@ -327,6 +351,7 @@ pub(crate) async fn set_superuser(
 pub(crate) async fn set_replicator(
     admin: Option<&AdminGlue>,
     session: &Session,
+    maintenance: Option<WriterDrainGuard>,
     user: String,
     on: bool,
     hmac: Option<String>,
@@ -378,7 +403,23 @@ pub(crate) async fn set_replicator(
             return crate::db_handler::db_error_response("auth_failed", "authentication failed")
         }
     };
-    match admin.user_dir.set_replicator(&user, on, now_ns) {
+    let user_dir = Arc::clone(&admin.user_dir);
+    let target = user.clone();
+    let Some(job) = user_dir
+        .background_jobs()
+        .try_start(JobKind::DirectoryWrite)
+    else {
+        return server_busy_response();
+    };
+    let written = tokio::task::spawn_blocking(job.cover_blocking(move || {
+        let _maintenance = maintenance;
+        user_dir.set_replicator(&target, on, now_ns)
+    }))
+    .await;
+    let Ok(written) = written else {
+        return crate::db_handler::db_error_response("internal_error", "set_replicator failed");
+    };
+    match written {
         Ok(_) => DbResponse::ReplicatorSet { user, on },
         Err(e) => {
             let msg = e.to_string();
@@ -426,6 +467,9 @@ pub(crate) async fn change_password_challenge(
         // Treat as auth failure rather than leaking existence info.
         return crate::db_handler::db_error_response("auth_failed", "user not found");
     };
+    // A bootstrap-token session proves the token as the old password: the
+    // account's own verifier is by now a random value nobody knows.
+    let record = session.bootstrap_verifier().cloned().unwrap_or(record);
 
     let now_ns = match UnixNanos::try_now() {
         Ok(now) => now.as_u64(),
@@ -457,22 +501,24 @@ pub(crate) async fn change_password_challenge(
 }
 
 /// `ChangePasswordVerify` (spec §12.5 step 2) — verify the old-password
-/// SCRAM proof, and on success persist the new credentials, bump
-/// `tickets_invalid_before_ns`, and kill every other live session for this
-/// user (spec §12.5.3).
+/// SCRAM proof, and on success persist the new credentials together with the
+/// caller's choice about the login keys and bump `tickets_invalid_before_ns`.
+/// The directory's session fence then ends every live session of this user,
+/// this one included (spec §12.5.3).
 ///
-/// `session_store` is threaded in from `super::handler::ShamirDbHandler`'s
-/// own `Arc<SessionStore>` field (see `ShamirDbHandler::with_session_store`)
-/// — it is only needed here, for the session-kill half of this flow.
+/// In a session the bootstrap token opened, the old password is that token and
+/// the change is allowed only while the account has no password of its own.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn change_password_verify(
     admin: Option<&AdminGlue>,
-    session_store: Option<&Arc<SessionStore>>,
+    maintenance: Option<WriterDrainGuard>,
+    audit: Option<&Arc<AuditChainWriter>>,
     session: &Session,
     client_proof_old: Vec<u8>,
     new_salt: Vec<u8>,
     new_stored_key: Vec<u8>,
     new_server_key: Vec<u8>,
+    active_keys: ActiveKeysChoice,
 ) -> DbResponse {
     let admin = match admin {
         Some(a) => a,
@@ -499,6 +545,7 @@ pub(crate) async fn change_password_verify(
     let Some(record) = admin.user_dir.lookup_by_name(&session.username) else {
         return crate::db_handler::db_error_response("auth_failed", "user not found");
     };
+    let record = session.bootstrap_verifier().cloned().unwrap_or(record);
 
     let request = ChangePwRequest {
         client_proof_old: proof_old,
@@ -543,53 +590,109 @@ pub(crate) async fn change_password_verify(
         }
     };
 
-    // Persist the new credentials AND bump `tickets_invalid_before_ns` in
-    // the SAME read-modify-write transaction (see `FjallUserDirectory::
-    // update_credentials` doc comment for why this must be one atomic
-    // write rather than a credential write followed by a separate
-    // `bump_tickets_invalid` call).
-    if let Err(e) = admin.user_dir.update_credentials(
-        &session.username,
-        apply.salt,
-        apply.stored_key,
-        *apply.server_key,
-        apply.kdf_params,
-        now_ns,
-    ) {
+    let active_keys = match active_keys {
+        ActiveKeysChoice::KeepActive => ActiveKeys::Keep,
+        ActiveKeysChoice::RevokeAll => ActiveKeys::Revoke,
+    };
+    // One atomic write: the new credentials, the key choice, its audit record
+    // and the `tickets_invalid_before_ns` bump. It runs on a blocking thread
+    // together with the server audit entry, so a dropped request splits
+    // neither from it.
+    let initial = session.bootstrap_verifier().is_some();
+    let user_dir = Arc::clone(&admin.user_dir);
+    let username = session.username.clone();
+    let audit = audit.filter(|_| initial).cloned();
+    let origin = audit_origin(session);
+    let Some(job) = user_dir
+        .background_jobs()
+        .try_start(JobKind::DirectoryWrite)
+    else {
+        return server_busy_response();
+    };
+    let written = tokio::task::spawn_blocking(job.cover_blocking(move || {
+        let _maintenance = maintenance;
+        let written = if initial {
+            user_dir.set_initial_password(&username, apply, active_keys, now_ns)
+        } else {
+            user_dir
+                .update_credentials(&username, apply, active_keys, now_ns)
+                .map(drop)
+        };
+        if let (Ok(()), Some(audit)) = (&written, audit) {
+            audit_initial_password(&audit, origin, username, now_ns);
+        }
+        written
+    }))
+    .await;
+    let Ok(written) = written else {
         return crate::db_handler::db_error_response(
-            "query",
+            "internal_error",
+            "changePasswordVerify: persist failed",
+        );
+    };
+    if let Err(e) = written {
+        // The only refusal of a well-formed initial set: it was already used.
+        let code = match e {
+            shamir_connect::Error::InvalidInput(_) if initial => "auth_failed",
+            _ => "query",
+        };
+        return crate::db_handler::db_error_response(
+            code,
             format!("changePasswordVerify: persist failed: {e}"),
         );
-    }
-
-    // Kill every other live session for this user (spec §12.5.3: "Все
-    // сессии юзера убиваются (включая текущую)"). Only reachable when the
-    // handler was constructed with a `SessionStore` (see Gap 2 in the task
-    // brief); if absent, the credential update above still lands — the
-    // ticket-revocation half is a documented partial-fix fallback.
-    if let Some(store) = session_store {
-        let _ = finalize_change_password(store, &session.user_id, now_ns);
     }
 
     DbResponse::ChangePasswordOk
 }
 
+/// Transport label and session-id prefix of a server audit entry.
+fn audit_origin(session: &Session) -> (&'static str, [u8; 8]) {
+    let transport = match session.transport_kind {
+        TransportKind::Tcp => "tcp",
+        TransportKind::WebSocket => "ws",
+        TransportKind::Unix => "unix",
+    };
+    let mut sid_prefix = [0u8; 8];
+    sid_prefix.copy_from_slice(&session.session_id[..8]);
+    (transport, sid_prefix)
+}
+
+/// Server audit-log entry for the first password of a bootstrap account; the
+/// directory's own audit record was already written with the password.
+fn audit_initial_password(
+    audit: &AuditChainWriter,
+    (transport, sid_prefix): (&'static str, [u8; 8]),
+    username: String,
+    now_ns: u64,
+) {
+    if let Err(error) = audit.append(
+        "bootstrap_password_set",
+        transport,
+        username,
+        "",
+        sid_prefix,
+        "ok",
+        Vec::new(),
+        now_ns,
+    ) {
+        tracing::error!(%error, "audit append rejected the initial password event");
+    }
+}
+
 /// Explicit allowlist of admin/DDL ops exempted from the coarse wire-admin
 /// gate (task #553, per `docs/dev-artifacts/design/root-user-group-dac-posture-550-decision.md`
-/// §2). Exactly the 4 ops the design decision named — `List`, `AccessTree`,
-/// `DescribeTable`, `GetTableSchema` — never derived from `is_write()` or
-/// any other classifier.
+/// §2), never derived from `is_write()` or any other classifier.
 ///
-/// Each of these 4 ops still runs its OWN independent per-table/per-path
-/// `authorize_access` check further down the stack (`admin_list.rs`,
-/// `admin_access.rs`'s `handle_access_tree`, `admin_describe.rs`,
-/// `admin_schema.rs`) — this predicate only stops the coarse gate from
-/// blocking them outright; it grants nothing by itself.
+/// Each exempted op still runs its OWN independent per-table/per-path
+/// `authorize_access` check further down the stack — this predicate only
+/// stops the coarse gate from blocking it outright; it grants nothing by
+/// itself. The dictionary ops are data-plane: the engine requires `Read`
+/// (dump) or `Write` (touch) on the repo (`admin_interner.rs`).
 ///
 /// The caller applies this allowlist only to leaves of `BatchTreeVisitor`.
 /// Containers are not exemptions: every nested leaf still undergoes the
-/// coarse gate and its own per-resource authorization. The other 8 ops that
-/// `is_write() == false` covers (`GetBufferConfig`, `MigrationStatus`, `InternerDump`,
+/// coarse gate and its own per-resource authorization. The other 7 ops that
+/// `is_write() == false` covers (`GetBufferConfig`, `MigrationStatus`,
 /// `ChangesSince`, `ListValidators`, `ListPublications`,
 /// `ListSubscriptions`, `ReplicationStatus`) are deliberately excluded too
 /// — extending the exemption to any of them is a separate, deliberate
@@ -600,6 +703,8 @@ pub(crate) fn is_coarse_admin_gate_exempt(op: &BatchOp) -> bool {
         BatchOp::List(_)
             | BatchOp::AccessTree(_)
             | BatchOp::DescribeTable(_)
+            | BatchOp::InternerDump(_)
+            | BatchOp::InternerTouch(_)
             // R1c 2b-1: the application-schema op is authorized inside the
             // engine handler per design §5.2 — `Read` on the database for
             // status (`Manage` will gate plan/apply in their steps). The
@@ -626,6 +731,31 @@ pub(crate) fn is_coarse_admin_gate_exempt(op: &BatchOp) -> bool {
             | BatchOp::ListShapeStats(_)
             | BatchOp::ResetShapeStats(_)
     )
+}
+
+/// The coarse superuser gate of `Execute`: the alias of the first admin op a
+/// non-superuser may not send, being neither exempt nor admitted by a granted
+/// right.
+pub(crate) async fn refused_admin_op(
+    db: &ShamirDb,
+    session: &Session,
+    batch: &BatchRequest,
+) -> Option<String> {
+    if session.permissions.is_superuser {
+        return None;
+    }
+    let actor = session_actor(session);
+    for visit in BatchTreeVisitor::new(&batch.queries).filter(|visit| visit.body_depth().is_none())
+    {
+        let op = &visit.entry.op;
+        if op.is_admin()
+            && !is_coarse_admin_gate_exempt(op)
+            && !db.admitted_by_rights(&actor, op).await
+        {
+            return Some(visit.op.0.to_string());
+        }
+    }
+    None
 }
 
 fn as_array_32(bytes: &[u8]) -> Option<[u8; 32]> {

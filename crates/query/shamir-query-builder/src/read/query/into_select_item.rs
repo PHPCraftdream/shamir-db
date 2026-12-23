@@ -17,6 +17,29 @@ pub enum PendingSelectItem {
         /// Presentation-only default display label.
         label: String,
     },
+    /// An item with a declared output label (`AS label`), client-side only.
+    Named {
+        /// The named item.
+        item: Box<PendingSelectItem>,
+        /// Label of the output column.
+        label: String,
+    },
+}
+
+impl PendingSelectItem {
+    /// Strip declared names; the outermost one wins.
+    pub(super) fn unwrap_named(self) -> (Self, Option<String>) {
+        match self {
+            Self::Named { item, label } => (item.unwrap_named().0, Some(label)),
+            other => (other, None),
+        }
+    }
+}
+
+impl IntoSelectItem for PendingSelectItem {
+    fn into_select_item(self) -> PendingSelectItem {
+        self
+    }
 }
 
 /// Anything convertible into a [`PendingSelectItem`].

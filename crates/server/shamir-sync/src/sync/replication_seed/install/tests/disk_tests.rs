@@ -1,21 +1,31 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, SeedInstallState, SeedTable};
-use shamir_db::storage::types::RecordKey;
+use shamir_db::storage::types::{KvOp, RecordKey};
 use shamir_db::{ShamirDb, SystemStoreConfig};
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::doc;
+use shamir_query_builder::write::insert;
 use shamir_types::codecs::interned::{inner_value_to_query_value, query_value_to_inner};
 use shamir_types::types::record_id::RecordId;
 use tokio::runtime::{Builder, Runtime};
+use tokio_util::sync::CancellationToken;
 
+use crate::replication::error::ReplError;
+use crate::replication::follower_loop::test_support::field_scope;
+use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
+use crate::replication::in_process::InProcessReplSource;
 use crate::replication_seed::codec::decode;
 use crate::replication_seed::error::invalid;
 use crate::replication_seed::exporter::export_open;
 use crate::replication_seed::install;
 use crate::replication_seed::install::installer::install_with;
-use crate::replication_seed::install::staging::{destination, open_image};
+use crate::replication_seed::install::staging::{destination, fresh, open_image};
 use crate::replication_seed::{verify, Manifest};
 
 // String-keyed record literal (the pre-interning shape `doc!` used to lower to).
@@ -97,6 +107,11 @@ fn runtime() -> Runtime {
 }
 
 async fn artifact(root: &Path) -> String {
+    exported_source(root).await.1
+}
+
+/// The source of an artifact, still serving, and the manifest digest.
+async fn exported_source(root: &Path) -> (ShamirDb, String) {
     let source = ShamirDb::init_memory().await.unwrap();
     source.create_db("app").await.expect("create_db");
     source
@@ -126,9 +141,10 @@ async fn artifact(root: &Path) -> String {
             .await
             .unwrap();
     }
-    export_open(&source, "app", "main", root, 1024)
+    let hash = export_open(&source, "app", "main", root, 1024)
         .await
-        .unwrap()
+        .unwrap();
+    (source, hash)
 }
 
 async fn artifact_with_source_id(root: &Path) -> (String, String, Vec<RecordId>) {
@@ -279,7 +295,7 @@ fn attempts(data: &Path) -> usize {
 }
 
 // Runtime teardown is not power-loss simulation. Boundary 6 flushes one row
-// before interruption, proving a genuinely partial cold image is abandoned.
+// before interruption, so the retry continues a genuinely partial cold image.
 #[test]
 fn every_publication_boundary_cold_retry_converges_without_row_replay() {
     for stop in 0..=6 {
@@ -340,9 +356,12 @@ fn every_publication_boundary_cold_retry_converges_without_row_replay() {
         });
         drop(rt);
         let attempts_after = attempts(&data);
-        if stop < 3 || stop == 6 {
+        if stop == 0 {
             assert_eq!(attempts_before, 1);
-            assert_eq!(attempts_after, 1, "abandoned attempt must be preserved");
+            assert_eq!(attempts_after, 1, "an attempt without tables is preserved");
+        } else if stop < 3 || stop == 6 {
+            assert_eq!(attempts_before, 1);
+            assert_eq!(attempts_after, 0, "the retry continues the same attempt");
         } else {
             assert_eq!(
                 attempts_after, 0,
@@ -450,4 +469,177 @@ fn ordinary_destination_and_different_completed_artifact_are_refused() {
     assert!(rt
         .block_on(install(&ordinary, "app", "main", &seed, &hash))
         .is_err());
+}
+
+/// Install `seed`, stopping after its first row, and return the attempt left.
+fn interrupted(data: &Path, seed: &Path, hash: &str) -> std::path::PathBuf {
+    let rt = runtime();
+    rt.block_on(install_with(data, "app", "main", seed, hash, |at| {
+        if at == 6 {
+            Err(invalid("injected interruption"))
+        } else {
+            Ok(())
+        }
+    }))
+    .unwrap_err();
+    drop(rt);
+    fs::read_dir(data)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.file_name().to_string_lossy().contains("-attempt-"))
+        .expect("interrupted attempt")
+        .path()
+}
+
+#[test]
+fn resumed_install_rewrites_a_row_that_does_not_read_back_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("artifact");
+    let data = dir.path().join("data");
+    let hash = runtime().block_on(artifact(&seed));
+    let attempt = interrupted(&data, &seed, &hash);
+
+    let rt = runtime();
+    rt.block_on(async {
+        let image = open_image(&attempt, "main").await.unwrap();
+        let info = image.tx_info_store().await.unwrap();
+        let permit = image.write_domain().admit().await.unwrap();
+        for config in SeedTable::load_configs(&info).await.unwrap() {
+            image.add_table_admitted(config, &permit).await.unwrap();
+        }
+        drop(permit);
+        let table = image.get_table("rows").await.unwrap();
+        table
+            .mvcc_store_for_test()
+            .unwrap()
+            .write_committed_to_history(
+                &[KvOp::Set(
+                    RecordKey::from_slice(b"opaque"),
+                    b"altered".to_vec().into(),
+                )],
+                1,
+            )
+            .await
+            .unwrap();
+        image.flush_all_history().await.unwrap();
+    });
+    drop(rt);
+
+    let rt = runtime();
+    rt.block_on(install(&data, "app", "main", &seed, &hash))
+        .unwrap();
+    drop(rt);
+    assert_eq!(
+        attempts(&data),
+        0,
+        "the altered attempt is the one published"
+    );
+    runtime().block_on(async {
+        let home = ShamirDb::init_seed(SystemStoreConfig::Fjall(data.join("shamir_db_meta.redb")))
+            .await
+            .unwrap();
+        let repo = home.get_db("app").unwrap().get_repo("main").unwrap();
+        let rows = repo.get_table("rows").await.unwrap();
+        let history = rows.mvcc_store_for_test().unwrap();
+        // The artifact gives both keys the same record.
+        assert_eq!(
+            history.get_at(b"opaque", 1).await.unwrap(),
+            history.get_at(b"second", 1).await.unwrap(),
+        );
+    });
+}
+
+#[test]
+fn a_re_exported_source_starts_a_clean_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("artifact");
+    let again = dir.path().join("re-exported");
+    let data = dir.path().join("data");
+    let hash = runtime().block_on(artifact(&seed));
+    let other = runtime().block_on(artifact(&again));
+    interrupted(&data, &seed, &hash);
+
+    let receipt = runtime()
+        .block_on(install(&data, "app", "main", &again, &other))
+        .unwrap();
+    assert_eq!(receipt.artifact_digest, other);
+    assert!(destination(&data, "app", "main").exists());
+    assert_eq!(attempts(&data), 1, "the other seed's attempt is left alone");
+}
+
+#[test]
+fn an_install_stage_can_be_entered_by_its_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let stage = fresh(&destination(dir.path(), "app", "main")).unwrap();
+
+    let mode = fs::metadata(&stage).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+}
+
+/// `rows` dropped and created again under its name, holding one new row.
+async fn replace_rows(source: &ShamirDb) {
+    source.drop_table("app", "main", "rows").await.unwrap();
+    source
+        .add_table("app", "main", "rows", false)
+        .await
+        .unwrap();
+    let (resolver, scope) = field_scope(source, "app", "main", &["name"]).await;
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.transactional();
+    batch.scopes([scope]);
+    batch
+        .try_insert(
+            "put",
+            insert("rows").row(doc! { "name" => "other table" }),
+            resolver.as_ref(),
+        )
+        .unwrap();
+    source.execute("app", &batch.build()).await.unwrap();
+}
+
+// The artifact names each table's incarnation, so a table replaced between the
+// export and the first pull stops the replica, also after a resumed install.
+#[test]
+fn a_table_replaced_before_the_first_pull_stops_the_installed_replica() {
+    for resumed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("artifact");
+        let data = dir.path().join("data");
+        // Multi-thread: the source keeps running while the install has its own.
+        let serving = Builder::new_multi_thread().enable_all().build().unwrap();
+        let (source, hash) = serving.block_on(exported_source(&seed));
+        if resumed {
+            interrupted(&data, &seed, &hash);
+        }
+        let rt = runtime();
+        rt.block_on(install(&data, "app", "main", &seed, &hash))
+            .unwrap();
+        drop(rt);
+        serving.block_on(async {
+            replace_rows(&source).await;
+            let follower =
+                ShamirDb::init_seed(SystemStoreConfig::Fjall(data.join("shamir_db_meta.redb")))
+                    .await
+                    .unwrap();
+            let error = run_follower_loop(
+                Arc::new(follower.clone()),
+                Arc::new(InProcessReplSource::new(source.clone())),
+                FollowerLoopConfig::new("probe", "app", "main")
+                    .with_poll_wait_ms(500)
+                    .with_max_iterations(20),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("the replaced table must not be applied");
+            assert!(
+                matches!(&error, ReplError::TableReplaced { table, .. } if table == "rows"),
+                "resumed={resumed}: {error}"
+            );
+            let repo = follower.get_db("app").unwrap().get_repo("main").unwrap();
+            let rows = repo.get_table("rows").await.unwrap();
+            assert_eq!(rows.counter_for_test().get().await.unwrap(), 2);
+        });
+    }
 }

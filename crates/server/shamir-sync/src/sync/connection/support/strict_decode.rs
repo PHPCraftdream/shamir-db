@@ -1,6 +1,6 @@
 //! STRICT-DECODERS (#2203): the crate's ONE generic strict MessagePack
 //! peer-frame decode helper, shared by the connection-scope decoder sites
-//! (handshake/resume paths) and the replication follower loop.
+//! (handshake paths) and the replication follower loop.
 
 use serde::de::DeserializeOwned;
 use shamir_connect::common::msgpack_extent;
@@ -24,7 +24,7 @@ use shamir_connect::common::msgpack_extent;
 /// applies.
 ///
 /// Visibility note: `pub(crate)` is the MINIMUM that still compiles —
-/// besides the connection-scope handshake/resume sites, the replication
+/// besides the connection-scope handshake sites, the replication
 /// follower loop (`sync/replication/follower_loop/loop_body.rs`)
 /// imports this helper (module is re-exported `pub(crate)` in
 /// `connection/mod.rs` for the same reason).
@@ -45,21 +45,4 @@ pub(crate) fn decode_strict<T: DeserializeOwned>(
         }
     }
     rmp_serde::from_slice(bytes)
-}
-
-/// The handshake's `ResumeInit` first-frame sniff (STRICT-DECODERS
-/// #2203): a frame is a resume frame only when the STRICT decoder accepts
-/// it as a whole — trailing/malformed bytes refuse — AND the decoded
-/// `ResumeInit` carries a non-empty `ticket`. `handshake.rs` calls this
-/// exact helper, so a regression test on the helper pins the production
-/// decision. MUTATION SENSITIVITY: reverting the body to a lenient
-/// `rmp_serde::from_slice` (which silently ignores appended bytes) makes
-/// any trailing-byte frame classify as resume and fails the
-/// `resume_init_sniff_helper_refuses_trailing_byte` regression in
-/// `trailing_byte_tests.rs`.
-pub(crate) fn is_resume_init_frame(bytes: &[u8]) -> bool {
-    matches!(
-        decode_strict::<crate::connection::wire::ResumeInit>(bytes),
-        Ok(r) if !r.ticket.is_empty()
-    )
 }

@@ -4,7 +4,7 @@
 //! variant string, unchanged.
 
 use crate::admin::types::changes_since_response::record_change::ChangeOpKind;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 const PUT_NAMED: &[u8] = &[0xa3, b'P', b'u', b't'];
 const DELETE_NAMED: &[u8] = &[0xa6, b'D', b'e', b'l', b'e', b't', b'e'];
@@ -48,7 +48,6 @@ fn change_op_kind_bare_ids_are_the_declaration_indexes_and_round_trip() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -57,17 +56,14 @@ fn change_op_kind_nil_id_map_form_is_decodable_per_the_root_grammar() {
         wire_decode::<ChangeOpKind>(&[0x81, 0x00, 0xc0]).unwrap(),
         ChangeOpKind::Put
     );
-    assert!(!is_wire_mode());
     assert_eq!(
         wire_decode::<ChangeOpKind>(&[0x81, 0x01, 0xc0]).unwrap(),
         ChangeOpKind::Delete
     );
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ChangeOpKind>(&[0x81, 0x02, 0xc0]),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -80,20 +76,16 @@ fn change_op_kind_strict_decoder_rejects_bad_identifiers_and_trailing_bytes() {
         wire_decode::<ChangeOpKind>(&unknown_id),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ChangeOpKind>(&signed_marker),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ChangeOpKind>(&string_identifier),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(!is_wire_mode());
     assert!(matches!(
         wire_decode::<ChangeOpKind>(&trailing),
         Err(StrictIdsError::Decode(_))
     ));
-    assert!(!is_wire_mode());
 }

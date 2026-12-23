@@ -98,13 +98,8 @@ fn after_without_tiebreaker_wire_shape_unchanged() {
 }
 
 #[test]
-fn dval_named_pagination_key_round_trips_and_numeric_wire_stays_pinned() {
+fn pagination_key_numeric_wire_stays_pinned_and_named_frame_is_refused() {
     let pagination = Pagination::after(vec![DVal::Int(1)], None);
-    let named = rmp_serde::to_vec_named(&pagination).unwrap();
-    assert_eq!(
-        rmp_serde::from_slice::<Pagination>(&named).unwrap(),
-        pagination
-    );
     let wire = wire_encode(&pagination).unwrap();
     assert_eq!(wire, [0x81, 0x02, 0x81, 0x00, 0x91, 0x01]);
     assert_eq!(wire_decode::<Pagination>(&wire).unwrap(), pagination);

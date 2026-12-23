@@ -13,6 +13,7 @@ pub(crate) use export::{schema_as_names, schema_digest};
 use verify::verifier;
 
 pub use error::SeedError;
+pub use export::holds::seed_holds;
 pub use export::maintenance_open::MaintenanceOpen;
 pub use exporter::export;
 pub use file_record::FileRecord;
@@ -31,8 +32,8 @@ pub use logical_dump::{
     IndexDescriptorKind, IndexOptions, LogicalDumpHeader, LogicalValue, PortableItem,
     PortableSchemaItem, RecordItem, RepositoryEngine, RepositoryItem, RepositoryVersion,
     ResourceRef, SchemaCompare, SchemaNumber, SchemaRule, SchemaValueKind, SectionInventory,
-    SectionKind, SectionRecord, SettingItem, SettingKey, TableItem, Trailer, TrailerSection,
-    ValidatorItem, ValidatorKind, VectorBackend, VectorMetric, Visibility,
+    SectionKind, SectionRecord, SettingItem, SettingKey, TableBufferSettings, TableItem, Trailer,
+    TrailerSection, ValidatorItem, ValidatorKind, VectorBackend, VectorMetric, Visibility,
 };
 // Stored-shape value conversion for the offline logical import stage
 // (consumed outside this crate); `logical_dump`'s root does not itself

@@ -220,7 +220,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     for (label, session) in [("alice1", &alice1), ("alice2", &alice2)] {
         let resp = send(&handler, session, &list_activity_req(all_all())).await;
         assert!(
-            matches!(resp, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied),
+            matches!(resp, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied),
             "{label}: scope All without the ActivityView grant must be permission_denied"
         );
     }
@@ -274,12 +274,12 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     let bob = register_session(&store, make_session(BOB, 0xB1, false));
     let denied_tx = send(&handler, &bob, &cancel_tx_req(tx_handle)).await;
     assert!(
-        matches!(&denied_tx, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied),
+        matches!(&denied_tx, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied),
         "bob cancelling alice's transaction: {denied_tx:?}"
     );
     let denied_cursor = send(&handler, &bob, &cancel_cursor_admin_req(cursor_id)).await;
     assert!(
-        matches!(&denied_cursor, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied),
+        matches!(&denied_cursor, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied),
         "bob cancelling alice's cursor: {denied_cursor:?}"
     );
 
@@ -346,7 +346,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     )
     .await;
     assert!(
-        matches!(&gone, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&gone, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound),
         "the owner's next use of a cancelled handle: {gone:?}"
     );
     let cancelled_cursor = send(&handler, &alice2, &cancel_cursor_admin_req(cursor_id)).await;
@@ -401,7 +401,7 @@ async fn run(guard: FlakeGuard, root: &std::path::Path) {
     )
     .await;
     assert!(
-        matches!(&gone, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&gone, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound),
         "the owner's use of a grant-cancelled handle: {gone:?}"
     );
 

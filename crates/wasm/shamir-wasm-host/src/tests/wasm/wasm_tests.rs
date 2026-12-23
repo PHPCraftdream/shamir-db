@@ -650,7 +650,7 @@ const UNREACHABLE_TRAP_WAT: &str = r#"
 "#;
 
 #[tokio::test]
-async fn rv_wasm_host_stack_overflow_maps_to_call_depth_error() {
+async fn rv_wasm_host_stack_overflow_has_its_own_message() {
     for mode in [TierMode::Never, TierMode::Now] {
         let engine = Arc::new(WasmEngine::new().expect("engine constructed"));
         let function = WasmFunction::from_wat_with_mode(
@@ -667,15 +667,15 @@ async fn rv_wasm_host_stack_overflow_maps_to_call_depth_error() {
         match &error {
             FunctionError::Compute(message) => {
                 assert!(
-                    message.contains("call depth exceeded"),
+                    message.contains("wasm stack exhausted"),
                     "{mode:?}: {message}"
                 );
                 assert!(
-                    !message.contains("call stack exhausted"),
+                    !message.contains("call depth exceeded"),
                     "{mode:?}: {message}"
                 );
             }
-            other => panic!("{mode:?}: expected call depth compute error, got {other:?}"),
+            other => panic!("{mode:?}: expected a stack compute error, got {other:?}"),
         }
         assert!(
             !matches!(error, FunctionError::FuelExhausted),

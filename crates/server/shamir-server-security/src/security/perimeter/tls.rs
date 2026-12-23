@@ -24,6 +24,8 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
+use tokio_rustls::rustls::pki_types::CertificateDer;
 use tokio_rustls::rustls::ServerConfig;
 
 use zeroize::Zeroizing;
@@ -60,6 +62,8 @@ const MAX_PEM_FILE_BYTES: u64 = 1024 * 1024;
 pub struct LoadedTls {
     pub server_config: Arc<ServerConfig>,
     pub generated: bool,
+    /// DER of the served end-entity certificate.
+    pub leaf_certificate: Vec<u8>,
 }
 
 /// Reads and validates one PEM file: size cap before the read (so an
@@ -184,9 +188,14 @@ pub fn load_or_generate(
 
     let server_config = make_server_config_from_pem(&cert_pem, &key_pem)
         .map_err(|e| TlsError::Build(e.to_string()))?;
+    let leaf_certificate = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+        .next()
+        .and_then(Result::ok)
+        .ok_or_else(|| TlsError::Build("no certificate in the pem file".to_string()))?;
     Ok(LoadedTls {
         server_config,
         generated,
+        leaf_certificate: leaf_certificate.as_ref().to_vec(),
     })
 }
 

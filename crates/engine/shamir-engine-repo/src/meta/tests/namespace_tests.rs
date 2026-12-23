@@ -9,6 +9,7 @@ const ALL: &[MetaKey] = &[
     MetaKey::Internals,
     MetaKey::Count,
     MetaKey::BufferConfig,
+    MetaKey::Retention,
     MetaKey::SortedIndexes,
     MetaKey::BaseIndexIndexes,
     MetaKey::BaseIndexIndexesUnique,
@@ -16,6 +17,7 @@ const ALL: &[MetaKey] = &[
     MetaKey::NextTxId,
     MetaKey::Validators,
     MetaKey::RepoIdentity,
+    MetaKey::ReplicationSources,
 ];
 
 #[test]

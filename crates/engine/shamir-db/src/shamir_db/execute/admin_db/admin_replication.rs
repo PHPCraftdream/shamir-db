@@ -9,14 +9,16 @@ use crate::query::admin::{
     AlterSubscriptionOp, CreatePublicationOp, CreateReplicationProfileOp, CreateSubscriptionOp,
     DropPublicationOp, DropReplicationProfileOp, DropSubscriptionOp, ReplStream, SubAction,
 };
-use crate::query::batch::{AdminExecutor, BatchError, BatchOp};
+use crate::query::batch::BatchError;
 use crate::query::read::{QueryRecord, QueryResult, QueryStats};
 use crate::repl_binding::pending::PENDING_STATE;
 use crate::repl_binding::{row_is_quarantined, SubscriptionBinding, SUBSCRIPTION_BINDING_VERSION};
 use crate::types::value::QueryValue;
+use crate::DbError;
 use shamir_query_types::admin::{ReplDirection, SeedSubscriptionLiveStatus};
-use shamir_query_types::read::{ReplyTypeId, TypedReplyDto};
+use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::ReplicationServe;
+use shamir_types::codecs::basic::from_query_value;
 use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
@@ -24,33 +26,16 @@ use super::helpers::{
     admin_result, db_error_to_batch, repl_guard_error_to_batch, repl_publications_result,
     repl_subscriptions_result, to_qv,
 };
-use super::reply_carrier::{reply_carrier, AdminReplyCarrier};
 
-/// The reply-side admin codec selection, carried TO the producer by the
-/// network entry points (no ambient flag across an await, no shape
-/// guessing): `Named` keeps the byte-frozen Direct record on every admin
-/// arm, `Numeric` builds the typed reply-record slot ONLY in the
-/// authorized `replication_status` arm (reply ID 8) and delegates
-/// everything else to the unchanged executor. This is an immutable
-/// per-request selection value, never a global.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AdminReplyCodec {
-    /// String-keyed records: the historical embedded/named behaviour.
-    #[default]
-    Named,
-    /// Numeric (dictionary-ID) replies: `replication_status` emits the
-    /// typed reply-record ID 8.
-    Numeric,
-}
-
-impl AdminReplyCodec {
-    /// Map the transport's sniffed body codec onto the producer selection.
-    /// The public embedded default stays `Named`.
-    pub fn from_body_codec(codec: shamir_query_types::wire::preflight::BodyCodec) -> Self {
-        match codec {
-            shamir_query_types::wire::preflight::BodyCodec::Named => Self::Named,
-            shamir_query_types::wire::preflight::BodyCodec::Numeric => Self::Numeric,
-        }
+fn unnamed_holder_error(error: DbError) -> BatchError {
+    match error {
+        DbError::ReplicationDestinationBound { .. } => BatchError::query_coded(
+            "",
+            "replication_destination_bound",
+            "the replication configuration holds this; ask a global administrator which \
+             publication, profile or subscription, and to drop or change it",
+        ),
+        other => repl_guard_error_to_batch(other),
     }
 }
 
@@ -74,6 +59,16 @@ impl ShamirAdminExecutor {
                 message: e.to_string(),
                 code: Some("access_denied".to_string()),
             })
+    }
+
+    /// Maps a refusal that something holds the target: publications, profiles
+    /// and subscriptions are named only to a caller who may list them.
+    pub(super) async fn holder_error_mapper(&self) -> fn(DbError) -> BatchError {
+        if self.authorize_repl_read().await.is_ok() {
+            repl_guard_error_to_batch
+        } else {
+            unnamed_holder_error
+        }
     }
 
     /// Authorize a replication read (List on root).
@@ -698,9 +693,7 @@ impl ShamirAdminExecutor {
                             })
                             .and_then(|row| row.get("streams"));
                         if let Some(streams) = streams {
-                            let bytes = rmp_serde::to_vec_named(streams)
-                                .map_err(|error| err(error.to_string()))?;
-                            let streams: Vec<ReplStream> = rmp_serde::from_slice(&bytes)
+                            let streams: Vec<ReplStream> = from_query_value(streams)
                                 .map_err(|error| err(error.to_string()))?;
                             for stream in streams {
                                 if !matches!(stream.direction, ReplDirection::Pull) {
@@ -813,26 +806,10 @@ impl ShamirAdminExecutor {
         repl_subscriptions_result(&records)
     }
 
-    /// `replication_status` in BOTH codecs now answers with the typed
-    /// reply-record ID 8 (the former named positional payload could not carry
-    /// the catalogue rows without refusing the map-valued reply field).
+    /// `replication_status` answers with the typed reply-record ID 8: the row
+    /// variant is chosen at expansion/fallback time (via
+    /// [`ShamirDb::seed_status_rows`]) BEFORE result sizing and stashing.
     pub(super) async fn handle_replication_status(&self) -> Result<QueryResult, BatchError> {
-        self.handle_replication_status_typed().await
-    }
-
-    /// The NUMERIC `replication_status` arm wrapper (reply-record ID 8): the
-    /// same typed record as the named arm; kept for the codec wrapper entry.
-    pub(super) async fn handle_replication_status_numeric(
-        &self,
-    ) -> Result<QueryResult, BatchError> {
-        self.handle_replication_status_typed().await
-    }
-
-    /// Typed `replication_status` reply: the row variant is chosen at
-    /// expansion/fallback time (via [`ShamirDb::seed_status_rows`]) BEFORE
-    /// result sizing and stashing, and the record is the typed slot reply —
-    /// never a numeric-slot substitute for a named map.
-    async fn handle_replication_status_typed(&self) -> Result<QueryResult, BatchError> {
         let err = batch_err;
         self.authorize_repl_read().await?;
         let table = self
@@ -921,44 +898,6 @@ impl ShamirAdminExecutor {
             })
             .await?;
         Ok(result.affected > 0)
-    }
-}
-
-/// The numeric-status admin-executor WRAPPER (S8): delegates EVERY op to the
-/// unchanged embedded/named [`ShamirAdminExecutor`] and intercepts only the
-/// authorized `replication_status` arm, where the numeric codec builds the
-/// typed reply-record ID 8. All other ops — including `list_subscriptions`,
-/// whose identical outer `subscriptions` key must never become a slot —
-/// keep the named Direct record byte-for-byte.
-pub(super) struct StatusCodecAdminExecutor {
-    inner: ShamirAdminExecutor,
-    codec: AdminReplyCodec,
-}
-
-impl StatusCodecAdminExecutor {
-    /// Build the wrapper over the unchanged embedded/named executor and
-    /// the immutable per-request codec selection (fields stay private; the
-    /// entry points construct through this constructor).
-    pub(super) fn new(inner: ShamirAdminExecutor, codec: AdminReplyCodec) -> Self {
-        Self { inner, codec }
-    }
-}
-
-#[async_trait::async_trait]
-impl AdminExecutor for StatusCodecAdminExecutor {
-    async fn execute_admin(&self, op: &BatchOp) -> Result<QueryResult, BatchError> {
-        // Routing follows the PRODUCING OP's classification, never the shape
-        // of the value it returns: the families whose typed record this
-        // wrapper builds are listed in `reply_carrier`, everything else
-        // (including a family that emits the identical `subscriptions` key)
-        // delegates to the unchanged executor.
-        match (self.codec, reply_carrier(op)) {
-            (
-                AdminReplyCodec::Numeric,
-                AdminReplyCarrier::TypedRecord(ReplyTypeId::SeedRepositoryStatusLive),
-            ) => self.inner.handle_replication_status_numeric().await,
-            _ => self.inner.execute_admin(op).await,
-        }
     }
 }
 

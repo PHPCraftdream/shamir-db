@@ -165,7 +165,7 @@ async fn ddl_set_table_schema_persists_and_validates() {
     // Invalid: missing required email.
     let bad = try_insert(&db, "testdb", "users", mpack!({"age": 25})).await;
     assert!(bad.is_err(), "missing required should be rejected");
-    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 6);
+    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 86);
 
     // Invalid: age out of range.
     let bad2 = try_insert(
@@ -176,7 +176,7 @@ async fn ddl_set_table_schema_persists_and_validates() {
     )
     .await;
     assert!(bad2.is_err(), "age > 150 should be rejected");
-    crate::record_names::assert_validator_fault(&bad2.unwrap_err(), 6);
+    crate::record_names::assert_validator_fault(&bad2.unwrap_err(), 88);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -237,7 +237,7 @@ async fn ddl_schema_survives_reopen() {
         bad.is_err(),
         "schema should survive reopen: missing email must still be rejected"
     );
-    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 6);
+    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 86);
 
     // A valid write should still succeed.
     let ok = try_insert(
@@ -383,7 +383,7 @@ async fn ddl_add_remove_get_schema() {
     };
     let bad = try_insert(&db, "testdb", "users", neg_record).await;
     assert!(bad.is_err());
-    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 6);
+    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 88);
 
     // Remove the age rule.
     let mut b = Batch::new();
@@ -502,7 +502,7 @@ async fn ddl_phase_b_through_reopen() {
         )
         .await;
         assert!(bad.is_err(), "bad format should be rejected");
-        crate::record_names::assert_validator_fault(&bad.unwrap_err(), 6);
+        crate::record_names::assert_validator_fault(&bad.unwrap_err(), 94);
     }
 
     // Session 2: reopen.
@@ -517,7 +517,7 @@ async fn ddl_phase_b_through_reopen() {
     )
     .await;
     assert!(bad.is_err(), "format check should survive reopen");
-    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 6);
+    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 94);
 
     // Valid write still works.
     let ok = try_insert(
@@ -689,7 +689,7 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
     // fails, a conforming record passes.
     let bad = try_insert(&db, "testdb", "users", mpack!({"created_by": "system"})).await;
     assert!(bad.is_err(), "missing required email must be rejected");
-    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 6);
+    crate::record_names::assert_validator_fault(&bad.unwrap_err(), 86);
     let ok = try_insert(
         &db,
         "testdb",

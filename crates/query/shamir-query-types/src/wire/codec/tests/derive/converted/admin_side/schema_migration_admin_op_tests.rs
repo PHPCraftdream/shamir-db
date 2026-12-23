@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use shamir_types::types::record_id::RecordId;
 
 use crate::admin::types::function_ops::DropFunctionOp;
@@ -11,14 +11,6 @@ use crate::admin::types::schema_migration::SchemaMigrationMetadata;
 use crate::admin::types::schema_migration::SchemaMigrationOp;
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "operation", content = "payload", rename_all = "snake_case")]
-enum SchemaMigrationAdminOpTwin {
-    ApplicationSchemaStatus(SchemaMigrationStatusRequest),
-    ApplicationSchemaPlan(SchemaMigrationPlanRequest),
-    ApplyApplicationSchemaMigration(SchemaMigrationApplyRequest),
-}
 
 fn target_zero() -> SchemaMigrationTarget {
     SchemaMigrationTarget {
@@ -74,12 +66,6 @@ fn apply_request() -> SchemaMigrationApplyRequest {
     }
 }
 
-fn assert_named_equal<T: Serialize, Twin: Serialize>(value: &T, twin: &Twin) -> Vec<u8> {
-    let named = rmp_serde::to_vec_named(value).unwrap();
-    assert_eq!(named, rmp_serde::to_vec_named(twin).unwrap());
-    named
-}
-
 fn assert_variant_payload(value: &SchemaMigrationAdminOp, index: u8, payload: &impl Serialize) {
     let bytes = wire_encode(value).unwrap();
     assert_eq!(&bytes[..2], &[0x81, index]);
@@ -87,79 +73,15 @@ fn assert_variant_payload(value: &SchemaMigrationAdminOp, index: u8, payload: &i
 }
 
 #[test]
-fn schema_migration_admin_op_named_path_and_variant_indexes() {
+fn schema_migration_admin_op_variant_indexes() {
     let status = SchemaMigrationAdminOp::ApplicationSchemaStatus(status_request());
-    let status_twin = SchemaMigrationAdminOpTwin::ApplicationSchemaStatus(status_request());
-    // Literal named map: operation=application_schema_status and payload={protocol_version:1,
-    // target:{database_identity:"1111111111111111"}}. No bytes are generated for this oracle.
-    const NAMED_STATUS: &[u8] = &[
-        0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xb9, b'a', b'p', b'p',
-        b'l', b'i', b'c', b'a', b't', b'i', b'o', b'n', b'_', b's', b'c', b'h', b'e', b'm', b'a',
-        b'_', b's', b't', b'a', b't', b'u', b's', 0xa7, b'p', b'a', b'y', b'l', b'o', b'a', b'd',
-        0x82, 0xb0, b'p', b'r', b'o', b't', b'o', b'c', b'o', b'l', b'_', b'v', b'e', b'r', b's',
-        b'i', b'o', b'n', 0x01, 0xa6, b't', b'a', b'r', b'g', b'e', b't', 0x81, 0xb1, b'd', b'a',
-        b't', b'a', b'b', b'a', b's', b'e', b'_', b'i', b'd', b'e', b'n', b't', b'i', b't', b'y',
-        0xb0, b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1',
-        b'1', b'1',
-    ];
-    let named = assert_named_equal(&status, &status_twin);
-    assert_eq!(named, NAMED_STATUS);
-    assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationAdminOp>(NAMED_STATUS).unwrap(),
-        status
-    );
-
     let plan = SchemaMigrationAdminOp::ApplicationSchemaPlan(plan_request());
-    let plan_twin = SchemaMigrationAdminOpTwin::ApplicationSchemaPlan(plan_request());
-    let named = assert_named_equal(&plan, &plan_twin);
-    assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationAdminOp>(&named).unwrap(),
-        plan
-    );
-
     let apply = SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(apply_request());
-    let apply_twin = SchemaMigrationAdminOpTwin::ApplyApplicationSchemaMigration(apply_request());
-    const NAMED_APPLY: &[u8] = &[
-        0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xd9, 0x22, b'a', b'p',
-        b'p', b'l', b'y', b'_', b'a', b'p', b'p', b'l', b'i', b'c', b'a', b't', b'i', b'o', b'n',
-        b'_', b's', b'c', b'h', b'e', b'm', b'a', b'_', b'm', b'i', b'g', b'r', b'a', b't', b'i',
-        b'o', b'n', 0xa7, b'p', b'a', b'y', b'l', b'o', b'a', b'd', 0x85, 0xb0, b'p', b'r', b'o',
-        b't', b'o', b'c', b'o', b'l', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x01, 0xa6,
-        b't', b'a', b'r', b'g', b'e', b't', 0x81, 0xb1, b'd', b'a', b't', b'a', b'b', b'a', b's',
-        b'e', b'_', b'i', b'd', b'e', b'n', b't', b'i', b't', b'y', 0xb0, b'1', b'1', b'1', b'1',
-        b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', 0xb4, b'e', b'x',
-        b'p', b'e', b'c', b't', b'e', b'd', b'_', b'p', b'r', b'e', b'd', b'e', b'c', b'e', b's',
-        b's', b'o', b'r', 0x82, 0xa7, b'o', b'r', b'd', b'i', b'n', b'a', b'l', 0x00, 0xa8, b'c',
-        b'h', b'e', b'c', b'k', b's', b'u', b'm', 0xdc, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb9, b'e', b'x',
-        b'p', b'e', b'c', b't', b'e', b'd', b'_', b'f', b'e', b'n', b'c', b'e', b'_', b'g', b'e',
-        b'n', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0x00, 0xa9, b'm', b'i', b'g', b'r', b'a',
-        b't', b'i', b'o', b'n', 0x83, 0xa8, b'm', b'e', b't', b'a', b'd', b'a', b't', b'a', 0x84,
-        0xa2, b'i', b'd', 0xa0, 0xa7, b'o', b'r', b'd', b'i', b'n', b'a', b'l', 0x00, 0xac, b'd',
-        b'i', b's', b'p', b'l', b'a', b'y', b'_', b'n', b'a', b'm', b'e', 0xa0, 0xb1, b'c', b'a',
-        b'n', b'o', b'n', b'i', b'c', b'a', b'l', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n',
-        0x01, 0xaa, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', b's', 0x91, 0x82, 0xa9,
-        b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xad, b'd', b'r', b'o', b'p', b'_',
-        b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', 0xa7, b'p', b'a', b'y', b'l', b'o', b'a',
-        b'd', 0x81, 0xad, b'd', b'r', b'o', b'p', b'_', b'f', b'u', b'n', b'c', b't', b'i', b'o',
-        b'n', 0xa1, b'f', 0xa8, b'c', b'h', b'e', b'c', b'k', b's', b'u', b'm', 0xdc, 0x00, 0x20,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00,
-    ];
-    let named = assert_named_equal(&apply, &apply_twin);
-    assert_eq!(named, NAMED_APPLY);
-    assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationAdminOp>(NAMED_APPLY).unwrap(),
-        apply
-    );
-
     // All three variants are checked in declaration order: status=0, plan=1, apply=2.
     assert_variant_payload(&status, 0, &status_request());
     assert_variant_payload(&plan, 1, &plan_request());
-    // Apply traverses the nested Submission and its DropFunction operation; its complete named
-    // serialization is independently hand-derived above.
+    // Apply traverses the nested Submission and its DropFunction operation; its complete numeric
+    // bytes are hand-derived below.
     assert_variant_payload(&apply, 2, &apply_request());
     for value in [&status, &plan, &apply] {
         let bytes = wire_encode(value).unwrap();
@@ -340,18 +262,7 @@ const PLAN_SUBMISSION_NUMERIC: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ]; // 55 bytes
 
-// PLAN_POPULATED_NAMED.len() = 355. Recount (1): 82 (1) | a9"operation"
-// b7"application_schema_plan" (34) | a7"payload" (8) | 84 (1) |
-// b0"protocol_version" 01 (18) | a6"target" 81 b1"database_identity"
-// b0+16 (43) | b4"expected_predecessor" 82 a7"ordinal" 00 a8"checksum"
-// dc 00 20 +32 (75) | aa"migrations" 91 + submission (175), where the
-// submission = 83 (1) + metadata pair 56 + operations pair 62 + checksum
-// pair 44 = 163. Recount (2): 1+34+8+1+18+43+75+175 = 355 bytes for const
-// PLAN_POPULATED_NAMED (byte comparison below; the submission carries ONE
-// checksum pair — a duplicate would add 44 bytes).
-
-/// PLAN_POPULATED_NAMED_LEN: the 355-byte named plan frame length.
-const PLAN_POPULATED_NAMED_LEN: usize = 355;
+/// The retired named frame of the same populated plan, kept as a refusal stimulus.
 const PLAN_POPULATED_NAMED: &[u8] = &[
     0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xb7, b'a', b'p', b'p', b'l',
     b'i', b'c', b'a', b't', b'i', b'o', b'n', b'_', b's', b'c', b'h', b'e', b'm', b'a', b'_', b'p',
@@ -387,7 +298,6 @@ fn schema_migration_plan_with_populated_submission_has_exact_bytes() {
     let mut plan = plan_request();
     plan.migrations = vec![apply_request().migration];
     let plan_op = SchemaMigrationAdminOp::ApplicationSchemaPlan(plan.clone());
-    let plan_twin = SchemaMigrationAdminOpTwin::ApplicationSchemaPlan(plan.clone());
 
     // Full numeric frame: 122 bytes (root 2 + protocol pair 2 + target 20
     // + predecessor 40 + migrations pair 57 with submission 55); recount
@@ -403,31 +313,18 @@ fn schema_migration_plan_with_populated_submission_has_exact_bytes() {
     );
     assert_eq!(PLAN_SUBMISSION_NUMERIC.len(), PLAN_SUBMISSION_NUMERIC_LEN);
 
-    // Full named frame: 355 bytes, hand-derived as one literal (recount
-    // (1)/(2) above const PLAN_POPULATED_NAMED); the twin enum still
-    // serializes identically (snake_case tagging contract).
-    let named = rmp_serde::to_vec_named(&plan_op).unwrap();
-    assert_eq!(named, PLAN_POPULATED_NAMED);
-    assert_eq!(named.len(), PLAN_POPULATED_NAMED_LEN);
-    assert_eq!(named, rmp_serde::to_vec_named(&plan_twin).unwrap());
-    assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationAdminOp>(PLAN_POPULATED_NAMED).unwrap(),
-        plan_op
-    );
-
     // Numeric roundtrip reconstructs the populated plan.
     assert_eq!(
         wire_decode::<SchemaMigrationAdminOp>(PLAN_POPULATED_NUMERIC).unwrap(),
         plan_op
     );
 
-    // The strict codec refuses the named bytes; the named codec refuses the
-    // numeric bytes.
+    // The named body is refused, strictly and through a plain deserializer.
     assert!(matches!(
-        wire_decode::<SchemaMigrationAdminOp>(&named),
+        wire_decode::<SchemaMigrationAdminOp>(PLAN_POPULATED_NAMED),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(rmp_serde::from_slice::<SchemaMigrationAdminOp>(&numeric).is_err());
+    assert!(rmp_serde::from_slice::<SchemaMigrationAdminOp>(PLAN_POPULATED_NAMED).is_err());
 }
 
 #[test]

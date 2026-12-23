@@ -31,7 +31,7 @@
  * ## Why the lowering is type-driven
  *
  * Every payload type is resolved from the generated wire-dictionary tables
- * (`lower-schema.ts`), so the 23 request roots, the 93 batch ops, the 27
+ * (`lower-schema.ts`), so the 23 request roots, the 95 batch ops, the 27
  * filter variants and the 127 slice structs share ONE path: a member is
  * lowered by its DECLARED type, never by recursively renaming keys. A type
  * the bridge cannot represent (today only BatchOp id 80
@@ -117,6 +117,8 @@ export function lowerDbRequest<T extends object>(req: T, ctx: BridgeContext = {}
       if (key === 'op') continue;
       members[key] = raw;
     }
+    // Already discriminated (`replHello` / `replPull`, or a second lowering).
+    if (typeof members['variant'] === 'string') return { op, ...members } as T;
     return { op, ...(lower(payloadEnum, members, ctx) as Record<string, unknown>) } as T;
   }
   const fields = REQUEST_FIELDS[op];
@@ -128,6 +130,11 @@ export function lowerDbRequest<T extends object>(req: T, ctx: BridgeContext = {}
   for (const [key, raw] of Object.entries(record)) {
     if (key === 'op') continue;
     const field = declared.get(key);
+    // The v5 scope fence is absent from the generated cursor and point-read tables.
+    if ((op === 'create_cursor' || op === 'get_record') && key === 'scopes') {
+      out[key] = raw;
+      continue;
+    }
     if (field === undefined) shapeError(`DbRequest root "${op}" has undeclared member "${key}"`);
     if (raw === undefined) continue;
     if (raw === null && field.option) {
@@ -218,7 +225,7 @@ export function decodeDbReply(
   if (!isNumericReplyBody(bytes)) {
     throw new WireStrictError(
       'decode',
-      'named reply to a numeric request is refused (the numeric dial never negotiates a legacy named grant)',
+      'the reply is not keyed by numeric field ids; only numeric replies are accepted',
     );
   }
   const slots = expectations === undefined

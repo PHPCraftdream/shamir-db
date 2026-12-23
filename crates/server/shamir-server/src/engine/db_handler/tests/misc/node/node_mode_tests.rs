@@ -30,6 +30,8 @@ use shamir_query_builder::write::{insert, upsert};
 use shamir_query_types::read::{FieldId, ScopeTable};
 
 use crate::db_handler::config::NodeMode;
+use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::tx_registry::InteractiveTx;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -181,12 +183,14 @@ fn write_batch_insert(
     b.build()
 }
 
-/// A read-only batch: a single SELECT from `items`.
-fn read_batch_select() -> shamir_query_builder::BatchRequest {
+/// A read-only batch: a single SELECT from `items`, its dictionary declared.
+async fn read_batch_select(handler: &ShamirDbHandler) -> shamir_query_builder::BatchRequest {
     let mut b = Batch::new();
     b.try_query("r1", Query::from("items"))
         .expect("query registers");
-    b.build()
+    let mut batch = b.build();
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
+    batch
 }
 
 /// A mixed batch: a read (SELECT) followed by an insert.
@@ -221,12 +225,11 @@ async fn readwrite_allows_write_batch() {
     let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             write_batch_upsert(dict, scope),
-            &conn,
         )
         .await;
 
@@ -245,19 +248,18 @@ async fn readonly_rejects_write_batch() {
     let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             write_batch_insert(&dict, scope),
-            &conn,
         )
         .await;
 
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied", "wrong code; message: {message}");
+            assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
         }
         other => panic!("ReadOnly node should reject writes, got: {other:?}"),
     }
@@ -271,12 +273,11 @@ async fn readonly_allows_read_batch() {
     let conn = ConnectionServices::without_push(0);
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
-            read_batch_select(),
-            &conn,
+            read_batch_select(&handler).await,
         )
         .await;
 
@@ -296,19 +297,18 @@ async fn readonly_rejects_mixed_batch() {
     let (dict, scope) = repo_scope_and_dict(&handler, &["id", "v"]).await;
 
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             mixed_batch(&dict, scope),
-            &conn,
         )
         .await;
 
     match resp {
         DbResponse::Error { fault } => {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied", "wrong code; message: {message}");
+            assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
         }
         other => panic!("ReadOnly node should reject mixed batch, got: {other:?}"),
     }
@@ -356,7 +356,7 @@ fn rv_server_c73466a7_readonly_tx_execute_accepts_select() {
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 handle,
-                read_batch_select(),
+                read_batch_select(&handler).await,
             )
             .await;
 
@@ -389,7 +389,7 @@ fn rv_server_c73466a7_readonly_tx_execute_rejects_insert() {
         match resp {
             DbResponse::Error { fault } => {
                 let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "access_denied", "wrong code; message: {message}");
+                assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
             }
             other => panic!("ReadOnly node must reject TxExecute INSERT, got: {other:?}"),
         }
@@ -447,7 +447,7 @@ fn rv_server_c73466a7_readonly_tx_commit_with_staged_writes_rejected() {
         match resp {
             DbResponse::Error { fault } => {
                 let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "access_denied", "wrong code; message: {message}");
+                assert_eq!(code, "read_only_replica", "wrong code; message: {message}");
             }
             other => panic!("ReadOnly node must refuse committing staged writes, got: {other:?}"),
         }

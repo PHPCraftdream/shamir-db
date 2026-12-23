@@ -1,5 +1,5 @@
 //! Wire-path latency benches — Д2 (interactive tx lifecycle) and
-//! Д3 (SCRAM handshake + resume fast-path).
+//! Д3 (SCRAM handshake + reconnect fast-path).
 //!
 //! ## What this measures
 //!
@@ -27,12 +27,10 @@
 //!   * `full_scram_connect` — `Client::connect()` against a freshly
 //!     spawned server. Dominated by Argon2id (memory_kb=19456, t=2,
 //!     p=1 — spec floor).
-//!   * `resume_fast_path` — a fresh SCRAM connect captures a resumption
-//!     ticket + pin per iteration (untimed setup via `bench_batched_async`),
-//!     then `Client::resume()` is timed. Tickets are single-use and the
-//!     server's resume-cache evicts old entries under churn, so a fresh
-//!     ticket per measured iteration is required (mirrors the original
-//!     `iter_batched` design).
+//!   * `reconnect_fast_path` — each iteration gets its own SCRAM session
+//!     (untimed setup via `bench_batched_async`), then
+//!     `Client::reconnect()` is timed: a reconnect retires the previous
+//!     session handle, so a session cannot be reused across iterations.
 
 use std::hint::black_box;
 use std::rc::Rc;
@@ -60,7 +58,7 @@ use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 
-use shamir_client::{Client, ConnectOptions, ResumeOptions};
+use shamir_client::{Client, ConnectOptions, ReconnectOptions};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
@@ -378,7 +376,7 @@ fn main() {
     }
 
     // -----------------------------------------------------------------
-    // Group 2: handshake_paths — full SCRAM connect vs resumption fast-path
+    // Group 2: handshake_paths — full SCRAM connect vs reconnect fast-path
     // -----------------------------------------------------------------
     //
     // `handle`/`_temp` are declared in `main`'s own scope (not a nested
@@ -387,7 +385,7 @@ fn main() {
     // REGISTER closures here — they don't execute them; execution happens
     // inside `h.run()`. A nested block that shuts the server down before
     // `h.run()` runs tears it down before any registered closure ever
-    // connects, so every `full_scram_connect`/`resume_fast_path` call
+    // connects, so every `full_scram_connect`/`reconnect_fast_path` call
     // hits a dead listener (`ConnectionRefused`).
     //
     // `setup_live_server()` (and the pinned-hash capture below) run on a
@@ -400,7 +398,7 @@ fn main() {
     // loops and the `TcpListener` they own. The listener socket dies (and
     // every subsequent connect gets `ConnectionRefused`) the moment
     // `setup_live_server()` returns, well before any registered
-    // `full_scram_connect`/`resume_fast_path` closure runs. `server_rt`
+    // `full_scram_connect`/`reconnect_fast_path` closure runs. `server_rt`
     // stays alive until after `h.run()` so the accept loops keep running
     // for the whole bench.
     // Multi-thread, NOT `new_current_thread()`: a current-thread runtime
@@ -419,22 +417,6 @@ fn main() {
     let (handle, addr, _temp, password) = server_rt.block_on(setup_live_server());
     let password = Arc::new(password);
     {
-        // Capture a resumption ticket + pin for the resume-path bench setup
-        // needs the pinned hash. Doing this once means the loop only pays
-        // the resume cost, not the full SCRAM cost, on the per-iteration
-        // setup path below.
-        let pinned_hash = server_rt.block_on(async {
-            let client = connect_client(addr, &password).await;
-            // Ensure the session is fully registered server-side before
-            // closing — mirror the pattern in `tests/duplex_e2e.rs::
-            // resume_then_concurrent` which always pings once before
-            // closing & resuming.
-            client.ping().await.expect("setup ping");
-            let pin = client.server_pub_key_pin();
-            client.close().await;
-            pin
-        });
-
         // -- full_scram_connect: Argon2id-bound.
         {
             let password = password.clone();
@@ -448,42 +430,33 @@ fn main() {
             });
         }
 
-        // -- resume_fast_path: skip Argon2id.
+        // -- reconnect_fast_path: skip Argon2id.
         //
-        // Tickets are single-use AND the server's resume-cache evicts old
-        // entries under churn — a simple rotation chain (use ticket N,
-        // capture N+1, repeat) fails after K iterations when the chain
-        // accumulates state the server has decided to drop. Cleanest fix:
-        // `bench_batched_async` — setup phase grabs a fresh ticket via a
-        // full SCRAM connect for EACH measured iteration. The setup cost is
-        // excluded from the measurement, the resume call is what's timed.
+        // A reconnect retires the previous session handle, so each measured
+        // iteration gets its own SCRAM session from the untimed setup phase.
         {
             let password = password.clone();
             h.bench_batched_async(
-                "handshake_paths/resume_fast_path",
+                "handshake_paths/reconnect_fast_path",
                 move || {
                     let password = password.clone();
                     async move {
-                        // Fresh ticket per measured iteration. NOT timed.
-                        let c = connect_client(addr, &password).await;
-                        c.ping().await.expect("setup ping");
-                        let ticket = c
-                            .resumption_ticket()
-                            .expect("server issues ticket")
-                            .to_vec();
-                        c.close().await;
-                        ticket
+                        let client = connect_client(addr, &password).await;
+                        client.ping().await.expect("setup ping");
+                        client
                     }
                 },
-                move |ticket| async move {
-                    let client = Client::resume(ResumeOptions {
-                        addr,
-                        server_name: "localhost".to_string(),
-                        ticket,
-                        pinned_hash,
-                    })
-                    .await
-                    .expect("resume");
+                move |first| async move {
+                    let client = first
+                        .reconnect(ReconnectOptions {
+                            addr,
+                            server_name: "localhost".to_string(),
+                            connect_timeout: None,
+                            handshake_timeout: None,
+                            request_timeout: None,
+                        })
+                        .await
+                        .expect("reconnect");
                     black_box(&client);
                     client.close().await;
                 },

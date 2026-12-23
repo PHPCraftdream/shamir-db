@@ -15,8 +15,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use shamir_query_types::batch::{ExecPolicy, ResyncRequiredDetail, VisibilityWait};
+use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, Actor, ResourcePath};
+use crate::engine::tx::TxLockGuard;
 use crate::query::batch::{
     execute_in_open_tx, open_interactive_tx, BatchError, BatchRequest, BatchResponse,
     TransactionInfo,
@@ -27,6 +29,7 @@ use super::super::shamir_db::ShamirDb;
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::db_execute::quarantined_read_hit;
 use super::function_invoker::ShamirFunctionInvoker;
+use super::scope_pin::{NamePins, PinnedRepos};
 use super::table_resolver::DbTableResolver;
 
 /// S5c-X PR8b: ordinary READS of a quarantined (`resync_required`) repo fail
@@ -99,10 +102,9 @@ pub(crate) fn tx_read_quarantine_refusal_for_request(
 }
 
 /// Per-request interactive-tx execution options (S8): the server-owned
-/// resource policy, the exact caller-owned deadline cap, the optional
-/// per-execution admin observer and the immutable admin reply-codec
-/// selection travel as ONE small immutable value, so the network entry
-/// points stay within the argument budget.
+/// resource policy, the exact caller-owned deadline cap and the optional
+/// per-execution admin observer travel as ONE small immutable value, so the
+/// network entry points stay within the argument budget.
 pub struct TxExecOptions {
     /// The server-owned resource policy.
     pub policy: ExecPolicy,
@@ -110,10 +112,6 @@ pub struct TxExecOptions {
     pub deadline_cap: Option<Duration>,
     /// Per-execution admin observer (audit).
     pub repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
-    /// The immutable admin reply-codec selection (Named is the historical
-    /// behaviour; Numeric makes ONLY the authorized `replication_status`
-    /// arm emit the typed reply-record ID 8).
-    pub admin_codec: crate::AdminReplyCodec,
 }
 
 impl ShamirDb {
@@ -210,8 +208,7 @@ impl ShamirDb {
         request: &BatchRequest,
         tx: &mut crate::engine::tx::TxContext,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_as(Actor::System, db_name, request, tx)
-            .await
+        on_heap(|| self.tx_execute_as(Actor::System, db_name, request, tx)).await
     }
 
     /// EXECUTE with an explicit [`Actor`].
@@ -235,7 +232,7 @@ impl ShamirDb {
         request: &BatchRequest,
         tx: &mut crate::engine::tx::TxContext,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_policy(actor, db_name, request, tx, ExecPolicy::EMBEDDED)
+        on_heap(|| self.tx_execute_with_policy(actor, db_name, request, tx, ExecPolicy::EMBEDDED))
             .await
     }
 
@@ -248,8 +245,10 @@ impl ShamirDb {
         tx: &mut crate::engine::tx::TxContext,
         policy: ExecPolicy,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_policy_and_budget(actor, db_name, request, tx, policy, None)
-            .await
+        on_heap(|| {
+            self.tx_execute_with_policy_and_budget(actor, db_name, request, tx, policy, None)
+        })
+        .await
     }
 
     /// Execute with an exact caller-owned cap, without changing request limits.
@@ -263,24 +262,24 @@ impl ShamirDb {
         policy: ExecPolicy,
         deadline_cap: Option<Duration>,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_policy_and_budget_and_repo_observer(
-            actor,
-            db_name,
-            request,
-            tx,
-            policy,
-            deadline_cap,
-            None,
-        )
+        on_heap(|| {
+            self.tx_execute_with_policy_and_budget_and_repo_observer(
+                actor,
+                db_name,
+                request,
+                tx,
+                policy,
+                deadline_cap,
+                None,
+            )
+        })
         .await
     }
 
     /// Execute in an open transaction with a per-execution admin observer.
     ///
-    /// Public embedded default: the admin reply codec stays
-    /// [`crate::AdminReplyCodec::Named`]; the numeric selection rides the
-    /// options entry below. The `too_many_arguments` allow is PRE-EXISTING
-    /// on this signature (it is unchanged from the base).
+    /// The `too_many_arguments` allow is PRE-EXISTING on this signature (it
+    /// is unchanged from the base).
     #[allow(clippy::too_many_arguments)]
     pub async fn tx_execute_with_policy_and_budget_and_repo_observer(
         &self,
@@ -292,28 +291,24 @@ impl ShamirDb {
         deadline_cap: Option<Duration>,
         repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_options(
-            actor,
-            db_name,
-            request,
-            tx,
-            TxExecOptions {
-                policy,
-                deadline_cap,
-                repo_admin_observer,
-                admin_codec: crate::AdminReplyCodec::Named,
-            },
-        )
+        on_heap(|| {
+            self.tx_execute_with_options(
+                actor,
+                db_name,
+                request,
+                tx,
+                TxExecOptions {
+                    policy,
+                    deadline_cap,
+                    repo_admin_observer,
+                },
+            )
+        })
         .await
     }
 
-    /// Execute in an open transaction with the ADDITIVE admin reply-codec
-    /// selection (S8, network entry): the per-request [`TxExecOptions`]
-    /// carry the policy, the deadline cap, the observer and the immutable
-    /// [`crate::AdminReplyCodec`]; every transaction refusal and the
-    /// mixed-alias batch semantics are untouched — only the authorized
-    /// `replication_status` arm may emit the typed reply-record ID 8 under
-    /// `Numeric`.
+    /// Execute in an open transaction with per-request [`TxExecOptions`] (the
+    /// network entry).
     pub async fn tx_execute_with_options(
         &self,
         actor: Actor,
@@ -324,8 +319,10 @@ impl ShamirDb {
     ) -> Result<BatchResponse, BatchError> {
         // Authorization must consume, not renew, the caller's remaining budget.
         let started = Instant::now();
-        let mut auth = self
-            .authorize_batch(request, actor, db_name)
+        let pinned = PinnedRepos::bind(self.get_db(db_name).as_ref(), &request.scopes)?;
+        let names = NamePins::new(self, &actor, db_name, &pinned, request);
+        let observe = |path: &ResourcePath, action: Action| names.capture(path, action);
+        let mut auth = on_heap(|| self.authorize_batch_observed(request, actor, db_name, &observe))
             .await?
             .with_policy(options.policy);
         if let Some(cap) = options.deadline_cap {
@@ -361,29 +358,22 @@ impl ShamirDb {
         let resolver = DbTableResolver {
             db,
             validators: self.validators().clone(),
+            pinned: pinned.clone(),
+            names,
         };
         let admin = ShamirAdminExecutor {
             shamir: self.clone(),
             db_name: db_name.to_string(),
             actor: auth.actor().clone(),
             repo_admin_observer: options.repo_admin_observer,
+            pinned: pinned.clone(),
         };
         let invoker = ShamirFunctionInvoker {
             shamir: self.clone(),
             db_name: db_name.to_string(),
+            pinned,
         };
-        match options.admin_codec {
-            crate::AdminReplyCodec::Named => {
-                execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx).await
-            }
-            crate::AdminReplyCodec::Numeric => {
-                let wrapped = super::admin_replication::StatusCodecAdminExecutor::new(
-                    admin,
-                    options.admin_codec,
-                );
-                execute_in_open_tx(auth, &resolver, Some(&wrapped), Some(&invoker), tx).await
-            }
-        }
+        on_heap(|| execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx)).await
     }
 
     /// COMMIT: run the Phase-A commit pipeline on a parked interactive tx and
@@ -447,7 +437,7 @@ impl ShamirDb {
         actor: Actor,
         db_name: &str,
         repo_name: &str,
-        tx: crate::engine::tx::TxContext,
+        mut tx: crate::engine::tx::TxContext,
         wait: Option<VisibilityWait>,
     ) -> Result<TransactionInfo, BatchError> {
         // Resolve the store BEFORE the authorization gate: the caller has
@@ -471,7 +461,9 @@ impl ShamirDb {
         // `TxBegin` authorizes Read on the database node, `TxCommit` Write: a
         // session whose database ACL narrowed while the transaction was parked
         // lands here with staged record locks still held. Release them the way
-        // the pipeline's own abort arms do (`acknowledgement/tail.rs`).
+        // the pipeline's own abort arms do (`acknowledgement/tail.rs`). The
+        // guard also covers a caller dropping the authorization.
+        let locks = TxLockGuard::new(&mut tx, repo.core());
         if let Err(e) = self
             .authorize_access(
                 &actor,
@@ -482,9 +474,10 @@ impl ShamirDb {
             )
             .await
         {
-            crate::engine::tx::release_interactive_tx_locks(&tx, repo.core()).await;
+            locks.release().await;
             return Err(BatchError::query_coded("", "access_denied", e.to_string()));
         }
+        locks.disarm();
         let tx_id = tx.tx_id.0;
         let snapshot_version = tx.snapshot_version;
         let wait = wait.unwrap_or_else(|| repo.commit_visibility_wait());
@@ -501,15 +494,14 @@ impl ShamirDb {
     /// Authorization is deliberately not taken here so the parked-commit caller can hold it under
     /// its cleanup guard, keeping the release alive across cancellation.
     ///
-    /// Known limit: after `disarm()` hands the context to the engine, cleanup is the pipeline's
-    /// responsibility. Before `CommitDriver::new` (`entry.rs:756`), the pipeline awaits at
-    /// `entry.rs:685-756`; dropped requests in those windows may strand Level-3 locks. See task #2020.
+    /// A dropped future releases the record locks: [`TxLockGuard`] covers the repository check
+    /// here and the pipeline's own waits, until its commit driver takes over.
     pub async fn tx_commit_parked_as(
         &self,
         db_name: &str,
         repo_name: &str,
         bound: Option<&crate::engine::repo::RepoInstance>,
-        tx: crate::engine::tx::TxContext,
+        mut tx: crate::engine::tx::TxContext,
         release: ParkedTxRelease,
         wait: Option<VisibilityWait>,
     ) -> Result<TransactionInfo, BatchError> {
@@ -530,10 +522,12 @@ impl ShamirDb {
             });
         };
         if let Some(bound) = bound {
+            let locks = TxLockGuard::new(&mut tx, bound.core());
             let same = match (bound.tx_gate().await, repo.tx_gate().await) {
                 (Ok(parked), Ok(current)) => std::sync::Arc::ptr_eq(&parked, &current),
                 _ => false,
             };
+            locks.disarm();
             if !same {
                 release_parked_tx(tx, &release).await;
                 return Err(BatchError::QueryError {

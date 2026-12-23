@@ -81,3 +81,9 @@ pub const SESSION_RECONNECT_CHALLENGE_V1: &[u8] = b"SHAMIR-SESSION-RECONNECT-CHA
 
 /// Session reconnect proof transcript tag.
 pub const SESSION_RECONNECT_PROOF_V1: &[u8] = b"SHAMIR-SESSION-RECONNECT-PROOF-v1";
+
+/// Session REST request proof transcript tag.
+pub const SESSION_REST_REQUEST_V1: &[u8] = b"SHAMIR-SESSION-REST-REQUEST-v1";
+
+/// Auth-key enrollment transcript tag (signed by the key being enrolled).
+pub const AUTH_KEY_ENROLL_V1: &[u8] = b"SHAMIR-AUTH-KEY-ENROLL-v1";

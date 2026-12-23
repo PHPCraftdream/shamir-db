@@ -44,7 +44,7 @@ use shamir_query_types::admin::CreateIndexOp;
 use shamir_query_types::write::DVal;
 
 use crate::ddl::CreateIndexBuildError;
-use crate::dict::{self, FieldResolver};
+use crate::dict::{self, require_detached, FieldResolver};
 
 /// A validated index-kind specification.
 ///
@@ -118,6 +118,7 @@ impl IndexSpec {
         if_not_exists: bool,
         scope: &dyn FieldResolver,
     ) -> Result<CreateIndexOp, CreateIndexBuildError> {
+        require_detached(scope)?;
         // Textual field paths resolve through the dictionary scope here —
         // the only place lowering happens (FK1 row 11: `fields`/`include`
         // are `[P…]`, column and segment order preserved).

@@ -5,9 +5,12 @@ use shamir_client as core;
 use super::options::ConnectWsBrowserOptions;
 use crate::client::{from_core, ShamirClient};
 use crate::secrets;
-use crate::{bounded, checked_port, infra_error, millis, optional_pin, unresolved_addr};
+use crate::{
+    bounded, checked_port, handshake_budget, infra_error, millis, optional_pin, remaining,
+    unresolved_addr,
+};
 
-/// TLS trust for the browser-profile entry points: caller-supplied PEM
+/// TLS trust for the browser-profile entry point: caller-supplied PEM
 /// anchors, or the bundled WebPKI roots. The underlying PEM error can echo
 /// a line of the input, so it is dropped in favour of a fixed message.
 pub(crate) fn browser_trust(ca_pem: Option<&str>) -> Result<core::WssTrust> {
@@ -34,7 +37,7 @@ pub(crate) fn connect_ws_browser(
             ))
         })?;
     let req_timeout = millis(opts.request_timeout_ms);
-    let budget = millis(opts.handshake_timeout_ms);
+    let budget = handshake_budget(millis(opts.handshake_timeout_ms));
     let mut core_opts = core::ConnectOptions {
         addr: unresolved_addr(),
         server_name: opts.server_name,
@@ -53,7 +56,7 @@ pub(crate) fn connect_ws_browser(
         core_opts.addr = bounded(budget, "dns", core::resolve_host(&host, port))
             .await
             .map_err(infra_error)?;
-        core_opts.handshake_timeout = budget.map(|b| b.saturating_sub(started.elapsed()));
+        core_opts.handshake_timeout = remaining(budget, started);
         let client =
             core::Client::connect_ws_browser(core::BrowserWsOptions::new(core_opts, origin, trust))
                 .await

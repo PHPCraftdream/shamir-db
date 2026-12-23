@@ -1,40 +1,14 @@
-use serde::{Deserialize, Serialize};
-
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::ReplRequest;
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "repl_op", rename_all = "snake_case")]
-enum ReplRequestTwin {
-    Hello {
-        proto_ver: u32,
-        node_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        capabilities: Option<Vec<String>>,
-    },
-    Pull {
-        db: String,
-        repo: String,
-        from_version: u64,
-        limit: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        wait_ms: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        capabilities: Option<Vec<String>>,
-    },
-}
-
-fn assert_case(value: ReplRequest, twin: ReplRequestTwin, numeric: &[u8]) {
-    let named = rmp_serde::to_vec_named(&value).unwrap();
-    assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-    assert_eq!(rmp_serde::from_slice::<ReplRequest>(&named).unwrap(), value);
+fn assert_case(value: ReplRequest, numeric: &[u8]) {
     assert_eq!(wire_encode(&value).unwrap(), numeric);
     assert_eq!(wire_decode::<ReplRequest>(numeric).unwrap(), value);
 }
 
 #[test]
-fn repl_request_has_exact_numeric_and_named_bytes() {
+fn repl_request_has_exact_numeric_bytes() {
     // Both variants are covered; no variant is skipped. Their only nested values are
     // integers, strings, and Option<Vec<String>>, so no unconverted nested enum/type is crossed.
     let hello_without_capabilities = ReplRequest::Hello {
@@ -42,40 +16,13 @@ fn repl_request_has_exact_numeric_and_named_bytes() {
         node_id: "n".into(),
         capabilities: None,
     };
-    let hello_without_capabilities_twin = ReplRequestTwin::Hello {
-        proto_ver: 1,
-        node_id: "n".into(),
-        capabilities: None,
-    };
-    // Manually encoded named map: {repl_op: hello, proto_ver: 1, node_id: n}.
-    const NAMED_HELLO: &[u8] = &[
-        0x83, 0xa7, b'r', b'e', b'p', b'l', b'_', b'o', b'p', 0xa5, b'h', b'e', b'l', b'l', b'o',
-        0xa9, b'p', b'r', b'o', b't', b'o', b'_', b'v', b'e', b'r', 0x01, 0xa7, b'n', b'o', b'd',
-        b'e', b'_', b'i', b'd', 0xa1, b'n',
-    ];
-    let named = rmp_serde::to_vec_named(&hello_without_capabilities).unwrap();
-    assert_eq!(named, NAMED_HELLO);
-    assert_eq!(
-        named,
-        rmp_serde::to_vec_named(&hello_without_capabilities_twin).unwrap()
-    );
-    assert_eq!(
-        rmp_serde::from_slice::<ReplRequest>(&named).unwrap(),
-        hello_without_capabilities
-    );
     assert_case(
         hello_without_capabilities,
-        hello_without_capabilities_twin,
         &[0x81, 0x00, 0x82, 0x00, 0x01, 0x01, 0xa1, b'n'],
     );
 
     assert_case(
         ReplRequest::Hello {
-            proto_ver: 1,
-            node_id: "n".into(),
-            capabilities: Some(vec!["x".into()]),
-        },
-        ReplRequestTwin::Hello {
             proto_ver: 1,
             node_id: "n".into(),
             capabilities: Some(vec!["x".into()]),
@@ -87,11 +34,6 @@ fn repl_request_has_exact_numeric_and_named_bytes() {
     // u32::MAX is the integer boundary for Hello.proto_ver.
     assert_case(
         ReplRequest::Hello {
-            proto_ver: u32::MAX,
-            node_id: "n".into(),
-            capabilities: None,
-        },
-        ReplRequestTwin::Hello {
             proto_ver: u32::MAX,
             node_id: "n".into(),
             capabilities: None,
@@ -111,14 +53,6 @@ fn repl_request_has_exact_numeric_and_named_bytes() {
             wait_ms: None,
             capabilities: None,
         },
-        ReplRequestTwin::Pull {
-            db: "d".into(),
-            repo: "r".into(),
-            from_version: 2,
-            limit: 3,
-            wait_ms: None,
-            capabilities: None,
-        },
         &[
             0x81, 0x01, 0x84, 0x00, 0xa1, b'd', 0x01, 0xa1, b'r', 0x02, 0x02, 0x03, 0x03,
         ],
@@ -126,14 +60,6 @@ fn repl_request_has_exact_numeric_and_named_bytes() {
     // wait_ms present and capabilities absent.
     assert_case(
         ReplRequest::Pull {
-            db: "d".into(),
-            repo: "r".into(),
-            from_version: 2,
-            limit: 3,
-            wait_ms: Some(4),
-            capabilities: None,
-        },
-        ReplRequestTwin::Pull {
             db: "d".into(),
             repo: "r".into(),
             from_version: 2,
@@ -156,14 +82,6 @@ fn repl_request_has_exact_numeric_and_named_bytes() {
             wait_ms: None,
             capabilities: Some(vec!["x".into()]),
         },
-        ReplRequestTwin::Pull {
-            db: "d".into(),
-            repo: "r".into(),
-            from_version: 2,
-            limit: 3,
-            wait_ms: None,
-            capabilities: Some(vec!["x".into()]),
-        },
         &[
             0x81, 0x01, 0x85, 0x00, 0xa1, b'd', 0x01, 0xa1, b'r', 0x02, 0x02, 0x03, 0x03, 0x05,
             0x91, 0xa1, b'x',
@@ -179,14 +97,6 @@ fn repl_request_has_exact_numeric_and_named_bytes() {
             wait_ms: Some(4),
             capabilities: Some(vec!["x".into()]),
         },
-        ReplRequestTwin::Pull {
-            db: "d".into(),
-            repo: "r".into(),
-            from_version: 2,
-            limit: 3,
-            wait_ms: Some(4),
-            capabilities: Some(vec!["x".into()]),
-        },
         &[
             0x81, 0x01, 0x86, 0x00, 0xa1, b'd', 0x01, 0xa1, b'r', 0x02, 0x02, 0x03, 0x03, 0x04,
             0x04, 0x05, 0x91, 0xa1, b'x',
@@ -195,14 +105,6 @@ fn repl_request_has_exact_numeric_and_named_bytes() {
     // Integer boundaries for Pull.from_version, Pull.limit, and Pull.wait_ms.
     assert_case(
         ReplRequest::Pull {
-            db: "d".into(),
-            repo: "r".into(),
-            from_version: u64::MAX,
-            limit: u32::MAX,
-            wait_ms: Some(u32::MAX),
-            capabilities: None,
-        },
-        ReplRequestTwin::Pull {
             db: "d".into(),
             repo: "r".into(),
             from_version: u64::MAX,

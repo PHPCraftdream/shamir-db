@@ -6,12 +6,15 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use shamir_connect::common::error::Error;
+use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 
-use crate::auth_keys::AuthKeyEnrollmentOutcome;
+use crate::auth_keys::{AuthKeyAuditAction, AuthKeyEnrollmentOutcome, AuthKeyRevokeError};
 use crate::user_directory::FjallUserDirectory;
 
-use super::support::{audit_len, enroll, keypair, new_directory, seed_user};
+use super::support::{
+    audit_len, enroll, keypair, new_directory, new_password, seed_user, user_record,
+};
 
 fn enroll_outcome(
     dir: &FjallUserDirectory,
@@ -155,7 +158,7 @@ fn concurrent_last_credential_revocation_race() {
         .count();
     let refused = results
         .iter()
-        .filter(|r| matches!(r, Err(Error::InvalidInput(_))))
+        .filter(|r| matches!(r, Err(AuthKeyRevokeError::LastRecoveryCredential)))
         .count();
     assert_eq!(revoked, 1, "exactly one revoke must win");
     assert_eq!(refused, 1, "the last-credential guard must fire once");
@@ -199,4 +202,71 @@ fn concurrent_same_key_revoke_is_idempotent() {
         .count();
     assert_eq!(revoked, 1, "exactly one thread performs the revoke");
     assert_eq!(audit_len(&dir), 2);
+}
+
+/// Eight bootstrap-token sessions race to choose the first password: one
+/// wins, the flag outlives a reopen, and a late token rotation cannot replace
+/// the chosen password.
+#[test]
+fn the_initial_password_is_set_exactly_once_also_across_a_reopen() {
+    let (tmp, directory) = new_directory();
+    seed_user(&directory, "u");
+    let dir = Arc::new(directory);
+    let barrier = Arc::new(Barrier::new(8));
+
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let dir = Arc::clone(&dir);
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                barrier.wait();
+                dir.set_initial_password("u", new_password(), ActiveKeys::Keep, 100)
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|h| h.join().expect("join"))
+        .collect();
+
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(results
+        .iter()
+        .filter(|r| r.is_err())
+        .all(|r| matches!(r, Err(Error::InvalidInput(_)))));
+    let audit = dir.list_auth_key_audit_records().expect("audit");
+    assert_eq!(audit.len(), 1, "refusals are not audited as changes");
+    assert_eq!(
+        audit[0].action,
+        AuthKeyAuditAction::SetInitialPasswordKeptKeys
+    );
+
+    drop(dir);
+    let reopened = FjallUserDirectory::open(tmp.path()).expect("reopen");
+    assert!(reopened.password_chosen("u").expect("flag"));
+    assert!(matches!(
+        reopened.set_initial_password("u", new_password(), ActiveKeys::Revoke, 200),
+        Err(Error::InvalidInput(_))
+    ));
+    let mut late_rotation = user_record();
+    late_rotation.stored_key.0 = [0xEE; 32];
+    reopened
+        .replace_verifier("u", &late_rotation)
+        .expect("a no-op, not an error");
+    let kept = reopened.lookup_by_name("u").expect("record");
+    assert_eq!(kept.stored_key.0, new_password().stored_key.0);
+}
+
+#[test]
+fn an_ordinary_password_change_also_ends_the_initial_set() {
+    let (_tmp, directory) = new_directory();
+    seed_user(&directory, "u");
+    assert!(!directory.password_chosen("u").expect("flag"));
+    directory
+        .update_credentials("u", new_password(), ActiveKeys::Keep, 100)
+        .expect("change");
+    assert!(matches!(
+        directory.set_initial_password("u", new_password(), ActiveKeys::Keep, 200),
+        Err(Error::InvalidInput(_))
+    ));
 }

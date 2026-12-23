@@ -1,6 +1,6 @@
 use crate::admin::{AddSchemaRuleOp, ConstraintsDto, FieldRuleDto};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![field_id(value)]).unwrap()
@@ -52,7 +52,6 @@ fn add_schema_rule_exact_numeric_bytes_and_named_refusal() {
     ));
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<AddSchemaRuleOp>(NUMERIC).unwrap(), value);
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -88,5 +87,4 @@ fn add_schema_rule_rejects_unknown_and_positional_payloads() {
         matches!(error, StrictIdsError::PositionalStruct),
         "{error:?}"
     );
-    assert!(!is_wire_mode());
 }

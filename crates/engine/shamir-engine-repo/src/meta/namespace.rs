@@ -23,6 +23,8 @@ pub enum MetaKey {
     Count,
     /// MemBuffer config persistence. Inline as system("buffer_config").
     BufferConfig,
+    /// Per-table history retention, stored in the info-twin.
+    Retention,
     /// SortedIndexManager registry. Inline as system("sorted_indexes").
     SortedIndexes,
     /// base_index IndexManager regular-index registry.
@@ -74,6 +76,9 @@ pub enum MetaKey {
     /// S5c-X PR6b-1: outstanding replication redo receipt; separate key
     /// from the bookmark; codec only — no production writer in this PR.
     ReplicationReceipt,
+
+    /// The source incarnation each replica table follows.
+    ReplicationSources,
 }
 
 impl MetaKey {
@@ -88,6 +93,7 @@ impl MetaKey {
             MetaKey::Internals => "internals",
             MetaKey::Count => "count",
             MetaKey::BufferConfig => "buffer_config",
+            MetaKey::Retention => "_m.ret",
             MetaKey::SortedIndexes => "sorted_indexes",
             MetaKey::BaseIndexIndexes => "indexes",
             MetaKey::BaseIndexIndexesUnique => "indexes_unique",
@@ -98,6 +104,7 @@ impl MetaKey {
             MetaKey::LifecycleRecord => "_t.lcr",
             MetaKey::ReplicationBookmark => "_t.rbm",
             MetaKey::ReplicationReceipt => "_t.rrc",
+            MetaKey::ReplicationSources => "_t.rsr",
         }
     }
 

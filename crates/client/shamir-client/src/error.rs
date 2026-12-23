@@ -1,10 +1,13 @@
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
 use shamir_query_types::wire::preflight::ReplyDecodeError;
-use shamir_query_types::wire::WireFaultCode;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use thiserror::Error;
+
+use crate::LostOutcome;
 
 /// Maximum scanner depth for generic peer protocols.
 const MAX_SCAN_DEPTH: usize = shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
@@ -234,7 +237,187 @@ fn code_words(code: WireFaultCode) -> &'static str {
         WireFaultCode::ResultTooLarge => {
             "the result is too large; reduce the result size, projection or page size"
         }
+        WireFaultCode::SchemaMigrationInProgress => {
+            "a schema migration is in progress; retry after it completes"
+        }
+        WireFaultCode::SchemaMigrationInDoubt => {
+            "a schema migration is unresolved; read status and recover it"
+        }
+        WireFaultCode::SchemaMigrationChecksumMismatch => {
+            "a migration body differs from the recorded one"
+        }
+        WireFaultCode::SchemaMigrationGap => {
+            "the migration ordinals are not contiguous with the journal"
+        }
+        WireFaultCode::SchemaMigrationPredecessorMismatch => {
+            "the expected predecessor is not the journal head; read status"
+        }
+        WireFaultCode::SchemaMigrationFollowerReadOnly => {
+            "a follower refuses schema migrations; use the primary"
+        }
+        WireFaultCode::SchemaMigrationDurabilityUnavailable => {
+            "the migration journal could not be read or made durable"
+        }
+        WireFaultCode::SchemaMigrationPostconditionFailed => {
+            "a migration operation failed its postcondition"
+        }
+        WireFaultCode::SchemaMigrationIdentityMismatch => {
+            "the migration targets a different database identity"
+        }
+        WireFaultCode::SchemaMigrationOperationDeferred => {
+            "the migration operation is deferred by this server"
+        }
+        WireFaultCode::ServerBusy => {
+            "the server is busy and refused this operation; retry after a backoff"
+        }
+        WireFaultCode::UserExists => {
+            "a user with this name already exists"
+        }
+        WireFaultCode::TxNotFound => {
+            "the transaction handle is not open; begin a new transaction"
+        }
+        WireFaultCode::TxTooLarge => {
+            "the transaction exceeded its staged size cap and was rolled back"
+        }
+        WireFaultCode::TxHandleConflict => {
+            "the new transaction handle collided; begin again"
+        }
+        WireFaultCode::Timeout => {
+            "the execution time budget was exceeded"
+        }
+        WireFaultCode::LockTimeout => {
+            "locks were not acquired within the timeout"
+        }
+        WireFaultCode::ReadOnlyReplica => {
+            "this node is a read-only replica; write on the leader"
+        }
+        WireFaultCode::OnlineBackupFollowerReadOnly => {
+            "a follower refuses online backup start and cancel; use the leader"
+        }
+        WireFaultCode::PermissionDenied => {
+            "the session lacks the privilege this operation requires"
+        }
+        WireFaultCode::HmacRequired => {
+            "the destructive operation carries no HMAC tag"
+        }
+        WireFaultCode::HmacMismatch => {
+            "the HMAC tag does not match the request"
+        }
+        WireFaultCode::InvalidOwner => {
+            "the named owner or group is not acceptable"
+        }
+        WireFaultCode::BackupInvalidDestination => {
+            "the server refused the backup destination"
+        }
+        WireFaultCode::BackupIoError => {
+            "the backup failed on an I/O error on the server"
+        }
+        WireFaultCode::NestingTooDeep => {
+            "the request is nested past a server limit; simplify it"
+        }
+        WireFaultCode::MissingRequired => {
+            "a required field is missing"
+        }
+        WireFaultCode::TypeMismatch => {
+            "a field has the wrong type"
+        }
+        WireFaultCode::OutOfRange => {
+            "a number is outside the allowed range"
+        }
+        WireFaultCode::NotInEnum => {
+            "a value is not one of the allowed values"
+        }
+        WireFaultCode::WrongLength => {
+            "a value does not have the required length"
+        }
+        WireFaultCode::TooShort => {
+            "a value is shorter than allowed"
+        }
+        WireFaultCode::TooLong => {
+            "a value is longer than allowed"
+        }
+        WireFaultCode::NullNotAllowed => {
+            "a field does not accept null"
+        }
+        WireFaultCode::BadFormat => {
+            "a value does not have the required format"
+        }
+        WireFaultCode::CompareViolation => {
+            "a comparison between fields of the record does not hold"
+        }
+        WireFaultCode::FkRequiresIndex => {
+            "the referenced field needs an index before a foreign key can use it"
+        }
+        WireFaultCode::UniqueRequiresIndex => {
+            "the field needs an index before it can be declared unique"
+        }
+        WireFaultCode::RenameIndexFailed => {
+            "the index could not be renamed"
+        }
+        WireFaultCode::CrossFamilyCollision => {
+            "the index name exists in several index families; drop it first"
+        }
+        WireFaultCode::RepositoryReplaced => {
+            "the repository was replaced while the batch was running"
+        }
+        WireFaultCode::GatewayOpDisallowed => {
+            "a function may not run this operation"
+        }
+        WireFaultCode::InvalidUsername => {
+            "the username is not acceptable"
+        }
+        WireFaultCode::TxAlreadyOpen => {
+            "the session already has an open transaction"
+        }
+        WireFaultCode::TxWrongDb => {
+            "the transaction belongs to another database"
+        }
+        WireFaultCode::TxWrongRepo => {
+            "the transaction belongs to another repository"
+        }
+        WireFaultCode::UnknownRepoScope => {
+            "field ids were sent for a repository without its scope"
+        }
+        WireFaultCode::BufferConfigNoEffect => {
+            "the buffer configuration would have no effect"
+        }
+        WireFaultCode::CursorIdConflict => {
+            "the cursor id is already in use"
+        }
+        WireFaultCode::UnsupportedQueryVersion => {
+            "the server does not support this query language version"
+        }
+        WireFaultCode::TransactionAborted => {
+            "the transaction was aborted"
+        }
     }
+}
+
+/// The member-9 bound in a `ClientError::Db` message (`... limit=<n>`), for a
+/// binding that re-encodes the rendered error as a typed fault.
+pub fn rendered_limit(message: &str) -> Option<u64> {
+    let (_, rest) = message.rsplit_once(" limit=")?;
+    rest.split(' ').next()?.parse().ok()
+}
+
+/// `code path=[id,…]` of one nested fault.
+fn leaf_summary(fault: &shamir_query_types::wire::WireFault) -> String {
+    let mut summary = fault.code.label().to_owned();
+    if let Some(path) = &fault.path {
+        let segments: Vec<String> = path
+            .segments()
+            .iter()
+            .map(|id| id.get().to_string())
+            .collect();
+        summary.push_str(&format!(" path=[{}]", segments.join(",")));
+    }
+    summary
+}
+
+/// The fault of a reply when it says more than its code: a field path, nested
+/// faults or the refused operation.
+pub(crate) fn detailed_fault(fault: Box<WireFault>) -> Option<Box<WireFault>> {
+    (fault.path.is_some() || fault.faults.is_some() || fault.op_trace.is_some()).then_some(fault)
 }
 
 /// Typed `WireFault` rendering (FK1 §15): the SDK renders prose locally
@@ -276,7 +459,8 @@ pub(crate) fn render_fault(fault: &shamir_query_types::wire::WireFault) -> (Stri
         detail.push_str(&format!(" limit={limit}"));
     }
     if let Some(leaves) = &fault.faults {
-        detail.push_str(&format!(" leaves={}", leaves.len()));
+        let leaves: Vec<String> = leaves.iter().map(leaf_summary).collect();
+        detail.push_str(&format!(" leaves=[{}]", leaves.join("; ")));
     }
     let message = format!("{} ({}){}", code_words(fault.code), code, detail);
     (code.to_owned(), message)
@@ -334,17 +518,65 @@ pub(crate) fn decode_strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Clie
 
 pub(crate) fn reply_decode_refusal(error: ReplyDecodeError) -> ClientError {
     match error {
-        ReplyDecodeError::Raw(error) => {
-            refuse_decode(&format!("strict decode refused: {error}"))
-        }
-        ReplyDecodeError::NamedKindTag => refuse_decode(
-            "strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)",
-        ),
-        ReplyDecodeError::NamedDecode(error) => ClientError::Decode(error),
+        ReplyDecodeError::Raw(error) => refuse_decode(&format!("strict decode refused: {error}")),
+        error @ ReplyDecodeError::NotNumeric => refuse_decode(&error.to_string()),
         ReplyDecodeError::NumericDecode(error) => {
             ClientError::Decode(rmp_serde::decode::Error::Syntax(error.to_string()))
         }
     }
+}
+
+/// Lowercase hex of a server pin.
+fn pin_hex(pin: &[u8; 32]) -> String {
+    pin.iter().fold(String::with_capacity(64), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+/// A signed rotation of the server identity key, verified against the pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRotation {
+    pub previous_pin: [u8; 32],
+    pub new_pin: [u8; 32],
+    /// End of the overlap window, unix nanoseconds.
+    pub transition_until_ns: u64,
+}
+
+/// What failed about the server's identity, with the names every SDK reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityFailure {
+    /// The server's key is not the pinned one.
+    PinMismatch,
+    /// The server did not prove the key it presented.
+    IdentitySigInvalid,
+}
+
+impl IdentityFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PinMismatch => "pin_mismatch",
+            Self::IdentitySigInvalid => "identity_sig_invalid",
+        }
+    }
+}
+
+/// Why [`ClientError::ServerIdentityChanged`] was raised.
+#[derive(Debug, Error)]
+#[error("handshake: {context}")]
+pub struct ServerIdentityChange {
+    /// Failure description, naming the handshake step.
+    pub context: String,
+    pub reason: IdentityFailure,
+    /// `SHA256(server_pub_key)` the server presented, where the step knows it.
+    pub presented_pin: Option<[u8; 32]>,
+    /// The server's signed rotation away from the pinned key, when there is
+    /// one. It is never accepted by itself: confirm `new_pin` out of band,
+    /// then pass it as `trusted_pin`.
+    pub rotation: Option<PendingRotation>,
+    /// `ServerIdentityChanged` or `ServerSignatureInvalid`.
+    #[source]
+    pub cause: shamir_connect::Error,
 }
 
 /// All errors surfaced by the SDK.
@@ -399,18 +631,24 @@ pub enum ClientError {
     /// `session_invalidated`, `rate_limited`) — there is no separate
     /// message field to surface.
     #[error("server error [{code}]")]
-    Server { code: String },
+    Server { code: String, outcome: LostOutcome },
 
-    /// Server returned a typed `DbResponse::Error`.
+    /// Server returned a typed `DbResponse::Error`. `fault` is kept when it
+    /// says more than the code; [`ClientError::field_faults`] reads it.
+    /// `outcome` is what the refused request can have applied.
     #[error("db error [{code}]: {message}")]
-    Db { code: String, message: String },
-
-    #[error("server identity rotation pending: transition until {transition_until_ns}")]
-    IdentityRotationPending {
-        previous_pin: [u8; 32],
-        new_pin: [u8; 32],
-        transition_until_ns: u64,
+    Db {
+        code: String,
+        message: String,
+        fault: Option<Box<WireFault>>,
+        outcome: LostOutcome,
     },
+
+    /// The server is not the pinned one: its key differs, or its proof of the
+    /// key did not verify. A verified signed rotation rides on the error and is
+    /// not a separate outcome.
+    #[error(transparent)]
+    ServerIdentityChanged(Box<ServerIdentityChange>),
 
     #[error("transaction not known committed: {0:?}")]
     TransactionOutcome(Box<shamir_query_types::batch::TransactionInfo>),
@@ -422,6 +660,7 @@ pub enum ClientError {
         requested: u64,
         visible_through: u64,
         blocking_version: u64,
+        outcome: LostOutcome,
     },
     // These wire errors carry only code/message, not structured positions.
     #[error("as_of_future_version: {message}")]
@@ -436,6 +675,28 @@ pub enum ClientError {
     VisibilityWaitInvalid { message: String },
     #[error("write committed; never resend: {message}")]
     WriteCommittedVisibilityPending { message: String },
+
+    #[error("primary login required")]
+    PrimaryLoginRequired,
+
+    /// No `trusted_pin` and no `accept_new_host`: the login stopped after the
+    /// verified challenge, before anything derived from the password was sent.
+    /// Show `presented_pin` and retry with it as `trusted_pin`.
+    #[error(
+        "unknown server: no trusted_pin and accept_new_host is not set (presented pin {})",
+        pin_hex(.presented_pin)
+    )]
+    UnknownServer {
+        /// `SHA256(server_pub_key)` the server presented.
+        presented_pin: [u8; 32],
+    },
+
+    /// The new password does not meet the password policy; nothing was sent.
+    #[error("new password refused: {0}")]
+    InvalidPassword(&'static str),
+
+    #[error("invalid credential key: {0}")]
+    InvalidCredential(&'static str),
 
     /// Reserved for compatibility; this variant is not currently emitted.
     /// Its fields describe the sent and received request IDs.
@@ -468,7 +729,7 @@ pub enum ClientError {
     /// drop, or reader-task cancellation) before the response arrived. The
     /// first cause observed by [`CloseCause`]-producing shutdown wins.
     #[error("connection closed ({0})")]
-    ConnectionClosed(CloseCause),
+    ConnectionClosed(CloseCause, LostOutcome),
 
     /// The TCP connection to the server did not complete within the
     /// configured `ConnectOptions::connect_timeout` budget.
@@ -478,7 +739,7 @@ pub enum ClientError {
     /// A request was sent but no response arrived within the configured
     /// `ConnectOptions::request_timeout` budget.
     #[error("request timed out after {0:?}")]
-    RequestTimeout(std::time::Duration),
+    RequestTimeout(std::time::Duration, LostOutcome),
 
     /// The handshake (or its DNS stage) did not complete within the
     /// configured `ConnectOptions::handshake_timeout` budget. The phase
@@ -486,9 +747,45 @@ pub enum ClientError {
     /// elapsed (`dns`, `tcp`, `tls`, `scram`, `kdf`) — never guessed.
     #[error("handshake timed out after {0:?} (phase: {1})")]
     HandshakeTimeout(std::time::Duration, std::sync::Arc<str>),
+
+    /// The REST listener refused a request with this HTTP status; `outcome`
+    /// says whether a write may still have been applied.
+    #[error("rest request refused: HTTP {status}")]
+    RestStatus { status: u16, outcome: LostOutcome },
+
+    /// The REST request was sent and no usable reply arrived. A write may
+    /// have been applied (`outcome`): never resend it.
+    #[error("rest outcome unknown: {detail}")]
+    RestOutcomeUnknown {
+        detail: String,
+        outcome: LostOutcome,
+    },
+
+    /// The REST listener could not be reached: nothing was sent.
+    #[error("rest request not sent: {detail}")]
+    RestNotSent { detail: String },
 }
 
 impl ClientError {
+    /// The refusals of a refused write, each with its code and field path (ids
+    /// of the dictionary of the repo at scope slot `repo`): the nested faults,
+    /// or the one fault that names a field. Empty otherwise.
+    pub fn field_faults(&self) -> &[WireFault] {
+        let fault = match self {
+            ClientError::Db { fault, .. } => fault.as_deref(),
+            ClientError::TransactionOutcome(info) => info.reason.as_ref(),
+            _ => None,
+        };
+        match fault {
+            Some(WireFault {
+                faults: Some(leaves),
+                ..
+            }) => leaves,
+            Some(fault) if fault.path.is_some() => std::slice::from_ref(fault),
+            _ => &[],
+        }
+    }
+
     /// Typed abort reason carried by a non-committed transactional outcome.
     ///
     /// The client renders other `WireFault` codes locally (`render_fault`);
@@ -504,6 +801,28 @@ impl ClientError {
     /// Stable numeric abort code carried by a non-committed transactional outcome.
     pub fn abort_reason_code(&self) -> Option<WireFaultCode> {
         self.abort_reason().map(|reason| reason.code())
+    }
+
+    /// An optimistic-concurrency refusal: read the record again, then write
+    /// with its new `expected_version`.
+    pub fn is_version_conflict(&self) -> bool {
+        matches!(self.fault_code(), Some(WireFaultCode::VersionConflict))
+    }
+
+    /// A cursor handle that is not found or expired: discard it.
+    pub fn is_cursor_handle_lost(&self) -> bool {
+        matches!(
+            self.fault_code(),
+            Some(WireFaultCode::CursorNotFound | WireFaultCode::CursorExpired)
+        )
+    }
+
+    /// The code of the server's refusal, or of the abort it gave.
+    fn fault_code(&self) -> Option<WireFaultCode> {
+        match self {
+            ClientError::Db { code, .. } => WireFaultCode::from_label(code),
+            _ => self.abort_reason_code(),
+        }
     }
 }
 
@@ -527,6 +846,11 @@ pub enum CloseCause {
     /// The background reader task was aborted/cancelled before its loop ran
     /// to completion.
     ReaderCancelled,
+    /// The request sequence claimer overflowed its allocated space.
+    SequenceExhausted,
+    /// [`Client::change_password`](crate::Client::change_password) succeeded:
+    /// the server ended every session of the account.
+    PasswordChanged,
 }
 
 impl std::fmt::Display for CloseCause {
@@ -539,6 +863,12 @@ impl std::fmt::Display for CloseCause {
             CloseCause::LocalClose => write!(f, "local close"),
             CloseCause::ClientDropped => write!(f, "client dropped"),
             CloseCause::ReaderCancelled => write!(f, "reader cancelled"),
+            CloseCause::SequenceExhausted => write!(f, "sequence exhausted"),
+            CloseCause::PasswordChanged => write!(
+                f,
+                "password changed: the server ended every session of this account; \
+                 log in with the new password"
+            ),
         }
     }
 }
@@ -581,7 +911,8 @@ impl ClientError {
     }
 
     /// Handshake failure carrying a typed source (SCRAM `model::Error`,
-    /// tokio `JoinError`, …); the source joins the error chain.
+    /// tokio `JoinError`, …); the source joins the error chain. A server
+    /// identity failure is [`ClientError::ServerIdentityChanged`].
     pub(crate) fn handshake_with(
         context: impl Into<String>,
         source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -594,10 +925,67 @@ impl ClientError {
         } else {
             format!("{context}: {detail}")
         };
-        ClientError::Handshake {
-            context,
-            source: Some(source),
+        match source.downcast::<shamir_connect::Error>() {
+            Ok(cause)
+                if matches!(
+                    *cause,
+                    shamir_connect::Error::ServerIdentityChanged
+                        | shamir_connect::Error::ServerSignatureInvalid
+                ) =>
+            {
+                let reason = if matches!(*cause, shamir_connect::Error::ServerSignatureInvalid) {
+                    IdentityFailure::IdentitySigInvalid
+                } else {
+                    IdentityFailure::PinMismatch
+                };
+                Self::ServerIdentityChanged(Box::new(ServerIdentityChange {
+                    context,
+                    reason,
+                    presented_pin: None,
+                    rotation: None,
+                    cause: *cause,
+                }))
+            }
+            Ok(cause) => ClientError::Handshake {
+                context,
+                source: Some(cause),
+            },
+            Err(source) => ClientError::Handshake {
+                context,
+                source: Some(source),
+            },
         }
+    }
+
+    /// Record the key an identity failure was raised about.
+    pub(crate) fn presenting(mut self, server_pin: [u8; 32]) -> Self {
+        if let Self::ServerIdentityChanged(change) = &mut self {
+            change.presented_pin = Some(server_pin);
+        }
+        self
+    }
+
+    /// Name the failure where the step knows better than its cause does.
+    pub(crate) fn failed_as(mut self, reason: IdentityFailure) -> Self {
+        if let Self::ServerIdentityChanged(change) = &mut self {
+            change.reason = reason;
+        }
+        self
+    }
+
+    /// The pinned key was rotated: the server proved `rotation` and the caller
+    /// decides.
+    pub(crate) fn rotation_pending(rotation: PendingRotation) -> Self {
+        Self::ServerIdentityChanged(Box::new(ServerIdentityChange {
+            context: format!(
+                "server identity rotation pending: transition until {}",
+                rotation.transition_until_ns
+            ),
+            reason: IdentityFailure::PinMismatch,
+            presented_pin: Some(rotation.new_pin),
+            rotation: Some(rotation),
+            cause: shamir_connect::Error::ServerIdentityChanged,
+        }))
     }
 }
 

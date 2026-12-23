@@ -26,6 +26,8 @@ use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::ScopeTable;
 
 use crate::db_handler::config::NodeMode;
+use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -156,14 +158,18 @@ where
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
-async fn execute(handler: &ShamirDbHandler, session: &Session, batch: BatchRequest) -> DbResponse {
+async fn execute(
+    handler: &ShamirDbHandler,
+    session: &Session,
+    mut batch: BatchRequest,
+) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     handler
-        .execute(
-            session,
+        .execute_with_rid(
+            &ExecuteCtx::new(session, &ConnectionServices::without_push(0), None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             batch,
-            &ConnectionServices::without_push(0),
         )
         .await
 }
@@ -232,7 +238,7 @@ async fn non_superuser_nested_admin_rejected_at_one_and_three_levels_body() {
     for levels in [1, 3] {
         error(
             execute(&handler, &session, nested(destructive(None), levels)).await,
-            "access_denied",
+            "permission_denied",
             "destroy",
         );
         assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -260,7 +266,7 @@ async fn tx_execute_rejects_nested_admin_before_execution_body() {
                     nested(destructive(None), levels),
                 )
                 .await,
-            "access_denied",
+            "permission_denied",
             "destroy",
         );
     }
@@ -278,7 +284,7 @@ async fn superuser_nested_drop_requires_correct_hmac_and_executes_body() {
     let session = session(true);
     error(
         execute(&handler, &session, nested(destructive(None), 3)).await,
-        "access_denied",
+        "hmac_required",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -296,7 +302,7 @@ async fn superuser_nested_drop_requires_correct_hmac_and_executes_body() {
     for tag in ["not-hex", wrong.as_str()] {
         error(
             execute(&handler, &session, nested(destructive(Some(tag)), 3)).await,
-            "access_denied",
+            "hmac_mismatch",
             "destroy",
         );
         assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -378,7 +384,7 @@ async fn readonly_nested_write_reports_leaf_alias_body() {
         .expect("insert registers");
     error(
         execute(&handler, &session, nested(inner.build(), 3)).await,
-        "access_denied",
+        "read_only_replica",
         "write",
     );
     let mut read = Batch::new();
@@ -430,7 +436,7 @@ async fn superuser_foreach_drop_requires_unresolved_template_hmac_body() {
     let session = session(true);
     error(
         execute(&handler, &session, foreach_drop(None)).await,
-        "access_denied",
+        "hmac_required",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());
@@ -448,7 +454,7 @@ async fn superuser_foreach_drop_requires_unresolved_template_hmac_body() {
     );
     error(
         execute(&handler, &session, foreach_drop(Some(&wrong))).await,
-        "access_denied",
+        "hmac_mismatch",
         "destroy",
     );
     assert!(db.get_table("app", "main", "items").await.is_ok());

@@ -37,7 +37,7 @@ export type {
   ExplainPlan,
 } from './read/query.js';
 
-export type { ConnectOptions, ScramConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions, SessionTransport } from './connection.js';
+export type { ConnectOptions, ScramConnectOptions, ConnectLocalOptions, SessionTransport } from './connection.js';
 
 export type {
   WireValue,
@@ -45,6 +45,7 @@ export type {
   UpdateReturnMode,
   UpdateSelect,
   InsertOp,
+  InsertOnConflict,
   UpdateOp,
   SetOp,
   DeleteOp,
@@ -140,6 +141,8 @@ export type {
   RevokeRoleOp,
   SetSuperuserOp,
   SetReplicatorOp,
+  LogoutOp,
+  KickSessionsOp,
   AdminOp,
 } from './access/admin.js';
 
@@ -159,7 +162,16 @@ export type {
   ListPublicationsOp,
   ListSubscriptionsOp,
   ReplicationStatusOp,
+  ListJournalHoldsOp,
+  CancelJournalHoldOp,
+  JournalHold,
   ReplicationOp,
+  ReplHelloRequest,
+  ReplPullRequest,
+  ReplRequest,
+  ReplRepoInfo,
+  ReplTableInfo,
+  ReplResponse,
 } from './stream/replication.js';
 
 export type {
@@ -195,6 +207,46 @@ export type {
   BatchResponse,
   EdgeKind,
 } from './write/batch.js';
+
+export type {
+  CancelRequestOp,
+  CancelTxOp,
+  CancelCursorAdminOp,
+  CancelOutcome,
+  ShapeStatsRequest,
+  ListShapeStatsOp,
+  ResetShapeStatsOp,
+  ShapeStatsTotals,
+  ShapeStatsRow,
+  ShapeStatsPage,
+  StartBackupOp,
+  BackupStatusOp,
+  CancelBackupOp,
+  StartBackupReceipt,
+  BackupRepoProgress,
+  BackupProgress,
+  BackupLastRun,
+  BackupScheduleRuns,
+  BackupSchedule,
+  BackupStatusReceipt,
+  CancelBackupReceipt,
+  ExportScope,
+  StartExportOp,
+  ExportStatusOp,
+  CancelExportOp,
+  ExportStartReceipt,
+  ExportPhase,
+  ExportFailure,
+  ExportStatusReceipt,
+  ExportCancelReceipt,
+  OperatorOp,
+  StatusReplication,
+  StatusWal,
+  StatusRepository,
+  OperatorStatus,
+  OperatorStatusRequest,
+  GetRecordRequest,
+} from './access/operator.js';
 
 export type {
   CursorId,

@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use shamir_query_types::admin::types::schema_migration::SchemaMigrationMetadata;
+use shamir_query_types::admin::types::schema_migration::{
+    canonical_body_checksum_before_field_ids, canonical_body_checksum_with, SchemaMigrationMetadata,
+};
 
 use super::event::{JournalEvent, JournalEventKind};
 use super::DatabaseIdentity;
@@ -20,6 +22,8 @@ struct ActiveMigration {
     metadata: SchemaMigrationMetadata,
     checksum: [u8; 32],
     body: shamir_query_types::admin::types::schema_migration::SchemaMigrationBody,
+    /// `body` came from a named row: its ids are stand-ins.
+    named: bool,
     generation: u64,
     completed: usize,
     pending: Option<u32>,
@@ -32,6 +36,7 @@ pub(super) fn validate_history(
     mut rows: Vec<(JournalEvent, String)>,
 ) -> DbResult<MigrationHistory> {
     rows.sort_by_key(|(event, _)| event.sequence);
+    adopt_current_checksums(&mut rows);
     let mut event_ids = BTreeSet::new();
     let mut migrations = BTreeMap::<String, (u64, [u8; 32], SchemaMigrationMetadata)>::new();
     let mut ordinals = BTreeMap::<u64, String>::new();
@@ -113,6 +118,7 @@ pub(super) fn validate_history(
                     metadata: event.migration.clone(),
                     checksum: event.checksum,
                     body,
+                    named: event.named_fields.is_some(),
                     generation: event.fence_generation,
                     completed: 0,
                     pending: None,
@@ -136,7 +142,11 @@ pub(super) fn validate_history(
                 ) || state.metadata != event.migration
                     || state.checksum != event.checksum
                     || event.fence_generation <= last_generation
-                    || event.body.as_ref() != Some(&state.body)
+                    // Stand-in ids cannot match real ones; the checksum
+                    // above already ties the two bodies.
+                    || (!state.named
+                        && event.named_fields.is_none()
+                        && event.body.as_ref() != Some(&state.body))
                 {
                     return Err(corrupt(
                         row_id,
@@ -303,6 +313,33 @@ pub(super) fn validate_history(
         current_status,
         in_doubt,
     })
+}
+
+/// A migration journaled before field ids keeps the checksum of the older
+/// encoding in its rows. Where that checksum verifies against the stored body,
+/// the history speaks the current form, so the unchanged migration is
+/// recognised. A body without a current form keeps the stored checksum.
+fn adopt_current_checksums(rows: &mut [(JournalEvent, String)]) {
+    let adopted: Vec<(String, [u8; 32], [u8; 32])> = rows
+        .iter()
+        .filter(|(event, _)| event.kind == JournalEventKind::Started)
+        .filter_map(|(event, _)| {
+            let (body, names) = (event.body.as_ref()?, event.named_fields.as_ref()?);
+            if canonical_body_checksum_before_field_ids(body, names) != Ok(event.checksum) {
+                return None;
+            }
+            let current = canonical_body_checksum_with(body, names).ok()?;
+            Some((event.migration.id.clone(), event.checksum, current))
+        })
+        .collect();
+    for (event, _) in rows {
+        let found = adopted
+            .iter()
+            .find(|(id, stored, _)| *id == event.migration.id && *stored == event.checksum);
+        if let Some((_, _, current)) = found {
+            event.checksum = *current;
+        }
+    }
 }
 
 fn corrupt(row_id: &str, cause: &str) -> DbError {

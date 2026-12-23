@@ -37,7 +37,7 @@ use shamir_query_types::read::receipts::{
     DescribeFunctionReceipt, DescribeFunctionState, DescribeTableReceipt,
     FunctionValidatorReceiptDto, TypedReplyDto,
 };
-use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::write::DVal;
 use tempfile::TempDir;
 use tokio::io::{split, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
@@ -45,11 +45,11 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
-use shamir_scram_test_support::decode_auth_ok;
+use shamir_scram_test_support::{decode_auth_ok, Activation, Binding, HeldSession};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
@@ -341,11 +341,11 @@ fn assert_views_equal(committed: &SemanticView, fresh: &SemanticView) {
     assert_eq!(committed.stamp_epoch, fresh.stamp_epoch, "stamp epoch");
 }
 
-/// Logged-in session halves and the session id.
+/// Logged-in session halves and the held session.
 type Session = (
     ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
     WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
-    [u8; 32],
+    HeldSession,
 );
 
 /// Accept-time rate-limit attempts before a login is a failure.
@@ -435,8 +435,8 @@ async fn login_once(addr: SocketAddr, username: &str, password: &[u8]) -> Option
         identity_sig: id_sig,
         session_id,
         expires_at_ns: ok_wire.expires_at_ns,
-        resumption_ticket: Some(ok_wire.resumption_ticket.clone()),
-        resumption_expires_at_ns: Some(ok_wire.resumption_expires_at_ns),
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
     };
@@ -444,12 +444,25 @@ async fn login_once(addr: SocketAddr, username: &str, password: &[u8]) -> Option
         .process_auth_ok(&auth_ok, &derived, &am, |_pin| {})
         .expect("process auth_ok");
 
-    Some((r, w, session_id))
+    let session = Activation::new(
+        &derived.client_key,
+        &am,
+        session_id,
+        Binding {
+            transport: TransportKind::Tcp,
+            mode: BindingMode::TlsExporter,
+            exporter,
+        },
+    )
+    .run(&mut r, &mut w)
+    .await;
+
+    Some((r, w, session))
 }
 
 async fn roundtrip<R, W>(
     req: &DbRequest,
-    sid: [u8; 32],
+    sid: HeldSession,
     rid: u32,
     w: &mut W,
     r: &mut R,
@@ -459,9 +472,9 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     let bytes = wire_encode(req).expect("encode req");
-    let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
-    let envelope_bytes = envelope.to_msgpack().expect("envelope encode");
-    write_frame(w, &envelope_bytes).await.expect("send request");
+    write_frame(w, &sid.request(rid, bytes))
+        .await
+        .expect("send request");
     let resp_bytes = tokio::time::timeout(
         Duration::from_secs(30),
         read_frame(r, MAX_FRAME_SIZE_DEFAULT),
@@ -475,7 +488,7 @@ where
 
 async fn execute<R, W>(
     req: DbRequest,
-    sid: [u8; 32],
+    sid: HeldSession,
     rid: u32,
     w: &mut W,
     r: &mut R,
@@ -490,9 +503,10 @@ where
     }
 }
 
-fn read_req(table: &str) -> DbRequest {
+fn read_req(table: &str, scope: &ScopeTable) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(1);
+    b.scopes([scope.clone()]);
     b.try_query("rd", shamir_query_builder::Query::from(table))
         .expect("query registers");
     DbRequest::Execute {
@@ -502,9 +516,10 @@ fn read_req(table: &str) -> DbRequest {
     }
 }
 
-fn describe_req(table: &str) -> DbRequest {
+fn describe_req(table: &str, scope: &ScopeTable) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(2);
+    b.scopes([scope.clone()]);
     b.describe_table("dsc", shamir_query_builder::ddl::describe_table(table));
     DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
@@ -524,9 +539,10 @@ fn describe_function_req(name: &str) -> DbRequest {
     }
 }
 
-fn call_lang_fn_req(arg: i64) -> DbRequest {
+fn call_lang_fn_req(arg: i64, scope: &ScopeTable) -> DbRequest {
     let mut b = shamir_query_builder::batch::Batch::new();
     b.id(4);
+    b.scopes([scope.clone()]);
     b.call(
         "fn_call",
         "ref_lang_fn",
@@ -579,7 +595,7 @@ fn typed_reply<'a>(resp: &'a shamir_db::query::BatchResponse, alias: &str) -> &'
     reply.as_ref()
 }
 
-fn dictionary_fields(resp: &shamir_db::query::BatchResponse) -> (FieldId, FieldId) {
+fn dictionary_fields(resp: &shamir_db::query::BatchResponse) -> (FieldId, FieldId, ScopeTable) {
     let TypedReplyDto::DictionaryReceipt(DictionaryReceipt::Dump(dump)) =
         typed_reply(resp, "dictionary dump")
     else {
@@ -594,7 +610,11 @@ fn dictionary_fields(resp: &shamir_db::query::BatchResponse) -> (FieldId, FieldI
             .unwrap_or_else(|| panic!("dictionary missing field {name}"));
         FieldId::new(id).expect("dictionary field id is nonzero")
     };
-    (resolve("k"), resolve("n"))
+    let scope = ScopeTable {
+        repo: "main".to_owned(),
+        incarnation: dump.incarnation.to_vec(),
+    };
+    (resolve("k"), resolve("n"), scope)
 }
 
 fn rows_of(
@@ -667,33 +687,36 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
     let addr = handle.first_tls_exporter_addr().expect("bound addr");
     guard.mark("server started");
 
-    let field_ids: Option<(FieldId, FieldId)>;
+    let field_ids: Option<(FieldId, FieldId, ScopeTable)>;
     // Admin: rows, schema, indexes, functions, rights tree.
     {
         guard.mark("admin login");
         let (mut r, mut w, sid) = login(addr, "admin", FIXTURE_ADMIN_PASSWORD).await;
         guard.mark("admin logged in");
-        let resp = execute(dictionary_req(), sid, 0, &mut w, &mut r).await;
-        let (k_id, n_id) = dictionary_fields(&resp);
-        field_ids = Some((k_id, n_id));
-        let resp = execute(read_req("ref_schema_basic"), sid, 1, &mut w, &mut r).await;
+        let resp = execute(dictionary_req(), sid, 1, &mut w, &mut r).await;
+        let (k_id, n_id, scope) = dictionary_fields(&resp);
+        field_ids = Some((k_id, n_id, scope.clone()));
+        let resp = execute(read_req("ref_schema_basic", &scope), sid, 2, &mut w, &mut r).await;
         view.basic_rows = rows_of(&resp, "rd", k_id, n_id);
-        let resp = execute(read_req("ref_schema_versioned"), sid, 2, &mut w, &mut r).await;
+        let request = read_req("ref_schema_versioned", &scope);
+        let resp = execute(request, sid, 3, &mut w, &mut r).await;
         view.versioned_rows = rows_of(&resp, "rd", k_id, n_id);
-        let resp = execute(describe_req("ref_schema_basic"), sid, 3, &mut w, &mut r).await;
+        let request = describe_req("ref_schema_basic", &scope);
+        let resp = execute(request, sid, 4, &mut w, &mut r).await;
         let desc = describe_table(&resp, "dsc");
         view.basic_schema_version =
             i64::try_from(desc.schema_version).expect("basic schema_version fits i64");
         view.index_names = index_names_of(&desc);
-        let resp = execute(describe_req("ref_schema_versioned"), sid, 4, &mut w, &mut r).await;
+        let request = describe_req("ref_schema_versioned", &scope);
+        let resp = execute(request, sid, 5, &mut w, &mut r).await;
         let desc = describe_table(&resp, "dsc");
         view.versioned_schema_version =
             i64::try_from(desc.schema_version).expect("versioned schema_version fits i64");
-        let resp = execute(describe_function_req("ref_wasm_fn"), sid, 5, &mut w, &mut r).await;
+        let resp = execute(describe_function_req("ref_wasm_fn"), sid, 6, &mut w, &mut r).await;
         let desc = describe_function(&resp, "dfn");
         view.wasm_fn_loaded = matches!(desc.state, DescribeFunctionState::Loaded);
         view.wasm_fn_lang = Some(desc.lang);
-        let resp = execute(call_lang_fn_req(41), sid, 6, &mut w, &mut r).await;
+        let resp = execute(call_lang_fn_req(41, &scope), sid, 7, &mut w, &mut r).await;
         view.lang_fn_answer = resp
             .results
             .get(&OpSlot(0))
@@ -711,7 +734,7 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
                         _ => None,
                     })
             });
-        let resp = execute(access_tree_req(), sid, 7, &mut w, &mut r).await;
+        let resp = execute(access_tree_req(), sid, 8, &mut w, &mut r).await;
         view.access_tree_present = resp.results.contains_key(&OpSlot(0));
         let _ = w.shutdown().await;
         let mut drain = [0u8; 1];
@@ -723,8 +746,8 @@ async fn open_and_observe(data_dir: &TempDir) -> SemanticView {
         guard.mark("ref_user login");
         let (mut r, mut w, sid) = login(addr, "ref_user", FIXTURE_REF_USER_PASSWORD).await;
         guard.mark("ref_user logged in");
-        let (k_id, n_id) = field_ids.expect("admin dictionary dump ran first");
-        let resp = execute(read_req("ref_schema_basic"), sid, 1, &mut w, &mut r).await;
+        let (k_id, n_id, scope) = field_ids.expect("admin dictionary dump ran first");
+        let resp = execute(read_req("ref_schema_basic", &scope), sid, 1, &mut w, &mut r).await;
         view.ref_user_rows_ok = rows_of(&resp, "rd", k_id, n_id) == view.basic_rows;
         let _ = w.shutdown().await;
         let mut drain = [0u8; 1];

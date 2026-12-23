@@ -177,23 +177,6 @@ impl Xorshift {
     }
 }
 
-/// Exhaustive-class documentation for `rmp_serde::decode::Error`: every
-/// variant is a typed refusal. Hostile tests match each variant explicitly
-/// (see `assert_sweep_refusal_class` there); [`is_cap_refusal`] distinguishes
-/// the cap class for the true over-cap assertions.
-///
-/// Cap refusal class: raised through `serde::de::Error::custom`, which
-/// rmp-serde surfaces as the `Syntax` variant ("decode cap exceeded: ..."
-/// in the preflight, "... the decode cap of 1000 alias entries" in
-/// decode_caps.rs:55/118/169). Checked by variant + message kind, never a
-/// bare Display prefix.
-pub fn is_cap_refusal(error: &rmp_serde::decode::Error) -> bool {
-    matches!(
-        error,
-        rmp_serde::decode::Error::Syntax(msg) if msg.contains("decode cap")
-    )
-}
-
 pub fn decode_typed(bytes: &[u8]) -> Result<DbRequest, rmp_serde::decode::Error> {
     wire_decode(bytes).map_err(|error| match error {
         StrictIdsError::Decode(error) => error,

@@ -364,7 +364,17 @@ impl Fixture {
 /// Sorted probe rows of one repo table through the facade; rows come back
 /// as id-keyed numeric `Full` records, lowered through the repo dictionary.
 async fn read_rows(db: &ShamirDb, repo: &str, table: &str) -> DbResult<Vec<String>> {
-    let (resolver, scope) = field_scope(db, repo).await?;
+    read_rows_in(db, DB_NAME, repo, table).await
+}
+
+/// [`read_rows`] of a repository in any database.
+pub async fn read_rows_in(
+    db: &ShamirDb,
+    db_name: &str,
+    repo: &str,
+    table: &str,
+) -> DbResult<Vec<String>> {
+    let (resolver, scope) = field_scope(db, db_name, repo).await?;
     let query = Query::with_repo(repo, table).with_scope(Rc::clone(&resolver));
     let mut batch = Batch::new();
     batch.scopes([scope]);
@@ -372,7 +382,7 @@ async fn read_rows(db: &ShamirDb, repo: &str, table: &str) -> DbResult<Vec<Strin
         .try_query("probe", query)
         .map_err(|error| DbError::Internal(error.to_string()))?;
     let response = db
-        .execute(DB_NAME, &batch.build())
+        .execute(db_name, &batch.build())
         .await
         .map_err(|error| DbError::Internal(error.to_string()))?;
     let rows = &response.results[&OpSlot(0)].records;
@@ -398,7 +408,18 @@ async fn read_rows(db: &ShamirDb, repo: &str, table: &str) -> DbResult<Vec<Strin
 /// One committed, flushed insert through the explicit transactional batch
 /// builder; returns the committed version from the transaction metadata.
 async fn insert_row(db: &ShamirDb, repo: &str, table: &str, name: &str) -> DbResult<u64> {
-    let (resolver, scope) = field_scope(db, repo).await?;
+    insert_row_in(db, DB_NAME, repo, table, name).await
+}
+
+/// [`insert_row`] into a repository of any database.
+pub async fn insert_row_in(
+    db: &ShamirDb,
+    db_name: &str,
+    repo: &str,
+    table: &str,
+    name: &str,
+) -> DbResult<u64> {
+    let (resolver, scope) = field_scope(db, db_name, repo).await?;
     let mut batch = Batch::new();
     batch.transactional();
     batch.durability(Durability::Synced);
@@ -413,7 +434,7 @@ async fn insert_row(db: &ShamirDb, repo: &str, table: &str, name: &str) -> DbRes
         .map_err(|error| DbError::Internal(error.to_string()))?;
     batch.insert(format!("ins_{name}"), insert);
     let response = db
-        .execute(DB_NAME, &batch.build())
+        .execute(db_name, &batch.build())
         .await
         .map_err(|error| DbError::Internal(error.to_string()))?;
     let committed = response
@@ -750,11 +771,24 @@ fn copy_tree_inner(source: &Path, target: &Path, exclude_root_lock: bool) {
 /// `dictionary_incarnation_admitted`); the batch carrying ops built with
 /// the resolver must also carry the returned scope, or admission refuses
 /// with `unknown_repo_scope`.
-async fn field_scope(db: &ShamirDb, repo: &str) -> DbResult<(Rc<dyn FieldResolver>, ScopeTable)> {
+/// The field dictionary of a repository, for tests outside this file.
+pub async fn name_scope(
+    db: &ShamirDb,
+    db_name: &str,
+    repo: &str,
+) -> DbResult<(Rc<dyn FieldResolver>, ScopeTable)> {
+    field_scope(db, db_name, repo).await
+}
+
+async fn field_scope(
+    db: &ShamirDb,
+    db_name: &str,
+    repo: &str,
+) -> DbResult<(Rc<dyn FieldResolver>, ScopeTable)> {
     let internal = |error: String| DbError::Internal(error);
     let handle = db
-        .get_db(DB_NAME)
-        .ok_or_else(|| internal(format!("database {DB_NAME} is not registered")))?;
+        .get_db(db_name)
+        .ok_or_else(|| internal(format!("database {db_name} is not registered")))?;
     let instance = handle
         .get_repo(repo)
         .ok_or_else(|| internal(format!("repo {repo} is not registered")))?;

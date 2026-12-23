@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::wire::codec::strict_ids::StrictIdsError;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 
 struct Index(u64);
 impl<'de> Deserialize<'de> for Index {
@@ -55,8 +55,7 @@ fn deserialize_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resu
     u8::deserialize(deserializer)
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(remote = "Self", tag = "op", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 enum Recursive {
     Stop,
     Wrap {
@@ -65,59 +64,11 @@ enum Recursive {
     Pair {
         left: Box<Recursive>,
         children: Vec<Recursive>,
-        #[serde(default)]
         count: u8,
-        #[serde(skip_serializing_if = "Option::is_none")]
         note: Option<String>,
-        #[serde(deserialize_with = "deserialize_number")]
         amount: u8,
     },
     Node(NodePayload),
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", deny_unknown_fields)]
-enum RecursiveTwin {
-    Stop,
-    Wrap {
-        inner: Box<RecursiveTwin>,
-    },
-    Pair {
-        left: Box<RecursiveTwin>,
-        children: Vec<RecursiveTwin>,
-        #[serde(default)]
-        count: u8,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
-        #[serde(deserialize_with = "deserialize_number")]
-        amount: u8,
-    },
-    Node(NodePayloadTwin),
-}
-
-fn recursive_twin(value: &Recursive) -> RecursiveTwin {
-    match value {
-        Recursive::Stop => RecursiveTwin::Stop,
-        Recursive::Wrap { inner } => RecursiveTwin::Wrap {
-            inner: Box::new(recursive_twin(inner)),
-        },
-        Recursive::Pair {
-            left,
-            children,
-            count,
-            note,
-            amount,
-        } => RecursiveTwin::Pair {
-            left: Box::new(recursive_twin(left)),
-            children: children.iter().map(recursive_twin).collect(),
-            count: *count,
-            note: note.clone(),
-            amount: *amount,
-        },
-        Recursive::Node(payload) => RecursiveTwin::Node(NodePayloadTwin {
-            inner: Box::new(recursive_twin(&payload.inner)),
-        }),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,7 +84,6 @@ struct PairPayload {
     amount: u8,
 }
 
-// Struct hops keep recursive internals outside serde's non-terminating tagged serializer nesting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WrapPayload {
@@ -144,17 +94,8 @@ struct WrapPayload {
 struct NodePayload {
     inner: Box<Recursive>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NodePayloadTwin {
-    inner: Box<RecursiveTwin>,
-}
-
 impl Serialize for Recursive {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Recursive::serialize(self, serializer);
-        }
         match self {
             Self::Stop => serializer.serialize_u64(0),
             Self::Wrap { inner } => serialize_payload(
@@ -188,9 +129,6 @@ impl Serialize for Recursive {
 
 impl<'de> Deserialize<'de> for Recursive {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Recursive::deserialize(deserializer);
-        }
         struct RecursiveVisitor;
         impl RecursiveVisitor {
             fn construct<'de, A: MapAccess<'de>>(
@@ -242,16 +180,8 @@ impl<'de> Deserialize<'de> for Recursive {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(remote = "Self", tag = "kind", content = "value", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 enum Adjacent {
-    Unit,
-    Value(u8),
-    Named { text: String },
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", deny_unknown_fields)]
-enum AdjacentTwin {
     Unit,
     Value(u8),
     Named { text: String },
@@ -264,9 +194,6 @@ struct AdjacentNamedPayload {
 
 impl Serialize for Adjacent {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Adjacent::serialize(self, serializer);
-        }
         match self {
             Self::Unit => serializer.serialize_u64(0),
             Self::Value(value) => serialize_payload(serializer, 1, value),
@@ -278,9 +205,6 @@ impl Serialize for Adjacent {
 }
 impl<'de> Deserialize<'de> for Adjacent {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Adjacent::deserialize(deserializer);
-        }
         struct AdjacentVisitor;
         impl<'de> Visitor<'de> for AdjacentVisitor {
             type Value = Adjacent;
@@ -315,23 +239,13 @@ impl<'de> Deserialize<'de> for Adjacent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(remote = "Self", untagged)]
+#[derive(Debug, Clone, PartialEq)]
 enum Leaf {
-    Number(u8),
-    Text(String),
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum LeafTwin {
     Number(u8),
     Text(String),
 }
 impl Serialize for Leaf {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return Leaf::serialize(self, serializer);
-        }
         match self {
             Self::Number(value) => serialize_payload(serializer, 0, value),
             Self::Text(value) => serialize_payload(serializer, 1, value),
@@ -340,9 +254,6 @@ impl Serialize for Leaf {
 }
 impl<'de> Deserialize<'de> for Leaf {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return Leaf::deserialize(deserializer);
-        }
         struct LeafVisitor;
         impl<'de> Visitor<'de> for LeafVisitor {
             type Value = Leaf;
@@ -460,7 +371,7 @@ where
 }
 
 #[test]
-fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
+fn recursive_enum_matches_exact_numeric_oracles() {
     let examples = [
         (Recursive::Stop, vec![0x00]),
         (
@@ -507,17 +418,8 @@ fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
         ),
     ];
     for (value, expected) in examples {
-        let twin = recursive_twin(&value);
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(rmp_serde::from_slice::<Recursive>(&named).unwrap(), value);
         assert_eq!(wire_encode(&value).unwrap(), expected);
         assert_eq!(round_trip(value.clone()), value);
-        assert_eq!(
-            rmp_serde::from_slice::<RecursiveTwin>(&rmp_serde::to_vec_named(&twin).unwrap())
-                .unwrap(),
-            twin
-        );
     }
     let box_deep = (0..8).fold(Recursive::Stop, |inner, _| Recursive::Wrap {
         inner: Box::new(inner),
@@ -625,7 +527,6 @@ fn recursive_enum_rejects_invalid_wire_shapes_and_ids() {
         matches!(named_unknown, rmp_serde::decode::Error::Syntax(ref message) if message == "unknown field `x`, expected one of `left`, `children`, `count`, `note`, `amount`")
     );
     assert_decode_error::<Recursive>(&[0x81, 0x02, 0x92, 0x00, 0x90], positional_struct);
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -638,24 +539,16 @@ fn generated_enum_rejects_invalid_shapes_with_specific_errors() {
 }
 
 #[test]
-fn adjacent_enum_matches_named_twin_and_exact_numeric_oracles() {
+fn adjacent_enum_matches_exact_numeric_oracles() {
     let examples = [
-        (Adjacent::Unit, AdjacentTwin::Unit, vec![0x00]),
-        (
-            Adjacent::Value(7),
-            AdjacentTwin::Value(7),
-            vec![0x81, 0x01, 0x07],
-        ),
+        (Adjacent::Unit, vec![0x00]),
+        (Adjacent::Value(7), vec![0x81, 0x01, 0x07]),
         (
             Adjacent::Named { text: "x".into() },
-            AdjacentTwin::Named { text: "x".into() },
             vec![0x81, 0x02, 0x81, 0x00, 0xa1, b'x'],
         ),
     ];
-    for (value, twin, expected) in examples {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(rmp_serde::from_slice::<Adjacent>(&named).unwrap(), value);
+    for (value, expected) in examples {
         assert_eq!(wire_encode(&value).unwrap(), expected);
         assert_eq!(round_trip(value.clone()), value);
     }
@@ -683,46 +576,18 @@ fn adjacent_enum_rejects_invalid_wire_shapes_and_ids() {
             "AdjacentNamedPayload member 1 at [1]: invalid value: integer `1`, expected field index 0 <= i < 1",
         )
     });
-    let unknown_named_field = [
-        0x82, 0xa4, b'k', b'i', b'n', b'd', 0xa5, b'N', b'a', b'm', b'e', b'd', 0xa5, b'v', b'a',
-        b'l', b'u', b'e', 0x82, 0xa4, b't', b'e', b'x', b't', 0xa1, b'x', 0xa5, b'e', b'x', b't',
-        b'r', b'a', 0xc0,
-    ];
-    let error = rmp_serde::from_slice::<AdjacentTwin>(&unknown_named_field).unwrap_err();
-    assert!(
-        matches!(error, rmp_serde::decode::Error::Syntax(message) if message == "unknown field `extra`, expected `text`")
-    );
-    let unknown_outer_field = [
-        0x83, 0xa4, b'k', b'i', b'n', b'd', 0xa5, b'N', b'a', b'm', b'e', b'd', 0xa5, b'v', b'a',
-        b'l', b'u', b'e', 0x81, 0xa4, b't', b'e', b'x', b't', 0xa1, b'x', 0xa5, b'e', b'x', b't',
-        b'r', b'a', 0xc0,
-    ];
-    let error = rmp_serde::from_slice::<AdjacentTwin>(&unknown_outer_field).unwrap_err();
-    assert!(
-        matches!(error, rmp_serde::decode::Error::Syntax(message) if message == "invalid value: string \"extra\", expected \"kind\" or \"value\"")
-    );
 }
 
 #[test]
 fn untagged_leaf_has_explicit_ids_instead_of_shape_retry() {
     let number = Leaf::Number(7);
-    let number_twin = LeafTwin::Number(7);
     let text = Leaf::Text("x".into());
-    let text_twin = LeafTwin::Text("x".into());
-    for (value, twin, expected) in [
-        (&number, &number_twin, &[0x81, 0x00, 0x07][..]),
-        (&text, &text_twin, &[0x81, 0x01, 0xa1, b'x'][..]),
+    for (value, expected) in [
+        (&number, &[0x81, 0x00, 0x07][..]),
+        (&text, &[0x81, 0x01, 0xa1, b'x'][..]),
     ] {
-        assert_eq!(
-            rmp_serde::to_vec_named(value).unwrap(),
-            rmp_serde::to_vec_named(twin).unwrap()
-        );
         assert_eq!(wire_encode(value).unwrap(), expected);
         assert_eq!(wire_decode::<Leaf>(expected).unwrap(), value.clone());
-        assert_eq!(
-            rmp_serde::to_vec(value).unwrap(),
-            rmp_serde::to_vec(twin).unwrap()
-        );
     }
     assert_decode_error::<Leaf>(&[0x07], |error| {
         exact_error(
@@ -809,22 +674,13 @@ fn nested_option_struct_matches_derived_twin_and_exact_bytes() {
     assert_decode_error::<NestedOption>(&[0x81, 0xa1, b'x', 0xc0], invalid_id);
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(remote = "Self")]
+#[derive(Debug, Clone, PartialEq)]
 enum RecursiveCapture {
     Leaf,
     Branch(Box<RecursiveCapture>, u8),
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-enum RecursiveCaptureTwin {
-    Leaf,
-    Branch(Box<RecursiveCaptureTwin>, u8),
-}
 impl Serialize for RecursiveCapture {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !is_wire_mode() {
-            return RecursiveCapture::serialize(self, serializer);
-        }
         match self {
             Self::Leaf => serializer.serialize_u64(0),
             Self::Branch(child, value) => {
@@ -839,9 +695,6 @@ impl Serialize for RecursiveCapture {
 }
 impl<'de> Deserialize<'de> for RecursiveCapture {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return RecursiveCapture::deserialize(deserializer);
-        }
         struct CaptureVisitor;
         impl<'de> Visitor<'de> for CaptureVisitor {
             type Value = RecursiveCapture;
@@ -873,35 +726,12 @@ impl<'de> Deserialize<'de> for RecursiveCapture {
         deserializer.deserialize_any(CaptureVisitor)
     }
 }
-fn recursive_capture_twin(value: &RecursiveCapture) -> RecursiveCaptureTwin {
-    match value {
-        RecursiveCapture::Leaf => RecursiveCaptureTwin::Leaf,
-        RecursiveCapture::Branch(child, n) => {
-            RecursiveCaptureTwin::Branch(Box::new(recursive_capture_twin(child)), *n)
-        }
-    }
-}
-
 #[test]
 fn nested_variant_capture_restarts_adapter_inside_recursive_wire_call() {
     let shallow = RecursiveCapture::Branch(Box::new(RecursiveCapture::Leaf), 7);
-    let twin = recursive_capture_twin(&shallow);
-    assert_eq!(
-        rmp_serde::to_vec_named(&shallow).unwrap(),
-        rmp_serde::to_vec_named(&twin).unwrap()
-    );
     assert_eq!(
         wire_encode(&shallow).unwrap(),
         [0x81, 0x01, 0x92, 0x00, 0x07]
-    );
-    let named_path = rmp_serde::to_vec_named(&RecursiveCapture::Branch(
-        Box::new(RecursiveCapture::Leaf),
-        7,
-    ))
-    .unwrap();
-    assert_eq!(
-        rmp_serde::from_slice::<RecursiveCapture>(&named_path).unwrap(),
-        RecursiveCapture::Branch(Box::new(RecursiveCapture::Leaf), 7)
     );
     let deep = (0..8).fold(RecursiveCapture::Leaf, |child, _| {
         RecursiveCapture::Branch(Box::new(child), 7)
@@ -923,23 +753,4 @@ fn nested_variant_capture_restarts_adapter_inside_recursive_wire_call() {
     });
     assert_decode_error::<RecursiveCapture>(&[0x81, 0xa1, b'x', 0xc0], invalid_id);
     assert_decode_error::<RecursiveCapture>(&[0x81, 0x01, 0x91, 0x00], invalid_capture_payload);
-    assert!(!is_wire_mode());
-}
-
-#[test]
-fn toy_decode_errors_and_unwinds_restore_wire_mode() {
-    assert!(!is_wire_mode());
-    assert_decode_error::<Recursive>(&[0xc0], invalid_recursive_value);
-    assert!(!is_wire_mode());
-    struct PanicDecode;
-    impl<'de> Deserialize<'de> for PanicDecode {
-        fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
-            panic!("panic while toy decode mode is active")
-        }
-    }
-    let unwind = std::panic::catch_unwind(|| {
-        let _ = wire_decode::<PanicDecode>(&[0xc0]);
-    });
-    assert!(unwind.is_err());
-    assert!(!is_wire_mode());
 }

@@ -89,6 +89,15 @@ impl ShamirAdminExecutor {
         &self,
         op: &crate::query::admin::DropDbOp,
     ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.drop_db_request(&op).await })
+            .await
+    }
+
+    async fn drop_db_request(
+        &self,
+        op: &crate::query::admin::DropDbOp,
+    ) -> Result<QueryResult, BatchError> {
         let err_code = |code: &str, msg: String| BatchError::QueryError {
             alias: String::new(),
             message: msg,
@@ -151,7 +160,7 @@ impl ShamirAdminExecutor {
                 },
             )
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
 
         // Round-5 T6 test seam: parked INSIDE the interlock after the
         // binding check — a moved lock acquisition turns the T6 assertions
@@ -226,13 +235,13 @@ impl ShamirAdminExecutor {
             self.shamir
                 .remove_repo_locked(&op.drop_db, repo_name, &control)
                 .await
-                .map_err(repl_guard_error_to_batch)?;
+                .map_err(self.holder_error_mapper().await)?;
         }
         let removed = self
             .shamir
             .remove_db_locked(&op.drop_db, &control, reservation)
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
         Ok(admin_result(mpack!({
             "dropped": @(QueryValue::Str(op.drop_db.clone())),
             "existed": @(QueryValue::Bool(removed)),
@@ -258,7 +267,7 @@ impl ShamirAdminExecutor {
 
         // F-43 (#851): the wire DTO exposes `path`, but the server ALWAYS
         // computes the on-disk repo directory itself (`data_root/<db>/<repo>`,
-        // see the engine arms below). Silently discarding a client-supplied
+        // numbered while that is taken; see the engine arms below). Silently discarding a client-supplied
         // path is an API-honesty bug — a caller that sets `.path(...)` believes
         // it chose the storage location while the server would use a different
         // one and return success with no warning. Reject it loudly instead.
@@ -368,8 +377,12 @@ impl ShamirAdminExecutor {
                                 e
                             ))
                         })?;
-                        let path = db_dir.join(&op.create_repo);
-                        BoxRepoFactory::fjall_raw(path)
+                        let path = self
+                            .shamir
+                            .fresh_repo_dir(&db_dir, &op.create_repo)
+                            .await
+                            .map_err(|e| err(e.to_string()))?;
+                        BoxRepoFactory::fjall(path)
                     }
                     None => BoxRepoFactory::in_memory(),
                 }
@@ -393,7 +406,11 @@ impl ShamirAdminExecutor {
                                 e
                             ))
                         })?;
-                        let path = db_dir.join(&op.create_repo);
+                        let path = self
+                            .shamir
+                            .fresh_repo_dir(&db_dir, &op.create_repo)
+                            .await
+                            .map_err(|e| err(e.to_string()))?;
                         BoxRepoFactory::hybrid(path)
                     }
                     None => {
@@ -450,6 +467,15 @@ impl ShamirAdminExecutor {
     }
 
     pub(super) async fn handle_drop_repo(
+        &self,
+        op: &crate::query::admin::DropRepoOp,
+    ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.drop_repo_request(&op).await })
+            .await
+    }
+
+    async fn drop_repo_request(
         &self,
         op: &crate::query::admin::DropRepoOp,
     ) -> Result<QueryResult, BatchError> {
@@ -511,7 +537,7 @@ impl ShamirAdminExecutor {
                 },
             )
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
 
         // Round-5 T6 test seam: parked INSIDE the interlock after the
         // binding check — a moved lock acquisition turns the T6 assertions
@@ -578,7 +604,7 @@ impl ShamirAdminExecutor {
             .shamir
             .remove_repo_locked(&self.db_name, &op.drop_repo, &_control)
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
         Ok(admin_result(mpack!({
             "dropped_repo": @(QueryValue::Str(op.drop_repo.clone())),
             "existed": @(QueryValue::Bool(removed)),
@@ -586,6 +612,15 @@ impl ShamirAdminExecutor {
     }
 
     pub(super) async fn handle_rename_repo(
+        &self,
+        op: &crate::query::admin::RenameRepoOp,
+    ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.rename_repo_request(&op).await })
+            .await
+    }
+
+    async fn rename_repo_request(
         &self,
         op: &crate::query::admin::RenameRepoOp,
     ) -> Result<QueryResult, BatchError> {
@@ -637,7 +672,7 @@ impl ShamirAdminExecutor {
         self.shamir
             .rename_repo_as(&self.db_name, &op.rename_repo, &op.to, self.actor.clone())
             .await
-            .map_err(repl_guard_error_to_batch)?;
+            .map_err(self.holder_error_mapper().await)?;
 
         Ok(admin_result(mpack!({
             "renamed_repo": @(QueryValue::Str(op.rename_repo.clone())),
@@ -646,6 +681,15 @@ impl ShamirAdminExecutor {
     }
 
     pub(super) async fn handle_rename_db(
+        &self,
+        op: &crate::query::admin::RenameDbOp,
+    ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.rename_db_request(&op).await })
+            .await
+    }
+
+    async fn rename_db_request(
         &self,
         op: &crate::query::admin::RenameDbOp,
     ) -> Result<QueryResult, BatchError> {
@@ -685,12 +729,11 @@ impl ShamirAdminExecutor {
             ));
         }
 
+        let holder_error = self.holder_error_mapper().await;
         self.shamir
             .rename_db_locked(&op.rename_db, &op.to, &control)
             .await
-            .map_err(|error| {
-                error.into_batch_error("rename", &op.rename_db, repl_guard_error_to_batch)
-            })?;
+            .map_err(|error| error.into_batch_error("rename", &op.rename_db, holder_error))?;
 
         Ok(admin_result(mpack!({
             "renamed_db": @(QueryValue::Str(op.rename_db.clone())),

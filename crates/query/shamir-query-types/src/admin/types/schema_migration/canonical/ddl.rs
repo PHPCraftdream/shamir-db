@@ -1,4 +1,4 @@
-use super::body::{Encoder, SchemaMigrationCanonicalError};
+use super::body::{Encoder, RuleForm, SchemaMigrationCanonicalError};
 use super::dictionary::MigrationDictionaries;
 use crate::admin::types::{
     AddSchemaRuleOp, AlterFunctionOp, BindValidatorOp, CheckFunctionOp, CreateIndexOp,
@@ -11,6 +11,9 @@ use crate::read::IdPath;
 use shamir_types::types::value::QueryValue;
 
 const PREFIX: &[u8] = b"shamir-db schema migration op v1\0";
+
+#[path = "legacy.rs"]
+mod legacy;
 
 /// Lazy resolution: a nonempty id-addressed path needs this operation's
 /// pinned repository dictionary; a path-free operation encodes without
@@ -40,6 +43,7 @@ fn finish(encoder: Encoder) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
 pub(super) fn encode_create_table(
     value: &CreateTableOp,
     dictionaries: &MigrationDictionaries,
+    form: RuleForm,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     let mut encoder = start(1);
     encoder.str(&value.create_table)?;
@@ -60,7 +64,7 @@ pub(super) fn encode_create_table(
             encoder.u8(1);
             encoder.count(rules.len())?;
             for rule in rules {
-                encode_rule(&mut encoder, rule, dictionaries, &value.repo)?;
+                encode_rule(&mut encoder, rule, dictionaries, &value.repo, form)?;
             }
         }
     }
@@ -134,13 +138,14 @@ pub(super) fn encode_rename_index(
 pub(super) fn encode_set_schema(
     value: &SetTableSchemaOp,
     dictionaries: &MigrationDictionaries,
+    form: RuleForm,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     let mut encoder = start(7);
     encoder.str(&value.set_table_schema)?;
     encoder.str(&value.repo)?;
     encoder.count(value.schema.len())?;
     for rule in &value.schema {
-        encode_rule(&mut encoder, rule, dictionaries, &value.repo)?;
+        encode_rule(&mut encoder, rule, dictionaries, &value.repo, form)?;
     }
     encoder.optional_u64(value.expected_version.as_ref())?;
     finish(encoder)
@@ -149,11 +154,12 @@ pub(super) fn encode_set_schema(
 pub(super) fn encode_add_schema_rule(
     value: &AddSchemaRuleOp,
     dictionaries: &MigrationDictionaries,
+    form: RuleForm,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     let mut encoder = start(8);
     encoder.str(&value.add_schema_rule)?;
     encoder.str(&value.repo)?;
-    encode_rule(&mut encoder, &value.rule, dictionaries, &value.repo)?;
+    encode_rule(&mut encoder, &value.rule, dictionaries, &value.repo, form)?;
     finish(encoder)
 }
 
@@ -179,7 +185,11 @@ fn encode_rule(
     rule: &FieldRuleDto,
     dictionaries: &MigrationDictionaries,
     repo: &str,
+    form: RuleForm,
 ) -> Result<(), SchemaMigrationCanonicalError> {
+    if form == RuleForm::BeforeFieldIds {
+        return legacy::encode_rule(encoder, rule, dictionaries, repo);
+    }
     let path = resolve_path(dictionaries, repo, &rule.path)?;
     encoder.count(path.len())?;
     for segment in path {

@@ -104,7 +104,7 @@ fn repo_description(run: &impl Fn(&[&str]) -> ShellRun) {
         !data.contains_key("repo"),
         "the wire repo field denotes the database"
     );
-    // An unbuffered Fjall repository is recorded in the catalogue as `fjall_raw`.
+    // `fjall_raw` is an unbuffered Fjall repository of an earlier release.
     assert!(
         matches!(data["engine"].as_str(), Some("fjall" | "fjall_raw")),
         "repo describe must report the persistent engine"

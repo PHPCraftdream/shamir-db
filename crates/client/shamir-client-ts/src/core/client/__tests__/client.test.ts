@@ -2,43 +2,50 @@
  * Unit tests for ShamirClient — covers the two audit-fix areas in
  * `client.ts` (audit 2026-07-06 §1.2):
  *
- *   1. The `execute` / `tx_begin` / `tx_execute` request envelopes must
+ *   1. The `execute` / `tx_begin` / `tx_execute` request bodies must
  *      carry `query_version: CURRENT_QUERY_LANG_VERSION` (was a hardcoded
  *      stale `1` while the client already emits v2-only wire features).
- *   2. `ShamirClient.resume()` must read `server_query_version` from the
- *      resume_ok response and propagate it into the new client (was always
- *      silently downgraded to `0`).
+ *   2. The reconnect bootstrap must read `server_query_version` from the
+ *      session grant and propagate it into the new client.
  *
- * No live server, no real crypto. Drives `resume()` against a fake WS
- * socket so we get a real `ShamirClient` instance with a working readLoop,
- * then captures the bytes the client sends for `execute`/`txBegin`/
- * `txExecute` and decodes the inner DbRequest to assert on `query_version`.
- *
- * resume_ok wire shape (positional msgpack ARRAY — mirrors
- * `crates/server/shamir-server/src/connection/wire.rs:ResumeOkWire`, emitted via
- * `rmp_serde::to_vec`):
- *   [0]: session_id (bytes, 32)
- *   [1]: expires_at_ns (u64)
- *   [2]: resumption_ticket (bytes; empty when none)
- *   [3]: resumption_expires_at_ns (u64; 0 when none)
- *   [4]: server_query_version (u8; 0 when none)
+ * No live server — drives `ShamirClient.reconnect` through
+ * `openFakeSessionClient` (real SHA-256 / Ed25519 crypto, scripted fake
+ * peer) so we get a real `ShamirClient` instance with a working readLoop,
+ * then captures the proof request frames the client sends for
+ * `execute`/`txBegin`/`txExecute` and decodes the inner DbRequest to assert
+ * on `query_version`. Request frames are sent ASYNCHRONOUSLY on a
+ * serialized chain, so tests `waitFor` the frame before decoding it.
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
-import { ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
+import {
+  PasswordChangedError,
+  ShamirDbError,
+  ShamirTimeoutError,
+  isOutcomeUnknown,
+} from '../../support/errors.js';
 import { ShamirClient } from '../client.js';
-import { decodeRequestEnvelope } from '../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import {
   numericPushEnvelope,
   numericPushEnvelopeFromPayload,
   numericResponseEnvelope,
 } from '../../support/wire-dict/__tests__/numeric-envelope.js';
-import type { ResumeOptions } from '../../types/index.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
 import type { Socket, Platform } from '../../support/platform.js';
+import {
+  decodeProofRequestFrame,
+  SessionHandle,
+} from '../../../session-wire/proof.js';
+import { createMacHolderSigner } from '../../../session-wire/credential.js';
+import {
+  FakePeerSocket,
+  openFakeSessionClient,
+  waitFor,
+  type FakeClientSession,
+} from '../../../__tests__/connection/session-wire/session-peer.js';
 import { DictionaryCache } from '../../support/dictionary/dictionary-cache.js';
 import type {
   DictionarySnapshot,
@@ -67,196 +74,96 @@ afterEach(async () => {
   }
 });
 
-// ─── FakeSocket ─────────────────────────────────────────────────────────────
-//
-// Mirrors protocol.test.ts's FakeSocket but with DEFERRED frame delivery:
-// frames pushed BEFORE a message handler is registered are buffered and
-// flushed the instant `onMessage` is called (i.e. when the WsFramer is
-// constructed inside resume()/connect()). This eliminates the race where a
-// test pushes a server response before the framer exists.
-
-class FakeSocket implements Socket {
-  sent: Uint8Array[] = [];
-  private messageHandler: (_data: Uint8Array) => void = () => {};
-  closeHandler: (_err?: Error) => void = () => {};
-  /** Frames pushed before onMessage(); flushed on registration. */
-  private pending: Uint8Array[] = [];
-  /** True once a real handler has been registered via onMessage(). */
-  private _handlerRegistered = false;
-  private _closed = false;
-
-  send(data: Uint8Array): void {
-    if (this._closed) throw new Error('connection closed');
-    this.sent.push(data);
-  }
-  onMessage(h: (data: Uint8Array) => void): void {
-    this.messageHandler = h;
-    this._handlerRegistered = true;
-    // Flush any frames pushed before we registered.
-    const queued = this.pending;
-    this.pending = [];
-    for (const f of queued) this.messageHandler(f);
-  }
-  onClose(h: (err?: Error) => void): void {
-    this.closeHandler = h;
-  }
-  close(): Promise<void> {
-    this._closed = true;
-    this.closeHandler();
-    return Promise.resolve();
-  }
-
-  /** Push a length-prefixed frame as if received from the server. */
-  pushFrame(body: Uint8Array): void {
-    const buf = new Uint8Array(4 + body.length);
-    const len = body.length >>> 0;
-    buf[0] = (len >>> 24) & 0xff;
-    buf[1] = (len >>> 16) & 0xff;
-    buf[2] = (len >>> 8) & 0xff;
-    buf[3] = len & 0xff;
-    buf.set(body, 4);
-    // Deliver now if a handler is registered, else buffer for onMessage().
-    if (this._handlerRegistered) {
-      this.messageHandler(buf);
-    } else {
-      this.pending.push(buf);
-    }
-  }
-}
+// ─── fake session bootstrap ─────────────────────────────────────────────────
 
 /**
- * Build a Platform whose openSocket returns (and captures) a FakeSocket.
- * The socket is also returned so the test can push frames / inspect sends.
+ * Boot a real `ShamirClient` through the reconnect flow over a scripted fake
+ * peer (real crypto) via the shared helper, and register it for afterEach
+ * cleanup.
  */
-function platformWithSocket(): { platform: Platform; socket: FakeSocket } {
-  const socket = new FakeSocket();
-  const platform: Platform = {
-    hmacSha256: () => new Uint8Array(32),
-    sha256: () => new Uint8Array(32),
-    randomBytes: (n) => {
-      const out = new Uint8Array(n);
-      for (let i = 0; i < n; i++) out[i] = (i * 31 + 7) & 0xff;
-      return out;
-    },
-    timingSafeEqual: (a, b) => a.length === b.length,
-    // Not used by resume(); stub for type completeness.
-    argon2id: async () => new Uint8Array(32),
-    openSocket: async () => socket,
-  };
-  return { platform, socket };
-}
-
-function makeResumeOpts(): ResumeOptions {
-  return {
-    host: '127.0.0.1',
-    port: 9999,
-    ticket: new Uint8Array([1, 2, 3, 4]),
-    serverPubKey: new Uint8Array(32).fill(0xab),
-  };
+async function openSession(
+  opts: Partial<Parameters<typeof openFakeSessionClient>[0]> = {},
+): Promise<FakeClientSession> {
+  const session = await openFakeSessionClient(opts);
+  openedClients.push(session.client);
+  return session;
 }
 
 /**
- * Build a resume_ok frame body as the positional msgpack ARRAY the server
- * actually sends (`rmp_serde::to_vec(&ResumeOkWire)` — a plain struct with no
- * `#[serde(rename_all)]` serialises as a positional array in declaration
- * order, NOT a named map). Mirrors how protocol.test.ts mocks `auth_ok`.
- * `serverQueryVersion` controls the advertised version (defaults to 2).
- */
-function resumeOkFrame(opts?: { serverQueryVersion?: number }): Uint8Array {
-  return encode([
-    new Uint8Array(32).fill(0x01),
-    BigInt('1830000000000000000'),
-    new Uint8Array([10, 20, 30, 40]),
-    BigInt('9999999999999999999'),
-    opts?.serverQueryVersion ?? 2,
-  ]);
-}
-
-/**
- * Decode the LAST frame on `socket.sent` as a request envelope and return
- * the inner DbRequest (the `req` field is itself msgpack bytes).
- *
- * `socket.sent` holds the raw bytes passed to `Socket.send()`, which (per
- * WsFramer.send) is the 4-byte length prefix + the msgpack envelope body.
- * We strip the prefix, decode the positional request envelope, then decode
- * the inner `req` bytes (msgpack bytes of the DbRequest).
- */
-function decodeLastRequest(socket: FakeSocket): Record<string, unknown> {
-  const frame = socket.sent[socket.sent.length - 1];
-  // Strip the 4-byte big-endian length prefix that WsFramer.send prepends.
-  const envelopeBytes = frame.subarray(4);
-  const outer = decodeRequestEnvelope(envelopeBytes);
-  return decodeDbRequest(outer.req) as unknown as Record<string, unknown>;
-}
-
-/**
- * Push a fake server response for the given rid. The readLoop routes by rid
- * and decodes `res` (msgpack bytes) as the DbResponse.
+ * Push a fake server response for the given rid. The readLoop routes by
+ * request id and decodes `res` (msgpack bytes) as the DbResponse.
  */
 function pushDbResponse(
-  socket: FakeSocket,
+  socket: FakePeerSocket,
   rid: number,
   dbResponse: Record<string, unknown>,
 ): void {
   socket.pushFrame(numericResponseEnvelope(rid, encodeDbResponse(dbResponse as never)));
 }
 
+/**
+ * Decode the LAST proof request frame the client sent as a request envelope
+ * and return the inner DbRequest. `socket.bodySent` holds the unprefixed
+ * frame bodies in send order; the first TWO are the reconnect handshake
+ * (reconnect request + proof), everything after is a proof request frame.
+ *
+ * Requests are sent asynchronously on a serialized chain, so callers must
+ * `waitFor(() => socket.bodySent.length >= n)` before decoding.
+ */
+function decodeLastRequest(session: FakeClientSession): Record<string, unknown> {
+  const body = session.socket.bodySent[session.socket.bodySent.length - 1]!;
+  const envelope = decodeProofRequestFrame(body).envelope;
+  return decodeDbRequest(envelope.body) as unknown as Record<string, unknown>;
+}
+
 // ─── tests ──────────────────────────────────────────────────────────────────
 
-describe('ShamirClient.resume (unit, fake WS socket)', () => {
-  it('propagates server_query_version from resume_ok into the new client', async () => {
-    const { platform, socket } = platformWithSocket();
-    // Push BEFORE awaiting resume(); the FakeSocket buffers until the framer
-    // registers its onMessage handler inside resume().
-    socket.pushFrame(resumeOkFrame({ serverQueryVersion: 4 }));
+describe('ShamirClient.reconnect (unit, fake WS peer)', () => {
+  it('reconnectState carries the handle, the holder and the server pin together', async () => {
+    const { client } = await openSession();
+    const state = client.reconnectState();
+    expect(state.handle).toBe(client.sessionHandle());
+    expect(state.holder).toBe(client.holderSigner());
+    expect(state.trustedPin).toHaveLength(32);
+    expect(Array.from(state.trustedPin)).toEqual(Array.from(client.trustedPin()));
+  });
 
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
-
-    expect(client.serverQueryVersion()).toBe(4);
+  it('propagates server_query_version from the grant into the new client', async () => {
+    const session = await openSession({ serverQueryVersion: 4 });
+    expect(session.client.serverQueryVersion()).toBe(4);
+    expect(session.grant.serverQueryVersion).toBe(4);
   });
 
   it('preserves an unsupported server query version without client-side negotiation gating', async () => {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(resumeOkFrame({ serverQueryVersion: 3 }));
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
-    expect(client.serverQueryVersion()).toBe(3);
+    const session = await openSession({ serverQueryVersion: 3 });
+    expect(session.client.serverQueryVersion()).toBe(3);
   });
 
-  it('preserves the default version when server_query_version is omitted', async () => {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(encode([
-      new Uint8Array(32).fill(0x07),
-      BigInt('1830000000000000000'),
-    ]));
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
-    expect(client.serverQueryVersion()).toBe(0);
+  it('adopts exactly the grant value whatever it is', async () => {
+    const session = await openSession({ serverQueryVersion: 7 });
+    expect(session.client.serverQueryVersion()).toBe(session.grant.serverQueryVersion);
+    expect(session.client.serverQueryVersion()).toBe(7);
   });
 });
 
-describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () => {
+describe('ShamirClient request bodies carry CURRENT_QUERY_LANG_VERSION', () => {
   /**
-   * Resume a client (v2 server) to obtain a real instance with a working
+   * Reconnect a client (v4 server) to obtain a real instance with a working
    * readLoop, then exercise the request path under test.
    */
-  async function resumeV2Client(): Promise<{
-    client: ShamirClient;
-    socket: FakeSocket;
-  }> {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(resumeOkFrame({ serverQueryVersion: 4 }));
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
-    return { client, socket };
+  // No request deadline: these tests read the frame before they answer it, and
+  // the peer's 250 ms default expires first on a loaded machine.
+  async function resumeV2Client(): Promise<FakeClientSession> {
+    return openSession({ serverQueryVersion: 4, requestTimeoutMs: 0 });
   }
 
   it('execute() sends query_version = CURRENT_QUERY_LANG_VERSION (not the stale 1)', async () => {
-    const { client, socket } = await resumeV2Client();
-    // Push the response that execute() expects BEFORE the call — rids start
-    // at 1, and execute() resolves on DbResponse::Batch. By now the framer's
-    // handler is registered so pushFrame delivers immediately.
+    const session = await resumeV2Client();
+    const { client, socket } = session;
+    // Push the response that execute() expects BEFORE the call — request ids
+    // start at 1, and execute() resolves on DbResponse::Batch. The pending
+    // slot is registered synchronously, so the early reply is safe even
+    // though the request frame is sent asynchronously.
     pushDbResponse(socket, 1, {
       kind: 'batch',
       response: {
@@ -269,7 +176,8 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
 
     await client.execute('mydb', { id: 1, queries: {} });
 
-    const req = decodeLastRequest(socket);
+    await waitFor(() => socket.bodySent.length >= 3, 2000, 'execute request frame');
+    const req = decodeLastRequest(session);
     expect(req['op']).toBe('execute');
     expect(req['query_version']).toBe(CURRENT_QUERY_LANG_VERSION);
     // Sanity: assert against the constant, not a magic number, so the test
@@ -279,7 +187,8 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
   });
 
   it('txBegin() sends query_version = CURRENT_QUERY_LANG_VERSION (not the stale 1)', async () => {
-    const { client, socket } = await resumeV2Client();
+    const session = await resumeV2Client();
+    const { client, socket } = session;
     pushDbResponse(socket, 1, {
       kind: 'tx_opened',
       tx_handle: 42,
@@ -289,16 +198,19 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
 
     await client.txBegin('mydb', 'main');
 
-    const req = decodeLastRequest(socket);
+    await waitFor(() => socket.bodySent.length >= 3, 2000, 'tx_begin request frame');
+    const req = decodeLastRequest(session);
     expect(req['op']).toBe('tx_begin');
     expect(req['query_version']).toBe(CURRENT_QUERY_LANG_VERSION);
     expect(req['query_version']).not.toBe(1);
   });
 
   it('txCommit opts into v3 and rejects missing committed visibility', async () => {
-    const { client, socket } = await resumeV2Client();
+    const session = await resumeV2Client();
+    const { client, socket } = session;
     const pending = client.txCommit('mydb', 7);
-    expect(decodeLastRequest(socket)['query_version']).toBe(CURRENT_QUERY_LANG_VERSION);
+    await waitFor(() => socket.bodySent.length >= 3, 2000, 'tx_commit request frame');
+    expect(decodeLastRequest(session)['query_version']).toBe(CURRENT_QUERY_LANG_VERSION);
     pushDbResponse(socket, 1, {
       kind: 'tx_committed',
       transaction: { tx_id: 7, status: 'committed', materialized: true },
@@ -307,8 +219,10 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
   });
 
   it('txCommit preserves pending, WAL warnings and lossless prefix positions', async () => {
-    const { client, socket } = await resumeV2Client();
+    const session = await resumeV2Client();
+    const { client, socket } = session;
     const pending = client.txCommit('mydb', 7);
+    await waitFor(() => socket.bodySent.length >= 3, 2000, 'tx_commit request frame');
     const transaction = {
       tx_id: 7,
       status: 'committed',
@@ -338,7 +252,8 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
   });
 
   it('txExecute() sends query_version = CURRENT_QUERY_LANG_VERSION (not the stale 1)', async () => {
-    const { client, socket } = await resumeV2Client();
+    const session = await resumeV2Client();
+    const { client, socket } = session;
     pushDbResponse(socket, 1, {
       kind: 'tx_batch',
       response: {
@@ -351,7 +266,8 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
 
     await client.txExecute('mydb', 99, { id: 1, queries: {} });
 
-    const req = decodeLastRequest(socket);
+    await waitFor(() => socket.bodySent.length >= 3, 2000, 'tx_execute request frame');
+    const req = decodeLastRequest(session);
     expect(req['op']).toBe('tx_execute');
     expect(req['query_version']).toBe(CURRENT_QUERY_LANG_VERSION);
     expect(req['query_version']).not.toBe(1);
@@ -361,15 +277,10 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
 // ─── Finding 2.1: typed error surface (ShamirDbError) ────────────────────────
 
 describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () => {
-  async function resumeV2Client(): Promise<{
-    client: ShamirClient;
-    socket: FakeSocket;
-  }> {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(resumeOkFrame({ serverQueryVersion: 4 }));
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
-    return { client, socket };
+  // No request deadline: these tests read the frame before they answer it, and
+  // the peer's 250 ms default expires first on a loaded machine.
+  async function resumeV2Client(): Promise<FakeClientSession> {
+    return openSession({ serverQueryVersion: 4, requestTimeoutMs: 0 });
   }
 
   it('rejects with a typed ShamirDbError carrying code + retryable=false for a fatal code', async () => {
@@ -428,7 +339,7 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
     expect(err.retryable).toBe(true);
   });
 
-  it('preserves txCommit aborted WAL admission reason across the wire', async () => {
+  it('txCommit rejects an aborted commit, keeping its WAL admission reason', async () => {
     const { client, socket } = await resumeV2Client();
     const pending = client.txCommit('mydb', 7);
     pushDbResponse(socket, 1, {
@@ -436,11 +347,29 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
       // Numeric WireFault on the wire: code 19 = wal_retention_exceeded.
       transaction: { tx_id: 7, status: 'aborted', reason: { code: 19 }, materialized: false },
     });
-    await expect(pending).resolves.toMatchObject({
-      status: 'aborted',
-      reason: 'wal_retention_exceeded',
-      materialized: false,
+    await expect(pending).rejects.toMatchObject({
+      name: 'ShamirDbError',
+      code: 'wal_retention_exceeded',
+      retryable: true,
+      transaction: { status: 'aborted', reason: 'wal_retention_exceeded', materialized: false },
     });
+  });
+
+  it('txCommit rejects an indeterminate commit as an unknown outcome', async () => {
+    const { client, socket } = await resumeV2Client();
+    const pending = client.txCommit('mydb', 7);
+    pushDbResponse(socket, 1, {
+      kind: 'tx_committed',
+      transaction: { tx_id: 7, status: 'indeterminate', commit_version: 9n, materialized: false },
+    });
+    const error: unknown = await pending.then(() => 'resolved', (e: unknown) => e);
+    expect(error).toMatchObject({ code: 'wal_requires_reopen', transaction: { status: 'indeterminate' } });
+    expect(isOutcomeUnknown(error)).toBe(true);
+  });
+
+  it('reconnectState() carries the request deadline to the successor', async () => {
+    const { client } = await resumeV2Client();
+    expect(client.reconnectState().requestTimeoutMs).toBe(0);
   });
 
   it('classifies wal_retention_exceeded as retryable=true (S5c-X)', async () => {
@@ -468,19 +397,14 @@ describe('ShamirClient — typed DbResponse::Error surface (Finding 2.1)', () =>
   });
 });
 
-// ─── Finding 2.2: request / connect timeouts ─────────────────────────────────
+// ─── Finding 2.2: request/connect timeouts ───────────────────────────────────
 
 describe('ShamirClient — request/connect timeouts (Finding 2.2)', () => {
   it('rejects a never-answered request with a retryable ShamirTimeoutError', async () => {
     vi.useFakeTimers();
     try {
-      const { platform, socket } = platformWithSocket();
-      socket.pushFrame(resumeOkFrame({ serverQueryVersion: 4 }));
-      const client = await ShamirClient.resume(platform, {
-        ...makeResumeOpts(),
-        requestTimeoutMs: 50,
-      });
-      openedClients.push(client);
+      const session = await openSession({ requestTimeoutMs: 50, serverQueryVersion: 4 });
+      const { client } = session;
 
       // ping() never gets a response — the client-side deadline must fire.
       const p = client.ping();
@@ -518,9 +442,14 @@ describe('ShamirClient — request/connect timeouts (Finding 2.2)', () => {
         openSocket: () => new Promise<Socket>(() => {}), // never resolves
       };
 
-      const attempt = ShamirClient.resume(platform, {
-        ...makeResumeOpts(),
+      const attempt = ShamirClient.reconnect(platform, {
+        host: '127.0.0.1',
+        port: 9999,
         connectTimeoutMs: 40,
+        handle: SessionHandle.fromBytes(new Uint8Array(32).fill(0x62)),
+        holder: createMacHolderSigner(platform, new Uint8Array(32).fill(0x51)),
+        trustedPin: new Uint8Array(32).fill(0x47),
+        internalIdentity: new Uint8Array(32).fill(0x63),
       }).then(
         () => {
           throw new Error('expected connect timeout');
@@ -554,10 +483,7 @@ const NUMERIC_UNKNOWN_KIND_HEX = '83000501010202'; // refusal
 
 describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () => {
   it('routes a numeric push root by exact sub with typed fields', async () => {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(resumeOkFrame());
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
+    const { client, socket } = await openSession();
 
     const received: Array<Record<string, unknown>> = [];
     client.subscriptions.register(1, (ev) => received.push(ev as unknown as Record<string, unknown>));
@@ -575,16 +501,15 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
   });
 
   it('keeps FIFO across two pending rids and a push before both acks', async () => {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(resumeOkFrame());
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
+    const { client, socket } = await openSession();
 
     const events: number[] = [];
     client.subscriptions.register(7, (ev) => events.push(ev.seq as number));
     const first = client.ping();
     const second = client.ping();
-    // Push BEFORE both acks; acks resolve out of order (second first).
+    // Push BEFORE both acks; acks resolve out of order (second first). The
+    // pending slots are registered synchronously even though the request
+    // frames go out on the async send chain.
     socket.pushFrame(numericPushEnvelope('event', 7, 2, { data: hexToBytes('010203') }));
     socket.pushFrame(numericResponseEnvelope(2, encodeDbResponse({ kind: 'shape_stats_reset' })));
     // Gap for sub 7 (seq 100, gap_at 50) — same shape as GAP_HEX.
@@ -603,10 +528,7 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
   });
 
   it('accepts the routing-width oracle with exact bigint ids', async () => {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(resumeOkFrame());
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
+    const { client, socket } = await openSession();
 
     const received: Array<{ seq: unknown }> = [];
     client.subscriptions.register(9007199254740993n, (ev) => received.push({ seq: ev.seq }));
@@ -620,10 +542,7 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
   });
 
   it('a numeric-looking frame that refuses the strict grammar terminates the client', async () => {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(resumeOkFrame());
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
+    const { client, socket } = await openSession();
 
     socket.pushFrame(numericPushEnvelopeFromPayload(hexToBytes(NUMERIC_UNKNOWN_KIND_HEX)));
     await new Promise((r) => setTimeout(r, 10));
@@ -633,10 +552,7 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
   });
 
   it('routes a role-tagged push interleaved with a pending reply', async () => {
-    const { platform, socket } = platformWithSocket();
-    socket.pushFrame(resumeOkFrame());
-    const client = await ShamirClient.resume(platform, makeResumeOpts());
-    openedClients.push(client);
+    const { client, socket } = await openSession();
 
     const events: number[] = [];
     client.subscriptions.register(7, (ev) => events.push(ev.seq as number));
@@ -655,10 +571,7 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
       encode({ push: 'ready', sub: 4, seq: 0 }),
       encode({ sub: 7 }),
     ]) {
-      const { platform, socket } = platformWithSocket();
-      socket.pushFrame(resumeOkFrame());
-      const client = await ShamirClient.resume(platform, makeResumeOpts());
-      openedClients.push(client);
+      const { client, socket } = await openSession();
       const pending = client.ping();
       socket.pushFrame(named);
       await expect(pending).rejects.toBeInstanceOf(ShamirDbError);
@@ -910,5 +823,37 @@ describe('numeric dictionary execute path (FK1-D §4)', () => {
       .toThrow(/60 or 61/);
     expect(() => parseDictionaryReceipt({ 0: 61, 1: incBytes(), 2: 2 }))
       .toThrow(/member 3/);
+  });
+});
+
+describe('ShamirClient identity and password change', () => {
+  it('serverPubKeyPin is the fingerprint and reconnectState keeps the username', async () => {
+    const { client } = await openSession({ normalizedUser: 'alice' });
+    expect(client.serverPubKeyPin()).toHaveLength(32);
+    expect(Array.from(client.serverPubKeyPin())).toEqual(Array.from(client.trustedPin()));
+    expect(client.reconnectState().normalizedUser).toBe('alice');
+  });
+
+  it('after changePassword the client is closed and says why', async () => {
+    const { client, socket } = await openSession({ normalizedUser: 'alice' });
+    const changed = client.changePassword(
+      'correct horse battery staple',
+      'donkey stapler paperclip',
+      'keep_active',
+    );
+    await waitFor(() => socket.bodySent.length >= 3, 2000, 'challenge request frame');
+    pushDbResponse(socket, 1, {
+      kind: 'change_password_challenge',
+      server_nonce_cp: new Uint8Array(32).fill(2),
+      salt: new Uint8Array(16).fill(3),
+      kdf_memory_kb: 19456,
+      kdf_time: 2,
+      kdf_parallelism: 1,
+      kdf_argon2_version: 19,
+    });
+    await waitFor(() => socket.bodySent.length >= 4, 2000, 'verify request frame');
+    pushDbResponse(socket, 2, { kind: 'change_password_ok' });
+    await changed;
+    await expect(client.ping()).rejects.toThrow(PasswordChangedError);
   });
 });

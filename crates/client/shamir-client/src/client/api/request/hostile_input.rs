@@ -146,8 +146,9 @@ fn assert_exact_refusal(case: &str, input: &[u8], err: ClientError, expected: Ex
                 ClientError::Db {
                     code: expected_code,
                     message: expected_message,
+                    ..
                 },
-                ClientError::Db { code, message },
+                ClientError::Db { code, message, .. },
             ) => {
                 assert_eq!(code, expected_code, "case={case} input={}", hex(input));
                 assert_eq!(
@@ -164,6 +165,7 @@ fn assert_exact_refusal(case: &str, input: &[u8], err: ClientError, expected: Ex
                     requested: expected_requested,
                     visible_through: expected_visible_through,
                     blocking_version: expected_blocking_version,
+                    ..
                 },
                 ClientError::AsOfVisibilityTimeout {
                     code,
@@ -171,6 +173,7 @@ fn assert_exact_refusal(case: &str, input: &[u8], err: ClientError, expected: Ex
                     requested,
                     visible_through,
                     blocking_version,
+                    ..
                 },
             ) => {
                 assert_eq!(code, expected_code, "case={case} input={}", hex(input));
@@ -305,7 +308,7 @@ async fn named_error_refusal_is_typed_and_ping_recovers() {
     // The generic fault routes through the `ClientError::Db` arm with the
     // locally rendered stable code — never `Protocol`.
     match err {
-        ClientError::Db { code, message } => {
+        ClientError::Db { code, message, .. } => {
             assert_eq!(code, "internal");
             assert_eq!(message, "an internal server error occurred (internal)");
         }
@@ -509,7 +512,7 @@ async fn truncated_frame_resolves_as_typed_close() {
     // pending waiter observes exactly
     // `ClientError::ConnectionClosed(CloseCause::Io(_))`.
     match err {
-        ClientError::ConnectionClosed(CloseCause::Io(_)) => {}
+        ClientError::ConnectionClosed(CloseCause::Io(_), _) => {}
         other => panic!("expected ConnectionClosed(CloseCause::Io(_)), got {other}"),
     }
 }

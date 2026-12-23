@@ -580,6 +580,7 @@ fn punctuation_name(value: Punctuation) -> &'static str {
         Punctuation::RightBracket => "]",
         Punctuation::Comma => ",",
         Punctuation::Colon => ":",
+        Punctuation::DoubleColon => "::",
         Punctuation::Semicolon => ";",
         Punctuation::Dot => ".",
         Punctuation::Question => "?",
@@ -603,6 +604,7 @@ fn operator_name(value: Operator) -> &'static str {
         Operator::GreaterEqual => ">=",
         Operator::AndAnd => "&&",
         Operator::OrOr => "||",
+        Operator::Pipe => "|",
         Operator::Range => "..",
         Operator::Arrow => "->",
     }

@@ -172,6 +172,9 @@ pub(crate) struct GenerationUpdate {
 /// Result of opening a brand-new session family.
 #[derive(Clone)]
 pub struct OpenedFamily {
+    /// Idle families of the same user evicted to make room (spec §7.4); the
+    /// caller drops their session rows.
+    pub evicted: Vec<SessionIdentity>,
     /// Internal session identity of the family.
     pub internal_identity: SessionIdentity,
     /// Live session handle.
@@ -190,6 +193,27 @@ impl core::fmt::Debug for OpenedFamily {
             .field("generation", &self.generation.as_u64())
             .field("generation_nonce", &"<REDACTED>")
             .finish()
+    }
+}
+
+/// A freshly opened REST session of a family.
+#[derive(Clone)]
+pub struct RestSessionGrant {
+    /// The REST handle; it is never the stream handle.
+    pub handle: SessionHandle,
+    /// The family generation the REST session belongs to.
+    pub generation: Generation,
+    /// Nonce bound into every REST request proof.
+    pub generation_nonce: GenerationNonce,
+    /// Login time of the family.
+    pub created_at_ns: u64,
+}
+
+impl core::fmt::Debug for RestSessionGrant {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RestSessionGrant")
+            .field("generation", &self.generation.as_u64())
+            .finish_non_exhaustive()
     }
 }
 

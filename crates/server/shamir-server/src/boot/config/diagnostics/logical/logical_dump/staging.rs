@@ -1,4 +1,6 @@
 use std::fs::{self, File};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -98,10 +100,11 @@ impl Stage {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        let mut builder = Builder::new();
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
         Ok(Self {
-            directory: Builder::new()
-                .prefix(".logical-export-")
-                .tempdir_in(parent)?,
+            directory: builder.prefix(".logical-export-").tempdir_in(parent)?,
         })
     }
 
@@ -117,8 +120,11 @@ impl Stage {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        let mut builder = Builder::new();
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
         Ok(Self {
-            directory: Builder::new()
+            directory: builder
                 .prefix(LIVE_STAGE_PREFIX)
                 .rand_bytes(6)
                 .tempdir_in(parent)?,

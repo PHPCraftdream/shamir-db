@@ -77,3 +77,71 @@ async fn names_schema_is_compiled_and_durable_before_complete() {
     writer.finish(&[store]).await.unwrap();
     assert_eq!(image.replication_bookmark().await.unwrap(), 73);
 }
+
+// Counterfactual: a fresh id per call leaves the first binding behind, naming a
+// validator that no longer exists.
+#[tokio::test]
+async fn repeated_schema_preparation_keeps_one_binding() {
+    let backing = Arc::new(InMemoryRepo::new());
+    let image = |backing: &Arc<InMemoryRepo>| {
+        RepoInstance::new(
+            "main".into(),
+            BoxRepo::InMemory(Arc::clone(backing)),
+            Vec::new(),
+        )
+    };
+    let receipt = SeedReceipt {
+        artifact_digest: "a".repeat(64),
+        source_db: "app".into(),
+        source_repo: "main".into(),
+        source_identity: RepoIdentity {
+            lineage_id: [8; 16],
+            history_epoch: 1,
+        },
+        schema_digest: "b".repeat(64),
+        source_version: 73,
+        local_baseline: 1,
+    };
+    let tables = vec![SeedTable {
+        name: "items".into(),
+        live_records: 0,
+    }];
+    let mut rule = crate::types::common::new_map();
+    rule.insert(
+        "path".to_string(),
+        QueryValue::List(vec![QueryValue::Str("name".to_string())]),
+    );
+    rule.insert("type".to_string(), QueryValue::Str("string".to_string()));
+    let schema = [(
+        "items".to_string(),
+        QueryValue::List(vec![QueryValue::Map(rule)]),
+        1,
+    )];
+
+    let first = image(&backing);
+    let writer = SeedImageWriter::begin(first.clone(), receipt.clone(), tables.clone())
+        .await
+        .unwrap();
+    ShamirDb::init_memory()
+        .await
+        .unwrap()
+        .prepare_seed_schema(&first, "app", "main", &schema)
+        .await
+        .unwrap();
+    drop(writer);
+
+    let second = image(&backing);
+    let resumed = SeedImageWriter::resume(second.clone(), receipt, tables)
+        .await
+        .unwrap()
+        .expect("resumable");
+    drop(resumed);
+    ShamirDb::init_memory()
+        .await
+        .unwrap()
+        .prepare_seed_schema(&second, "app", "main", &schema)
+        .await
+        .unwrap();
+    let table = second.get_table("items").await.unwrap();
+    assert_eq!(table.validator_bindings().len(), 1);
+}

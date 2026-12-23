@@ -8,6 +8,9 @@ use bytes::Bytes;
 use rustc_hash::FxHashMap;
 use shamir_engine_query::query::write::{InsertOp, InsertedRecord, WriteResult};
 use shamir_engine_validator::validator::WriteOp;
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::nesting_limit_in;
+use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::codecs::interned::{record_view_to_query_value, validate_keys_resolve_interner};
@@ -16,6 +19,18 @@ use shamir_types::record_view::RecordView;
 use shamir_types::types::record_id::RecordId;
 use std::cell::RefCell;
 use std::time::Instant;
+
+/// Refuses a record nested past its decode bound as such, whatever other
+/// check tripped on it first.
+fn refuse_deep_record(record: &[u8]) -> DbResult<()> {
+    let Err(error) = wire_decode::<DVal>(record) else {
+        return Ok(());
+    };
+    match nesting_limit_in(&error.to_string()) {
+        Some(limit) => Err(DbError::NestingTooDeep { limit }),
+        None => Ok(()),
+    }
+}
 
 /// #2128 — reserved filter markers that must NEVER appear as record map keys
 /// on the id-keyed insert path. Spellings are authoritative from the
@@ -225,13 +240,18 @@ impl TableManager {
             // target fields are rejected like any other absent field).
             // Keys are `FieldId`s — checked by id against the raw bytes.
             for (i, buf) in op.records_idmsgpack.iter().enumerate() {
-                let view = RecordView::new(buf.as_ref()).map_err(|e| {
-                    DbError::Validation(format!(
-                        "execute_insert_tx (id-keyed): malformed record bytes: {e}"
-                    ))
-                })?;
+                let view = match RecordView::new(buf.as_ref()) {
+                    Ok(view) => view,
+                    Err(e) => {
+                        refuse_deep_record(buf.as_ref())?;
+                        return Err(DbError::Validation(format!(
+                            "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                        )));
+                    }
+                };
                 for field in &target.fields {
                     if view.get_by_id(field.get()).is_none() {
+                        refuse_deep_record(buf.as_ref())?;
                         return Err(DbError::Validation(format!(
                             "on_conflict record {i} is missing target field id {}",
                             field.get()
@@ -275,10 +295,7 @@ impl TableManager {
         // Literal rows keep their original bytes verbatim.
         let mut resolved_rows: Vec<Option<Bytes>> = Vec::with_capacity(op.records_idmsgpack.len());
         for buf in &op.records_idmsgpack {
-            let resolved = match shamir_query_types::wire::codec::wire_decode::<
-                shamir_query_types::write::DVal,
-            >(buf.as_ref())
-            {
+            let resolved = match wire_decode::<DVal>(buf.as_ref()) {
                 Ok(dval) if crate::write::write_helpers::dval_has_executable(&dval) => {
                     crate::write::write_helpers::resolve_computed_dval(&dval, interner)
                         .ok()
@@ -287,7 +304,11 @@ impl TableManager {
                         })
                         .map(Bytes::from)
                 }
-                _ => None,
+                Err(error) => match nesting_limit_in(&error.to_string()) {
+                    Some(limit) => return Err(DbError::NestingTooDeep { limit }),
+                    None => None,
+                },
+                Ok(_) => None,
             };
             resolved_rows.push(resolved);
         }
@@ -458,6 +479,7 @@ impl TableManager {
                     tx,
                     ValidatorFkCtx {
                         repo,
+                        repo_name: Some(op.insert_into.repo.as_str()),
                         resolver,
                         fk_cache: Some(&fk_cache),
                     },

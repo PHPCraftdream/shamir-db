@@ -1,5 +1,5 @@
 /**
- * Shared numeric `WireFaultCode` label table (0..=59) — TS mirror of
+ * Shared numeric `WireFaultCode` label table — TS mirror of
  * `crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs`
  * `WireFaultCode::label`, indexed by wire code.
  */
@@ -27,12 +27,69 @@ export const WIRE_FAULT_CODE_LABELS: readonly string[] = Object.freeze([
   'migration_residual_lag', 'replication_destination_bound',
   'replication_destination_quarantined', 'pending_creation_barrier',
   'index_drain_in_progress', 'server_shutting_down', 'result_too_large',
+  'schema_migration_in_progress',
+  'schema_migration_in_doubt',
+  'schema_migration_checksum_mismatch',
+  'schema_migration_gap',
+  'schema_migration_predecessor_mismatch',
+  'schema_migration_follower_read_only',
+  'schema_migration_durability_unavailable',
+  'schema_migration_postcondition_failed',
+  'schema_migration_identity_mismatch',
+  'schema_migration_operation_deferred',
+  'server_busy',
+  'user_exists',
+  'tx_not_found',
+  'tx_too_large',
+  'tx_handle_conflict',
+  'timeout',
+  'lock_timeout',
+  'read_only_replica',
+  'online_backup_follower_read_only',
+  'permission_denied',
+  'hmac_required',
+  'hmac_mismatch',
+  'invalid_owner',
+  'backup_invalid_destination',
+  'backup_io_error',
+  'nesting_too_deep',
+  'missing_required',
+  'type_mismatch',
+  'out_of_range',
+  'not_in_enum',
+  'wrong_length',
+  'too_short',
+  'too_long',
+  'null_not_allowed',
+  'bad_format',
+  'compare_violation',
+  'fk_requires_index',
+  'unique_requires_index',
+  'rename_index_failed',
+  'cross_family_collision',
+  'repository_replaced',
+  'gateway_op_disallowed',
+  'invalid_username',
+  'tx_already_open',
+  'tx_wrong_db',
+  'tx_wrong_repo',
+  'unknown_repo_scope',
+  'buffer_config_no_effect',
+  'cursor_id_conflict',
+  'unsupported_query_version',
+  'transaction_aborted',
 ]);
 
-/** Highest registered fault code (0..=59). */
+/** Highest registered fault code. */
 export const MAX_WIRE_FAULT_CODE = WIRE_FAULT_CODE_LABELS.length - 1;
 
-/** Label for a numeric fault code; undefined outside 0..=59 or non-integer. */
+/** Whether member 4 (`op_trace`) may name the refused operation: the
+ * ambiguous output, and the operation whose repository has no scope. */
+export function namesAnOperation(code: number): boolean {
+  return code === 13 || code === 106;
+}
+
+/** Label for a numeric fault code; undefined outside the table or for a non-integer. */
 export function wireFaultLabelFromCode(code: number): string | undefined {
   if (!Number.isInteger(code) || code < 0 || code > MAX_WIRE_FAULT_CODE) return undefined;
   return WIRE_FAULT_CODE_LABELS[code];

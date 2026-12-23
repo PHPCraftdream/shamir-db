@@ -136,6 +136,7 @@ fn executor(db: &ShamirDb) -> ShamirAdminExecutor {
         db_name: "testdb".into(),
         actor: Actor::System,
         repo_admin_observer: None,
+        pinned: Default::default(),
     }
 }
 

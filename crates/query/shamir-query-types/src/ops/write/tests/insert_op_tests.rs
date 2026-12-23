@@ -3,9 +3,11 @@
 use serde_bytes::ByteBuf;
 use shamir_types::mpack;
 
-use crate::read::{FieldId, FieldTarget, IdPath};
+use crate::filter::FilterValue;
+use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath};
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::write::{ConflictAction, InsertConflict, InsertOp, InsertSelect};
+use crate::wire::nesting_limit_in;
+use crate::write::{ConflictAction, DVal, InsertConflict, InsertOp, InsertSelect};
 use crate::TableRef;
 
 fn table_ref() -> TableRef {
@@ -72,6 +74,44 @@ fn insert_op_numeric_wire_roundtrips_storage_record_bin() {
     assert_eq!(op, back);
     assert_eq!(wire_encode(&back).unwrap(), bytes);
     assert_eq!(back.records_idmsgpack[0].as_ref(), raw_record.as_slice());
+}
+
+/// Decodes an `InsertOp` whose one record is `arrays` arrays around `leaf`;
+/// a refusal yields the nesting bound it names.
+fn decode_nested_record(arrays: usize, leaf: &[u8]) -> Result<(), Option<u64>> {
+    let mut record = vec![0x91; arrays];
+    record.extend_from_slice(leaf);
+    let mut bytes = vec![
+        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0xc5,
+    ];
+    bytes.extend_from_slice(&u16::try_from(record.len()).unwrap().to_be_bytes());
+    bytes.extend_from_slice(&record);
+    wire_decode::<InsertOp>(&bytes)
+        .map(|_| ())
+        .map_err(|error| nesting_limit_in(&error.to_string()))
+}
+
+#[test]
+fn literal_record_containers_are_bounded_at_256() {
+    for arrays in [255, 256] {
+        assert_eq!(decode_nested_record(arrays, &[0x07]), Ok(()), "{arrays}");
+    }
+    assert_eq!(decode_nested_record(257, &[0x07]), Err(Some(256)));
+}
+
+#[test]
+fn template_record_nesting_is_bounded_at_64() {
+    // The EXT +1 operand forces the strict template walk.
+    let operand = wire_encode(&DVal::Executable(FilterValue::Param {
+        slot: BindingSlot(0),
+    }))
+    .unwrap();
+    for arrays in [63, 64] {
+        assert_eq!(decode_nested_record(arrays, &operand), Ok(()), "{arrays}");
+    }
+    assert_eq!(decode_nested_record(65, &operand), Err(Some(64)));
+    // Past both bounds the physical one is named.
+    assert_eq!(decode_nested_record(257, &operand), Err(Some(256)));
 }
 
 #[test]

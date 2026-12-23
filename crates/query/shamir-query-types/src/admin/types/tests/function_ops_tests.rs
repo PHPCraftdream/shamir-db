@@ -2,8 +2,12 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::admin::types::schema_migration::{
+    SchemaMigrationBody, SchemaMigrationMetadata, SchemaMigrationOp,
+};
 use crate::admin::{
-    AlterFunctionOp, CheckFunctionOp, CreateFunctionOp, DescribeFunctionOp, ExportFunctionOp,
+    AlterFunctionOp, CheckFunctionOp, CheckFunctionSpec, CreateFunctionOp, CreateValidatorOp,
+    DescribeFunctionOp, ExportFunctionOp,
 };
 use crate::batch::BatchOp;
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -19,21 +23,20 @@ fn assert_rejected<T: DeserializeOwned>(wire: Value) {
     assert!(serde_json::from_value::<T>(wire).is_err());
 }
 
-#[test]
-fn network_wire_refuses_function_artifacts_but_allows_metadata_only_ops() {
-    let metadata = DescribeFunctionOp {
-        describe_function: "my_fn".to_owned(),
-    };
-    assert!(wire_encode(&metadata).is_ok());
-    assert!(wire_encode(&ExportFunctionOp {
-        export_function: "my_fn".to_owned(),
-    })
-    .is_ok());
+fn assert_wire_round_trip<T>(value: &T)
+where
+    T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let bytes = wire_encode(value).expect("encode artifact op");
+    let back: T = wire_decode(&bytes).expect("decode artifact op");
+    assert_eq!(&back, value);
+}
 
-    let create = CreateFunctionOp {
+fn create_function(source: Option<&str>, wasm: Option<&str>) -> CreateFunctionOp {
+    CreateFunctionOp {
         create_function: "my_fn".to_owned(),
-        source: Some("pub fn shamir_call() {}".to_owned()),
-        wasm: None,
+        source: source.map(str::to_owned),
+        wasm: wasm.map(str::to_owned),
         replace: false,
         visibility: None,
         security: None,
@@ -42,59 +45,63 @@ fn network_wire_refuses_function_artifacts_but_allows_metadata_only_ops() {
         lang: None,
         optimize: None,
         hmac: None,
-    };
-    let metadata_create = CreateFunctionOp {
-        source: None,
-        wasm: None,
-        ..create.clone()
-    };
-    assert!(wire_encode(&metadata_create).is_ok());
-    assert!(wire_encode(&create).is_err());
-    assert!(wire_decode::<CreateFunctionOp>(&[0x82, 0x00, 0xa1, b'f', 0x01, 0xa1, b'x']).is_err());
+    }
+}
 
-    let check_metadata = CheckFunctionOp {
-        check_function: crate::admin::CheckFunctionSpec {
-            lang: Some("rust".to_owned()),
-            wasm: None,
-            source: None,
+fn check_function(source: Option<&str>, wasm: Option<&str>) -> CheckFunctionOp {
+    CheckFunctionOp {
+        check_function: CheckFunctionSpec {
+            lang: None,
+            wasm: wasm.map(str::to_owned),
+            source: source.map(str::to_owned),
             optimize: None,
         },
-    };
-    assert!(wire_encode(&check_metadata).is_ok());
-    let check = CheckFunctionOp {
-        check_function: crate::admin::CheckFunctionSpec {
-            lang: Some("rust".to_owned()),
-            wasm: None,
-            source: Some("module".to_owned()),
-            optimize: None,
-        },
-    };
-    assert!(wire_encode(&check).is_err());
+    }
+}
 
-    let validator = crate::admin::CreateValidatorOp {
+fn create_validator(source: Option<&str>, wasm: Option<&str>) -> CreateValidatorOp {
+    CreateValidatorOp {
         create_validator: "v_age".to_owned(),
-        source: Some("pub fn validate() {}".to_owned()),
-        wasm: None,
+        source: source.map(str::to_owned),
+        wasm: wasm.map(str::to_owned),
         replace: false,
         hmac: None,
-    };
-    let validator_metadata = crate::admin::CreateValidatorOp {
-        source: None,
-        wasm: None,
-        ..validator.clone()
-    };
-    assert!(wire_encode(&validator_metadata).is_ok());
-    assert!(wire_encode(&validator).is_err());
-    assert!(wire_encode(&crate::admin::BindValidatorOp {
-        bind_validator: "v_age".to_owned(),
-        db: "testdb".to_owned(),
-        repo: "main".to_owned(),
-        table: "users".to_owned(),
-        ops: vec![crate::security::validator::WriteOp::Insert],
-        priority: 0,
-    })
-    .is_ok());
+    }
 }
+
+#[test]
+fn network_wire_carries_function_and_validator_artifacts() {
+    for (source, wasm) in [
+        (Some("pub fn shamir_call() {}"), None),
+        (None, Some("AGFzbQ==")),
+    ] {
+        assert_wire_round_trip(&create_function(source, wasm));
+        assert_wire_round_trip(&check_function(source, wasm));
+        assert_wire_round_trip(&create_validator(source, wasm));
+    }
+    let decoded: CreateFunctionOp = wire_decode(&[0x82, 0x00, 0xa1, b'f', 0x01, 0xa1, b'x'])
+        .expect("artifact-bearing frame decodes");
+    assert_eq!(decoded.source.as_deref(), Some("x"));
+}
+
+#[test]
+fn network_wire_carries_artifacts_inside_a_migration_body() {
+    assert_wire_round_trip(&SchemaMigrationBody {
+        metadata: SchemaMigrationMetadata {
+            id: "m".to_owned(),
+            ordinal: 1,
+            display_name: "m".to_owned(),
+            canonical_version: 1,
+        },
+        function_dependencies: Vec::new(),
+        operations: vec![
+            SchemaMigrationOp::CheckFunction(Box::new(check_function(None, Some("AGFzbQ==")))),
+            SchemaMigrationOp::CreateFunction(Box::new(create_function(Some("source"), None))),
+            SchemaMigrationOp::CreateValidator(Box::new(create_validator(None, Some("AGFzbQ==")))),
+        ],
+    });
+}
+
 #[test]
 fn describe_function_round_trips() {
     assert_round_trip::<DescribeFunctionOp>(json!({
@@ -203,9 +210,7 @@ fn create_function_without_lang_and_optimize_omits_them() {
 #[test]
 fn batch_op_picks_the_variant_for_each_new_key() {
     // Typed request DTOs (the named JSON surface is removed); the wire
-    // parity claim is now a numeric round-trip equality. Artifact-bearing
-    // CHECK is refused on the network wire (design §13): only the
-    // metadata-only form round-trips.
+    // parity claim is now a numeric round-trip equality.
     let cases = [
         BatchOp::DescribeFunction(DescribeFunctionOp {
             describe_function: "my_fn".to_string(),
@@ -213,14 +218,7 @@ fn batch_op_picks_the_variant_for_each_new_key() {
         BatchOp::ExportFunction(ExportFunctionOp {
             export_function: "my_fn".to_string(),
         }),
-        BatchOp::CheckFunction(CheckFunctionOp {
-            check_function: crate::admin::CheckFunctionSpec {
-                lang: None,
-                wasm: None,
-                source: None,
-                optimize: None,
-            },
-        }),
+        BatchOp::CheckFunction(check_function(None, Some("AGFzbQ=="))),
         BatchOp::AlterFunction(AlterFunctionOp {
             alter_function: "my_fn".to_string(),
             optimize: "now".to_string(),
@@ -239,22 +237,6 @@ fn batch_op_picks_the_variant_for_each_new_key() {
         );
         assert!(matched, "wrong variant for {op:?}");
     }
-    let artifact_check = BatchOp::CheckFunction(CheckFunctionOp {
-        check_function: crate::admin::CheckFunctionSpec {
-            lang: None,
-            wasm: Some("AGFzbQ==".to_string()),
-            source: None,
-            optimize: None,
-        },
-    });
-    let error = wire_encode(&artifact_check)
-        .expect_err("function module artifacts are refused on the network wire");
-    assert!(
-        error
-            .to_string()
-            .contains("function source and module artifacts are not admitted on the network"),
-        "unexpected error: {error}"
-    );
 }
 
 #[test]

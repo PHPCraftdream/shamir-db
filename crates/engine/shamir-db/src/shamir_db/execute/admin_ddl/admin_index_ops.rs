@@ -10,6 +10,7 @@ use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::{admin_result, admin_result_with_op_id};
+use super::scope_pin::NameHeld;
 
 impl ShamirAdminExecutor {
     pub(super) async fn handle_drop_index(
@@ -34,6 +35,7 @@ impl ShamirAdminExecutor {
         // no rights to query exists, by toggling if_exists and observing the
         // distinguishable outcomes (silent {"existed": false} no-op vs
         // access_denied). This is a pre-auth existence oracle otherwise.
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.table);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -57,6 +59,7 @@ impl ShamirAdminExecutor {
                 Some(db) => db.get_table(&op.repo, &op.table).await.ok(),
                 None => None,
             };
+            held.require(self.live_repo(&op.repo), &op.table)?;
             let index_exists = match &table_opt {
                 Some(table) => {
                     table.index_exists(&op.drop_index).await
@@ -82,6 +85,7 @@ impl ShamirAdminExecutor {
             .get_table(&op.repo, &op.table)
             .await
             .map_err(|e| err(e.to_string()))?;
+        held.require(self.live_repo(&op.repo), &op.table)?;
 
         // R0-C (#1010, #1025): refuse instead of silently resolving when
         // `op.drop_index` is a PRE-EXISTING cross-family collision. Index names
@@ -166,6 +170,12 @@ impl ShamirAdminExecutor {
                 ),
             ));
         };
+
+        // As CREATE INDEX: a backup must not copy the index half removed.
+        let _change = self
+            .shamir
+            .hold_off_backup("drop index")
+            .map_err(|e| err_code("tx_conflict", e.to_string()))?;
 
         // Defect 1 (#1069): Write InProgress status BEFORE the first mutating step.
         // This is the crash-safe contract: if the process crashes after this write
@@ -278,6 +288,7 @@ impl ShamirAdminExecutor {
         // access_denied). This is a pre-auth existence oracle otherwise.
         // Write on the parent table (rename mutates the index's identity).
         // Mirrors the index create/drop auth path.
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.table);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -300,6 +311,7 @@ impl ShamirAdminExecutor {
                 Some(db) => db.get_table(&op.repo, &op.table).await.ok(),
                 None => None,
             };
+            held.require(self.live_repo(&op.repo), &op.table)?;
             let index_exists = match &table_opt {
                 Some(table) => {
                     table.index_exists(&op.rename_index).await
@@ -325,6 +337,7 @@ impl ShamirAdminExecutor {
             .get_table(&op.repo, &op.table)
             .await
             .map_err(|e| err(e.to_string()))?;
+        held.require(self.live_repo(&op.repo), &op.table)?;
 
         // Defect 4 (#1069): Use client-supplied request_id as op_id if present,
         // otherwise mint a new one. This enables idempotent retry and correlation
@@ -409,6 +422,12 @@ impl ShamirAdminExecutor {
                 new_name: op.to.clone(),
             }
         };
+
+        // A rename rewrites the index: refused while a backup runs, as CREATE.
+        let _change = self
+            .shamir
+            .hold_off_backup("rename index")
+            .map_err(|e| err_code("tx_conflict", e.to_string()))?;
 
         // Defect 1 (#1069): Write InProgress status BEFORE the first mutating step.
         // This is the crash-safe contract: if the process crashes after this write

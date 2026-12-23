@@ -322,7 +322,7 @@ function* walkEntries(
  * Every repo referenced by any data op of the batch at ANY depth (read +
  * write + subscribe-source table refs) — first-encounter order preserved.
  */
-function collectReposDeep(
+export function collectReposDeep(
   queries: Record<string, Record<string, unknown>>,
 ): Set<string> {
   const repos = new Set<string>();
@@ -334,6 +334,10 @@ function collectReposDeep(
           repos.add(tableRefToRepo(source['table']));
         }
       }
+    }
+    const deliver = entry['deliver'];
+    if (isPlainRecord(deliver) && isPlainRecord(deliver['call'])) {
+      repos.add(extractRepoOf(deliver['call'] as Record<string, unknown>) ?? 'main');
     }
     const repo = extractRepoOf(entry);
     if (repo !== undefined) repos.add(repo);
@@ -377,9 +381,13 @@ export function prepareDictionaryRequest(
   req: object,
   cache: DictionaryCache,
   databaseOf: (req: object) => string | undefined,
+  /** Repo -> spellings lowered as matching nothing (read-only requests). */
+  absent?: ReadonlyMap<string, ReadonlySet<string>>,
 ): PreparedDictionaryRequest {
   const record = req as Record<string, unknown>;
   const op = record['op'];
+  if (op === 'create_cursor') return prepareCursorRequest(record, cache, databaseOf(req), absent);
+  if (op === 'get_record') return { request: preparePointRead(record, cache, databaseOf(req)) };
   if (op !== 'execute' && op !== 'tx_execute') return { request: req };
   const batch = record['batch'];
   if (batch === null || typeof batch !== 'object' || Array.isArray(batch)) return { request: req };
@@ -409,7 +417,7 @@ export function prepareDictionaryRequest(
       // `BridgeContext.dictionary` is readonly by design: the context is
       // built whole, never patched after construction.
       const ctx: BridgeContext = {
-        dictionary: new RepoDictionaryScope(cache, db, repo, failClosedTouch),
+        dictionary: new RepoDictionaryScope(cache, db, repo, failClosedTouch, absent?.get(repo)),
       };
       return { request: { ...record, batch: preparedBatch }, ctx };
     }
@@ -422,7 +430,7 @@ export function prepareDictionaryRequest(
     const dictionaries = new Map<string, BridgeDictionary>();
     for (const repo of repos) {
       if (cache.incarnationOf(db, repo) === undefined) continue;
-      dictionaries.set(repo, new RepoDictionaryScope(cache, db, repo, failClosedTouch));
+      dictionaries.set(repo, new RepoDictionaryScope(cache, db, repo, failClosedTouch, absent?.get(repo)));
     }
     if (dictionaries.size > 0) {
       const first = [...repos].find((repo) => dictionaries.has(repo));
@@ -434,6 +442,36 @@ export function prepareDictionaryRequest(
     }
   }
   return { request: { ...record, batch: preparedBatch }, ctx: {} };
+}
+
+/** A cursor declares exactly its one target repo (scope fence, §14). */
+function prepareCursorRequest(
+  record: Record<string, unknown>,
+  cache: DictionaryCache,
+  db: string | undefined,
+  absent?: ReadonlyMap<string, ReadonlySet<string>>,
+): PreparedDictionaryRequest {
+  const query = record['query'];
+  if (db === undefined || !isPlainRecord(query) || record['scopes'] !== undefined) return { request: record };
+  const repo = extractRepoOf(query) ?? 'main';
+  const incarnation = cache.incarnationOf(db, repo);
+  if (incarnation === undefined) return { request: record };
+  return {
+    request: { ...record, scopes: [{ repo, incarnation }] },
+    ctx: { dictionary: new RepoDictionaryScope(cache, db, repo, undefined, absent?.get(repo)) },
+  };
+}
+
+/** A point read declares exactly its one target repo, like a cursor. */
+function preparePointRead(
+  record: Record<string, unknown>,
+  cache: DictionaryCache,
+  db: string | undefined,
+): Record<string, unknown> {
+  const repo = record['repo'];
+  if (db === undefined || typeof repo !== 'string' || record['scopes'] !== undefined) return record;
+  const incarnation = cache.incarnationOf(db, repo);
+  return { ...record, scopes: incarnation === undefined ? [] : [{ repo, incarnation }] };
 }
 
 // ── the orchestration ───────────────────────────────────────────────────────

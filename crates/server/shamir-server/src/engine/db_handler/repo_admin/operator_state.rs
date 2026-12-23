@@ -95,7 +95,7 @@ use shamir_db::engine::repo::DurabilityPolicy;
 use shamir_db::query::batch::BatchError;
 use shamir_query_types::durability::DurabilityOverride;
 use shamir_query_types::read::{QueryRecord, ScopeTable};
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::wire::preflight::encode_reply;
 use shamir_query_types::wire::{
     DbResponse, OperatorStatus, StatusReplication, StatusRepository, StatusRole,
     StatusStampOutcome, StatusWal,
@@ -308,10 +308,6 @@ impl ShamirDbHandler {
 
     /// P2 — `DbRequest::GetRecord`: the typed exact-key point read.
     /// See the module docs for the gate ordering and the budget story.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "scope fence and codec ride with the request"
-    )]
     pub(super) async fn get_record(
         &self,
         session: &Session,
@@ -320,10 +316,9 @@ impl ShamirDbHandler {
         table_name: &str,
         key: RecordId,
         scopes: Vec<ScopeTable>,
-        codec: BodyCodec,
     ) -> DbResponse {
         let response = self
-            .get_record_inner(session, db_name, repo_name, table_name, key, scopes, codec)
+            .get_record_inner(session, db_name, repo_name, table_name, key, scopes)
             .await;
         if let (Some(audit), DbResponse::Error { fault }) = (&self.audit, &response) {
             let (code, _) = crate::db_handler::db_fault_parts(fault);
@@ -339,10 +334,6 @@ impl ShamirDbHandler {
         response
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "scope fence and codec ride with the request"
-    )]
     async fn get_record_inner(
         &self,
         session: &Session,
@@ -351,7 +342,6 @@ impl ShamirDbHandler {
         table_name: &str,
         key: RecordId,
         scopes: Vec<ScopeTable>,
-        codec: BodyCodec,
     ) -> DbResponse {
         let started = Instant::now();
         // 1. Bound every caller-supplied name BEFORE anything can echo or
@@ -396,7 +386,7 @@ impl ShamirDbHandler {
         };
         // FK1 §B.6: validate the mandatory scope fence BEFORE any execution.
         if let Err(e) =
-            crate::db_handler::cursor_support::validate_scope_fence(&repo, repo_name, &scopes).await
+            crate::db_handler::cursor_support::validate_scope_fence(&repo, repo_name, &scopes)
         {
             return error_response(&e);
         }
@@ -523,6 +513,11 @@ impl ShamirDbHandler {
         {
             return changed_registration_response();
         }
+        if let Err(e) =
+            crate::db_handler::cursor_support::validate_scope_fence(&repo, repo_name, &scopes)
+        {
+            return error_response(&e);
+        }
         let inner = match table.get(key).await {
             Ok(inner) => inner,
             Err(e) => return db_error_response(e),
@@ -563,7 +558,7 @@ impl ShamirDbHandler {
         let budget_active = self.byte_budget.cap().is_some();
         let cap_active = self.query_limits.max_result_size_bytes < usize::MAX;
         if budget_active || cap_active {
-            let Ok(bytes) = encode_reply(&response, codec) else {
+            let Ok(bytes) = encode_reply(&response) else {
                 // Mirror `execute`/`enforce_page_budget`: a serialization
                 // failure here is swallowed — the response still goes out,
                 // just without budget accounting; any upfront reservation
@@ -608,7 +603,7 @@ impl ShamirDbHandler {
                 };
                 stash_guard(guard);
             }
-            stash_serialized_response(bytes, codec);
+            stash_serialized_response(bytes);
         }
 
         // The successful read is fully built and not rejected: emit its
@@ -714,7 +709,7 @@ impl ShamirDbHandler {
     ///    the per-repository caveat an overflow may show as `(other)/(other)`).
     /// 3. The role mapping is `NodeMode::ReadOnly → follower`, every other
     ///    configuration → `unknown` — never inferred from a local stream.
-    pub(super) async fn operator_status(&self, session: &Session, codec: BodyCodec) -> DbResponse {
+    pub(super) async fn operator_status(&self, session: &Session) -> DbResponse {
         let started = Instant::now();
         if !session.permissions.is_superuser {
             return crate::db_handler::db_error_response(
@@ -834,7 +829,7 @@ impl ShamirDbHandler {
         // writer — and it never bypasses the cap (the reply measured and
         // the reply sent are the same value).
         if self.query_limits.max_result_size_bytes < usize::MAX {
-            if let Ok(bytes) = encode_reply(&response, codec) {
+            if let Ok(bytes) = encode_reply(&response) {
                 if bytes.len() > self.query_limits.max_result_size_bytes {
                     return crate::db_handler::db_error_response(
                         "result_too_large".to_string(),

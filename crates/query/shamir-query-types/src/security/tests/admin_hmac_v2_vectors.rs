@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -14,11 +14,11 @@ use shamir_collections::TMap;
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use crate::hmac::{
     canonical_batch_op, canonical_db_request, compute_tag_hex, derive_session_hmac_key,
-    verify_tag_hex,
+    sign_batch_op, supplied_hmac, verify_tag_hex,
 };
-use crate::wire::codec::{is_wire_mode, wire_encode};
+use crate::wire::codec::wire_encode;
 use crate::wire::db_message::CURRENT_QUERY_LANG_VERSION;
-use crate::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest, RequestDecodeError};
+use crate::wire::preflight::{decode_db_request, RequestDecodeError, RootRefusal};
 use crate::wire::DbRequest;
 
 #[derive(Deserialize)]
@@ -27,6 +27,8 @@ struct VectorFixture {
     vectors: Vec<Vector>,
     #[serde(default)]
     retired_vectors: Vec<Vector>,
+    /// Further resource kinds under live op tags.
+    resource_vectors: Vec<Vector>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +107,7 @@ fn resource(f: &serde_json::Value) -> ResourceRef {
         "function_namespace" => ResourceRef::FunctionNamespace {
             function_namespace: true,
         },
+        "compiler" => ResourceRef::Compiler { compiler: true },
         other => panic!("unknown resource kind {other}"),
     }
 }
@@ -311,11 +314,12 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
         .try_into()
         .expect("32-byte session id");
     let key = derive_session_hmac_key(&session);
-    assert_eq!(fixture.vectors.len(), 31);
+    assert_eq!(fixture.vectors.len(), 32);
+    let live_tags: BTreeSet<u16> = (1u16..=31).chain([0x24]).collect();
     let mut seen = BTreeSet::new();
     for v in &fixture.vectors {
         let tag: u16 = u16::from_str_radix(&v.op_tag, 16).expect("op tag hex");
-        assert!((1..=31).contains(&tag), "unexpected tag {}", v.op_tag);
+        assert!(live_tags.contains(&tag), "unexpected tag {}", v.op_tag);
         assert!(seen.insert(tag), "duplicate op tag {}", v.op_tag);
         let db = opt_string(&v.fields, "db").unwrap_or_default();
         let canonical = match v.op.as_str() {
@@ -333,6 +337,13 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
             })
             .map_err(|error| format!("canonical encoding failed: {error:?}"))
             .expect("set_replicator canonical encoding"),
+            "kick_sessions" => canonical_db_request(&DbRequest::KickSessions {
+                user: string(&v.fields, "user"),
+                session: opt_u64(&v.fields, "session"),
+                hmac: None,
+            })
+            .map_err(|error| format!("canonical encoding failed: {error:?}"))
+            .expect("kick_sessions canonical encoding"),
             "create_scram_user" => canonical_db_request(&DbRequest::CreateScramUser {
                 name: string(&v.fields, "name"),
                 password: crate::auth::SecretString::from("excluded".to_owned()),
@@ -341,9 +352,20 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
             })
             .map_err(|error| format!("canonical encoding failed: {error:?}"))
             .expect("create_scram_user canonical encoding"),
-            _ => canonical_batch_op(&db, &batch_op(v))
-                .map_err(|error| format!("canonical encoding failed: {error:?}"))
-                .expect("batch canonical encoding"),
+            _ => {
+                // The signer the clients call reproduces every batch tag.
+                let mut signed = batch_op(v);
+                sign_batch_op(&key, &db, &mut signed).expect("batch signing");
+                assert_eq!(
+                    supplied_hmac(&signed),
+                    Some(v.tag_hex.as_str()),
+                    "{} signer",
+                    v.op_tag
+                );
+                canonical_batch_op(&db, &batch_op(v))
+                    .map_err(|error| format!("canonical encoding failed: {error:?}"))
+                    .expect("batch canonical encoding")
+            }
         };
         let prefix_and_tag = format!(
             "7368616d69722d646220686d61632063616e6f6e6963616c20763200{:04x}",
@@ -375,7 +397,7 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
             v.op_tag
         );
     }
-    assert_eq!(seen, (1u16..=31).collect());
+    assert_eq!(seen, live_tags);
 }
 
 /// The fixture's `retired_vectors` array holds exactly the four retired token
@@ -428,6 +450,21 @@ fn retired_token_vectors_hold_exactly_the_reserved_tags_and_still_verify() {
         );
     }
     assert_eq!(tags, (0x0020u16..=0x0023).collect());
+}
+
+#[test]
+fn resource_vectors_pin_the_compiler_resource() {
+    let fixture = vector_fixture();
+    let session: [u8; 32] = hex_bytes(&fixture.session_id_hex)
+        .try_into()
+        .expect("32-byte session id");
+    let key = derive_session_hmac_key(&session);
+    assert_eq!(fixture.resource_vectors.len(), 1);
+    for v in &fixture.resource_vectors {
+        let canonical = canonical_batch_op("", &batch_op(v)).expect("batch canonical encoding");
+        assert_eq!(canonical, hex_bytes(&v.canonical_hex), "{}", v.op);
+        assert_eq!(compute_tag_hex(&key, &canonical), v.tag_hex, "{}", v.op);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -503,9 +540,8 @@ fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
     }
 }
 
-fn decoded_drop_table(decoded: DecodedRequest, expected: BodyCodec) -> (String, BatchOp) {
-    assert_eq!(decoded.codec, expected, "sniffed codec");
-    match decoded.request {
+fn decoded_drop_table(request: DbRequest) -> (String, BatchOp) {
+    match request {
         DbRequest::Execute { db, batch, .. } => {
             assert_eq!(batch.queries.len(), 1, "exactly one signed op");
             for (_alias, entry) in batch.queries {
@@ -533,20 +569,21 @@ fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     let (db, op) = drop_table_op(&v, None);
     let request = single_op_request(&db, op);
 
-    let named = rmp_serde::to_vec_named(&request).expect("named body stimulus");
+    // Typed requests serialize numerically now: the named stimulus is written
+    // by hand.
+    let named =
+        rmp_serde::to_vec_named(&BTreeMap::from([("op", "execute")])).expect("named body stimulus");
     assert!(
         matches!(
             decode_db_request(&named),
-            Err(RequestDecodeError::NamedDecode(
-                rmp_serde::decode::Error::Syntax(ref message)
-            )) if message.as_str() == "numeric request required"
+            Err(RequestDecodeError::Root(RootRefusal::TextKeys))
         ),
         "a named request body must be refused before any op is decoded"
     );
 
     let numeric = wire_encode(&request).expect("numeric encode");
     let numeric_decoded = decode_db_request(&numeric).expect("numeric DB decode");
-    let (db, op) = decoded_drop_table(numeric_decoded, BodyCodec::Numeric);
+    let (db, op) = decoded_drop_table(numeric_decoded);
 
     let canonical = canonical_batch_op(&db, &op)
         .map_err(|error| format!("canonical encoding failed: {error:?}"))
@@ -556,7 +593,6 @@ fn named_surface_refused_numeric_execute_decodes_to_the_signed_canonical() {
     let signed_tag = compute_tag_hex(&key, &canonical);
     assert_eq!(signed_tag, v.tag_hex, "HMAC");
     assert!(verify_tag_hex(&key, &canonical, &v.tag_hex), "verifier");
-    assert!(!is_wire_mode(), "wire mode must be restored after decode");
 }
 
 #[test]

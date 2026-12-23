@@ -57,8 +57,14 @@ pub(in crate::query::batch) async fn validate_tables(
 
             if seen.insert(key) {
                 let is_read = matches!(&entry.op, BatchOp::Read(_));
-                let Err(error) = resolver.resolve(table_ref).await else {
-                    continue;
+                let error = match resolver.resolve(table_ref).await {
+                    Ok(table) => {
+                        if !resolver.name_still_authorized(table_ref, &table) {
+                            resolver.authorize_moved_name(table_ref, &table).await?;
+                        }
+                        continue;
+                    }
+                    Err(error) => error,
                 };
                 // A READ whose table is genuinely absent takes the shared
                 // refusal; a missing parent repository keeps the pre-parity
@@ -232,7 +238,7 @@ fn validate_entry_surfaces(entry: &QueryEntry, alias: &str) -> Result<(), BatchE
     }
     for expression in expressions {
         let depth = shamir_query_types::filter::check_select_expr_depth(expression);
-        map_guard_result(alias, depth)?;
+        map_depth_result(alias, depth)?;
         let patterns = crate::query::filter::check_select_expr_patterns(expression);
         map_guard_result(alias, patterns)?;
     }
@@ -264,7 +270,7 @@ fn collect_read_surfaces<'a>(
 }
 
 fn validate_filter_surface(alias: &str, filter: &Filter) -> Result<(), BatchError> {
-    map_guard_result(
+    map_depth_result(
         alias,
         shamir_query_types::filter::check_filter_depth(filter),
     )?;
@@ -272,7 +278,7 @@ fn validate_filter_surface(alias: &str, filter: &Filter) -> Result<(), BatchErro
 }
 
 fn validate_value_surface(alias: &str, value: &FilterValue) -> Result<(), BatchError> {
-    map_guard_result(
+    map_depth_result(
         alias,
         shamir_query_types::filter::check_filter_value_depth(value),
     )?;
@@ -280,6 +286,10 @@ fn validate_value_surface(alias: &str, value: &FilterValue) -> Result<(), BatchE
         alias,
         crate::query::filter::check_filter_value_patterns(value),
     )
+}
+
+fn map_depth_result(alias: &str, result: Result<(), String>) -> Result<(), BatchError> {
+    result.map_err(|message| BatchError::query_coded(alias, "nesting_too_deep", message))
 }
 
 fn map_guard_result(alias: &str, result: Result<(), String>) -> Result<(), BatchError> {

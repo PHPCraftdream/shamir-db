@@ -28,18 +28,19 @@ path = "src/main.rs"
 #   cargo bench -p shamir-server --features bench-sefer-tuned    # sefer + LargeCacheConfig
 #   cargo bench -p shamir-server                                 # system
 [features]
-test-util = ["shamir-db/test-util"]
+test-util = ["shamir-db/test-util", "shamir-connect/test-util"]
 bench-sefer       = []
 bench-sefer-tuned = []
 
 [dependencies]
 shamir-server-security = { path = "../shamir-server-security" }
 shamir-sync = { path = "../shamir-sync" }
-shamir-connect = { path = "../../net/shamir-connect", features = ["server", "client", "durable-fjall"] }
+shamir-connect = { path = "../../net/shamir-connect", features = ["server", "client"] }
 shamir-tunables = { path = "../../foundation/shamir-tunables" }
 shamir-transport-tcp = { path = "../../net/shamir-transport-tcp" }
 shamir-transport-ws = { path = "../../net/shamir-transport-ws" }
 shamir-transport-ipc = { path = "../../net/shamir-transport-ipc" }
+shamir-transport-http = { path = "../../net/shamir-transport-http" }
 shamir-collections = { path = "../../foundation/shamir-collections" }
 shamir-db = { path = "../../engine/shamir-db" }
 shamir-query-types = { path = "../../query/shamir-query-types" }
@@ -147,6 +148,8 @@ shamir-private-dir = { path = "../../foundation/shamir-private-dir" }
 sd-notify = "0.5"
 
 [target.'cfg(unix)'.dependencies]
+# Process-wide identity change (superuser recovery); rustix changes one thread.
+libc = "0.2"
 rustix = { version = "=1.1.6", default-features = false, features = [
     "std",
     "fs",

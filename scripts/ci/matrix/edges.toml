@@ -18,8 +18,15 @@ reason = "wasm-host's guest build workspace includes the sibling SDK macro crate
 paths = ["docs/guide-docs/client-server-protocol-spec/wire-dictionary.json"]
 crates = ["shamir-query-types", "shamir-client-node"]
 propagate = "tests"
+flags = ["ts", "live"]
+reason = "Rust query-types tests and TypeScript wire-dictionary tests read the shared protocol dictionary; the Node binding's error_wire target pins the same wire bytes, so a dictionary change must run it too; it is the wire itself, so the live client lanes run as well"
+
+[[edge]]
+paths = ["docs/guide-docs/client-server-protocol-spec/CLIENT_BROWSER.md"]
+crates = []
+propagate = "tests"
 flags = ["ts"]
-reason = "Rust query-types tests and TypeScript wire-dictionary tests read the shared protocol dictionary; the Node binding's error_wire target pins the same wire bytes, so a dictionary change must run it too"
+reason = "the TypeScript browser-docs test compares the guide's example with the page of the live browser test; a change to the guide must run ts-unit"
 
 [[edge]]
 paths = ["crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json"]
@@ -39,11 +46,12 @@ reason = "the TypeScript numeric-dial test pins its BatchOp discriminator table 
 paths = [
   "crates/query/shamir-query-types/src/wire/scalars/wire_fault.rs",
   "crates/client/shamir-client-node/js/wrapper.js",
+  "crates/client/shamir-client-node/src/lib.rs",
 ]
 crates = []
 propagate = "tests"
 flags = ["ts"]
-reason = "the TypeScript fault-code test pins the shared WireFaultCode table against the Rust enum source and the Node wrapper's table; a change to either file must run ts-unit"
+reason = "the TypeScript fault-code test pins the shared WireFaultCode table against the Rust enum source, the Node wrapper's table and the Node addon's table; a change to any of them must run ts-unit"
 
 [[edge]]
 paths = ["crates/query/shamir-query-builder/tests/fixtures/wire_ops_matrix.json"]
@@ -85,6 +93,12 @@ crates = []
 propagate = "tests"
 flags = ["ts"]
 reason = "TypeScript login tests read shared shamir-connect vectors"
+
+[[edge]]
+paths = ["docs/guide-docs/guide/05-functions.md"]
+crates = ["shamir-lang"]
+propagate = "tests"
+reason = "the shamir-lang stack-bound test compiles the language examples of this guide"
 
 [[edge]]
 paths = ["deploy/**"]
@@ -195,3 +209,19 @@ crates = []
 propagate = "tests"
 flags = ["node"]
 reason = "the Node binding's builder example, wrapper test and tests/e2e drive the addon with the TypeScript builders through @shamir/client; a builder change must run the binding checks"
+
+[[edge]]
+paths = [
+  "crates/client/shamir-client-ts/src/numeric.ts",
+  "crates/client/shamir-client-ts/src/core/support/dictionary/**",
+  "crates/client/shamir-client-ts/src/core/support/wire-dict/adapters/**",
+  "crates/client/shamir-client-ts/src/core/support/wire-dict/primitives/**",
+  "crates/client/shamir-client-ts/src/core/support/wire-dict/root/**",
+  "crates/client/shamir-client-ts/src/core/support/errors.ts",
+  "crates/client/shamir-client-ts/src/core/visibility/**",
+  "crates/client/shamir-client-ts/package.json",
+]
+crates = []
+propagate = "tests"
+flags = ["node"]
+reason = "the Node wrapper's execute is the lowering of the TypeScript package (@shamir/client/numeric), pinned by the binding's golden requests"

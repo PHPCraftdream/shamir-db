@@ -1,3 +1,4 @@
+use shamir_wasm_admission::IMPORT_SCALAR_CALL;
 use wasm_encoder::ValType;
 
 use super::abi::{emit_scalar_wrapper, WrapperBases, WrapperInputs};
@@ -28,6 +29,8 @@ use crate::back::emit::support::db::{
     emit_response_affected_helper, emit_response_get_helper, emit_response_skip_check_helper,
     emit_response_tx_check_helper, host_import_name, TxCheckPlan,
 };
+use crate::back::emit::support::guest_ops::{emit_guest_ops, GuestLimits, SIZE_MESSAGE};
+use crate::back::emit::support::scalar_call::emit_scalar_call_helper;
 use crate::back::emit::support::value::eq::{emit_bytes_compare, emit_eq_helper};
 use crate::back::emit::support::value::projection::{
     append_builder_messages, append_message_block, append_raise_messages,
@@ -37,7 +40,7 @@ use crate::back::emit::support::value::projection::{
 use crate::back::emit::support::workspace::{
     compute_workspace, validate_caps, validate_cell_codec,
 };
-use crate::back::ir::{inst_result_kind, DbOp, IrModule, ParamProjection};
+use crate::back::ir::{inst_result_kind, DbOp, GuestOp, IrModule, ParamProjection};
 use crate::back::runtime::{emit_allocator, emit_error_raiser, RuntimeCaps, KEY_MODE_RECORD};
 use crate::front::CompileBudget;
 
@@ -99,6 +102,7 @@ pub(crate) fn emit_compiled_module(
             .map_err(|_| EmitError::Internal("database import count overflow"))?
         + u32::from(batch_uses.execute)
         + u32::from(checked_import)
+        + u32::from(batch_uses.scalar_call)
         + 3 * u32::from(needs_dictionary);
     let static_limit = limits.max_static_bytes as u64;
     let any_recursive = ir.recursive_functions.iter().any(|flag| *flag);
@@ -150,6 +154,12 @@ pub(crate) fn emit_compiled_module(
             static_limit,
         )?;
         addrs[0]
+    } else {
+        0
+    };
+    let guest_ops = ir.guest_ops();
+    let msg_size = if guest_ops.iter().any(|&op| op.checks_size()) {
+        append_message_block(&mut static_bytes, &[SIZE_MESSAGE], static_limit)?[0]
     } else {
         0
     };
@@ -277,6 +287,11 @@ pub(crate) fn emit_compiled_module(
             intern_type(&mut extra_types, vec![ValType::I32; 6], Some(ValType::I64))?;
         db_imports.push(("call_checked", checked_type));
     }
+    if batch_uses.scalar_call {
+        // `(name ptr, name len, args ptr, args len) -> i64`
+        let scalar_type = intern_type(&mut extra_types, vec![ValType::I32; 4], Some(ValType::I64))?;
+        db_imports.push((IMPORT_SCALAR_CALL, scalar_type));
+    }
     let mut dict_import_dictionary = None;
     let mut dict_import_touch = None;
     let mut dict_import_refresh = None;
@@ -292,7 +307,11 @@ pub(crate) fn emit_compiled_module(
         )?;
         let db_op_imports = u32::try_from(db_ops.len())
             .map_err(|_| EmitError::Internal("dictionary import index overflow"))?;
-        let base = 1 + db_op_imports + u32::from(batch_uses.execute) + u32::from(checked_import);
+        let base = 1
+            + db_op_imports
+            + u32::from(batch_uses.execute)
+            + u32::from(checked_import)
+            + u32::from(batch_uses.scalar_call);
         db_imports.push(("db_dictionary", 8));
         db_imports.push(("db_touch_fields", touch_type));
         db_imports.push(("db_refresh", refresh_type));
@@ -418,6 +437,10 @@ pub(crate) fn emit_compiled_module(
     let filter_value_index = take_index(batch_uses.filter_value);
     let query_slot_index = take_index(batch_uses.query_slot);
     let batch_id_index = take_index(batch_uses.batch_id);
+    let guest_op_indices: Vec<(GuestOp, u32)> = guest_ops
+        .iter()
+        .filter_map(|&op| take_index(true).map(|index| (op, index)))
+        .collect();
     let tx_check_plan = match (tx_check_index, tx_check_strings) {
         (Some(helper_index), Some(strings)) => Some(TxCheckPlan {
             helper_index,
@@ -435,6 +458,9 @@ pub(crate) fn emit_compiled_module(
     } else {
         None
     };
+    let scalar_call_index = batch_uses
+        .scalar_call
+        .then(|| next_batch_fn + u32::from(checked_import));
     // the name lookup helper takes an i64 FieldId and returns a STRING cell;
     // interned only when emitted so unused modules keep their type section
     let dict_name_type = if batch_uses.response_rows {
@@ -460,6 +486,7 @@ pub(crate) fn emit_compiled_module(
         projection_type_index,
         user_type_indices,
         checked_call_index,
+        scalar_call_index,
         db_helpers,
         db_projection_indices,
         batch_append_index,
@@ -484,6 +511,7 @@ pub(crate) fn emit_compiled_module(
         filter_value_index,
         query_slot_index,
         batch_id_index,
+        guest_ops: guest_op_indices,
         msg_alias,
         msg_bound: baked.scalar[3],
         msg_arg: baked.wrapper.arg,
@@ -504,6 +532,7 @@ pub(crate) fn emit_compiled_module(
         .and_then(|total| total.checked_add(plan.db_projection_indices.len() as u64))
         .and_then(|total| total.checked_add(plan.db_helpers.len() as u64))
         .and_then(|total| total.checked_add(u64::from(plan.checked_call_index.is_some())))
+        .and_then(|total| total.checked_add(u64::from(plan.scalar_call_index.is_some())))
         .and_then(|total| {
             total.checked_add(
                 u64::from(plan.batch_append_index.is_some())
@@ -527,6 +556,7 @@ pub(crate) fn emit_compiled_module(
                     + u64::from(plan.batch_id_index.is_some()),
             )
         })
+        .and_then(|total| total.checked_add(plan.guest_ops.len() as u64))
         .ok_or(EmitError::Internal("function count overflow"))?;
     if total_functions > MAX_DEFINED_FUNCTIONS {
         return Err(EmitError::LimitExceeded {
@@ -746,6 +776,15 @@ pub(crate) fn emit_compiled_module(
     if plan.batch_id_index.is_some() {
         push_helper(1, emit_batch_id_helper(&plan)?, budget)?;
     }
+    let guest_limits = GuestLimits {
+        size_message: msg_size,
+        range_message: baked.scalar[2],
+        bound_message: baked.scalar[3],
+        string_cap: caps.string_bytes,
+    };
+    for (type_index, function) in emit_guest_ops(&plan, &guest_limits)? {
+        push_helper(type_index, function, budget)?;
+    }
 
     let mut checked_call_functions = Vec::new();
     if plan.checked_call_index.is_some() {
@@ -767,6 +806,27 @@ pub(crate) fn emit_compiled_module(
             intern_type(&mut extra_types, vec![ValType::I32; 3], Some(ValType::I32))?,
             function,
         ));
+    }
+    let mut scalar_call_functions = Vec::new();
+    if plan.scalar_call_index.is_some() {
+        // after the database, execute and checked-call imports
+        let import_index = 1
+            + u32::try_from(db_ops.len())
+                .map_err(|_| EmitError::Internal("scalar import index overflow"))?
+            + u32::from(batch_uses.execute)
+            + u32::from(checked_import);
+        let function = emit_scalar_call_helper(&plan, import_index);
+        let observed = body_bytes(&function);
+        if observed > body_limit {
+            return Err(EmitError::LimitExceeded {
+                code: "B001",
+                limit: body_limit,
+                observed,
+            });
+        }
+        charge_work(budget, observed)?;
+        // `(name cell, arguments cell) -> cell` shares the runtime type 1
+        scalar_call_functions.push((1u32, function));
     }
     // per-parameter projection helper indices for the wrapper (None = the
     // inline pass-through for hand-built IR without nodes)
@@ -822,6 +882,7 @@ pub(crate) fn emit_compiled_module(
                 || batch_uses.response_rows
                 || batch_uses.response_affected
                 || batch_uses.checked_call
+                || batch_uses.scalar_call
                 || batch_uses.guarded
                 || transactional
                 || needs_dictionary,
@@ -868,6 +929,7 @@ pub(crate) fn emit_compiled_module(
         db_projection_functions,
         db_call_functions,
         checked_call_functions,
+        scalar_call_functions,
     };
     let (bytes, code_len) = assemble(&image)?;
     if code_len > CODE_BUDGET_BYTES {

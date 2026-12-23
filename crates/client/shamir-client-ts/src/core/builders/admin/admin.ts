@@ -35,13 +35,17 @@ import type {
   RevokeRoleOp,
   SetSuperuserOp,
   SetReplicatorOp,
+  LogoutOp,
+  KickSessionsOp,
 } from '../../types/access/admin.js';
+import type { GetRecordRequest, OperatorStatusRequest } from '../../types/access/operator.js';
 
 import type { Filter } from '../../types/read/filter.js';
 import type { WireValue } from '../../types/write/write.js';
 
 import { canonicalBatchOp, canonicalDbRequest } from '../../protocol/hmac.js';
 import { listAuthKeys, beginAuthKeyEnrollment, addAuthKey, revokeAuthKey } from './auth-key/wire.js';
+import { base58DecodeCanonical16 } from '../../support/wire-dict/root/common.js';
 
 // ── ResourceRef constructors (access.rs, untagged, single-key) ──────
 
@@ -67,6 +71,11 @@ export function refFunctionFolder(segs: string[]): ResourceRef {
 
 export function refFunctionNamespace(): ResourceRef {
   return { function_namespace: true };
+}
+
+/** The source compiler singleton (`compiler://`). */
+export function refCompiler(): ResourceRef {
+  return { compiler: true };
 }
 
 // ── Resource (permission scope) constructors (auth/types.rs, tag="scope") ─
@@ -308,6 +317,36 @@ export function setReplicator(
   return { op: 'set_replicator', user, on, hmac: signer.hmacTagHex(canonical) };
 }
 
+/** End the caller's own session, with `otherSessions` every other one of the user too. */
+export function logout(otherSessions = false): LogoutOp {
+  return { op: 'logout', other_sessions: otherSessions };
+}
+
+/**
+ * End the sessions of `user` (superuser only; `DbRequest::KickSessions`).
+ * `session` picks the one `ListActivity` shows with that `session_handle`.
+ * The HMAC tag is unconditional, as for `setSuperuser`.
+ */
+export function kickSessions(
+  signer: HmacSigner,
+  user: string,
+  session?: number | bigint,
+): KickSessionsOp {
+  const fields = { op: 'kick_sessions' as const, user, session: session ?? null };
+  return { ...fields, hmac: signer.hmacTagHex(canonicalDbRequest(fields)) };
+}
+
+/** The operator status of the whole server (`DbRequest::Status`, superuser). */
+export function operatorStatus(): OperatorStatusRequest {
+  return { op: 'status' };
+}
+
+/** Exact-key point read (`DbRequest::GetRecord`); `key` is the row's `_id` or its 16 bytes. */
+export function getRecord(db: string, repo: string, table: string, key: string | Uint8Array): GetRecordRequest {
+  const bytes = typeof key === 'string' ? base58DecodeCanonical16(key) : key;
+  return { op: 'get_record', db, repo, table, key: bytes };
+}
+
 /**
  * Grant a role to a user (HMAC-gated) — the single most dangerous op in
  * the system (e.g. granting `superuser` to an attacker-controlled account).
@@ -336,6 +375,7 @@ export const admin = {
   refFunction,
   refFunctionFolder,
   refFunctionNamespace,
+  refCompiler,
   scopeGlobal,
   scopeDatabase,
   scopeRepo,
@@ -356,6 +396,10 @@ export const admin = {
   dropUser,
   setSuperuser,
   setReplicator,
+  logout,
+  kickSessions,
+  operatorStatus,
+  getRecord,
   grantRole,
   revokeRole,
   listAuthKeys,

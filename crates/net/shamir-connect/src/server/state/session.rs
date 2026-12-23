@@ -11,9 +11,10 @@
 use crate::common::time::{ns, UnixNanos};
 use crate::common::types::{limits, BindingMode, TransportKind};
 use crate::server::state::admission::Sid;
+use crate::server::user_record::UserRecord;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use std::hash::BuildHasher;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[path = "../infra/session_store.rs"]
@@ -177,6 +178,8 @@ pub struct Session {
     /// single atomic `swap(None)` so exactly one caller observes a non-empty
     /// slot — the §12.5 double-submit guard with no TOCTOU window.
     pub pending_changepw_challenge: ArcSwapOption<PendingChangePwChallenge>,
+    /// See [`Self::with_bootstrap_verifier`].
+    bootstrap_verifier: Option<Box<UserRecord>>,
     /// Post-auth request-rate token bucket (task #608, migrated off
     /// `std::sync::Mutex` per #1090). Two independent atomics, not one
     /// struct behind a lock — see [`PostAuthBucket`]'s doc for why this is
@@ -197,6 +200,9 @@ pub struct Session {
     /// by `admit` under the occupied `by_sid` guard BEFORE publication, so
     /// old-generation requests keep counting; RAII: `SessionRequestSlot`.
     pub(super) in_flight_requests: Arc<AtomicUsize>,
+    /// Set when the session ends, see [`Session::mark_ended`]. `Arc` so that a
+    /// same-bearer replacement shares it, like the in-flight counter.
+    pub(super) ended: Arc<AtomicBool>,
 }
 
 /// Fixed-point token-bucket state — mirrors `rate_limit.rs`'s `BucketState`
@@ -267,13 +273,41 @@ impl Session {
             binding_mode,
             channel_binding_at_auth,
             pending_changepw_challenge: ArcSwapOption::const_empty(),
+            bootstrap_verifier: None,
             post_auth_bucket: PostAuthBucket {
                 micro_tokens: AtomicU64::new(PostAuthBucket::capacity()),
                 last_refill_at_ns: AtomicU64::new(now_ns),
             },
             session_handle: AtomicU64::new(UNSTAMPED_HANDLE),
             in_flight_requests: Arc::new(AtomicUsize::new(0)),
+            ended: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Marks the session a one-time bootstrap token opened. `verifier` is what
+    /// the token logged in against: in this session `changePassword` proves
+    /// the old password against it, once, to choose the account's first
+    /// password.
+    pub fn with_bootstrap_verifier(mut self, verifier: UserRecord) -> Self {
+        self.bootstrap_verifier = Some(Box::new(verifier));
+        self
+    }
+
+    /// The token's verifier when this session was opened by a bootstrap token.
+    pub fn bootstrap_verifier(&self) -> Option<&UserRecord> {
+        self.bootstrap_verifier.as_deref()
+    }
+
+    /// A logout, kick or revocation ended this session. A request that opens
+    /// per-session state checks [`Session::is_ended`] after registering it; the
+    /// ender marks first and collects that state afterwards.
+    pub fn mark_ended(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`Session::mark_ended`] ran.
+    pub fn is_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     /// Derive the per-session HMAC key from `session_id`. Delegates to

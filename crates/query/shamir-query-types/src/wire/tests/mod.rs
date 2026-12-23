@@ -1,4 +1,4 @@
-pub mod db_message_tests;
+pub mod db_message;
 pub mod replicated;
 pub mod seed_identity_tests;
 mod seed_subscription;

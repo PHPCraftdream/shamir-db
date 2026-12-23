@@ -203,12 +203,11 @@ where
         // rounding through `f64`.
         (Value::Dec(a), Value::Big(b)) => Some(cmp_big_dec(b, a).reverse()),
         (Value::Big(a), Value::Dec(b)) => Some(cmp_big_dec(a, b)),
-        // Big<->Str: FG-6. `lit_u64`/wire encoding represent a promoted
-        // `u64 > i64::MAX` as its exact decimal `String` (the same canonical
-        // form `Value::Big` serialises to — see `hashable_query_value.rs`'s
-        // `canonical_eq`, which already treats `Big(a) == Str(b) iff
-        // a.to_string() == b` as the established cross-type equality). This
-        // arm extends that convention to `Ordering`: if `b` parses as an
+        // Big<->Str: FG-6. A filter literal carries a `u64 > i64::MAX` as its
+        // exact decimal `String` (`lit_u64`), and rows written by earlier
+        // versions may hold it as text. Equality already treats `Big(a) ==
+        // Str(b)` when `b` parses to `a`; this arm extends that convention to
+        // `Ordering`: if `b` parses as an
         // exact integer, compare numerically via `BigInt: Ord` (exact, no
         // precision loss); a non-numeric string is not comparable (`None`).
         (Value::Big(a), Value::Str(b)) => b.parse::<num_bigint::BigInt>().ok().map(|n| a.cmp(&n)),

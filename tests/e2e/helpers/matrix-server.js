@@ -3,7 +3,8 @@
  *
  * Spawns the prebuilt `shamir-server` with FIVE listeners at once (TCP+TLS,
  * WebSocket+TLS, browser-profile WebSocket+TLS (path /shamir/v1/browser,
- * Origin allowlist), plain loopback TCP, local IPC) so one process serves every napi connection variant.
+ * Origin allowlist), plain loopback TCP, local IPC) so one process serves every
+ * napi connection variant, and the HTTPS REST listener.
  * Separate from helpers/server.js so the shared single-listener server used
  * by the other suites stays untouched.
  */
@@ -38,8 +39,8 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g;
  * Log shape: `local_addr=127.0.0.1:PORT kind=Tcp profile=Some(TlsExporter)`.
  */
 function readBoundListeners(logs, ipcAddr) {
-  const lines = logs.replace(ANSI_RE, '').split('\n');
-  const complete = lines.slice(0, -1).filter((l) => /listener bound/i.test(l));
+  const lines = logs.replace(ANSI_RE, '').split('\n').slice(0, -1);
+  const complete = lines.filter((l) => /listener bound/i.test(l));
   const ipcBound = complete.some((l) => /kind="?unix"?/i.test(l) && l.includes(ipcAddr));
   const tcp = [];
   const ws = [];
@@ -60,8 +61,11 @@ function readBoundListeners(logs, ipcAddr) {
   const tcpPlain = tcp.find((e) => e.profile === 'plain');
   const wsTls = ws.find((e) => e.profile === 'tlsexporter');
   const wsBrowser = ws.find((e) => e.profile === 'tlsnoexport');
-  if (!ipcBound || !tcpTls || !tcpPlain || !wsTls || !wsBrowser) return undefined;
+  // The REST line is logged before the stream listeners bind.
+  const rest = /REST endpoint ready.*local_addr=\S*:(\d+)/.exec(lines.join('\n'));
+  if (!ipcBound || !tcpTls || !tcpPlain || !wsTls || !wsBrowser || !rest) return undefined;
   return {
+    rest: Number(rest[1]),
     tcp: tcpTls.port,
     ws: wsTls.port,
     browser: wsBrowser.port,
@@ -145,6 +149,11 @@ security: {
         max_execution_time_secs:  10
         max_queries_per_batch:    32
     }
+    rest_listener: {
+        enabled: true
+        addr: ${HOST}:0
+        authority: ${HOST}:0
+    }
 }
 
 audit: {
@@ -181,7 +190,7 @@ async function readCert(dir) {
 
 /**
  * Start the multi-listener server. Returns
- * `{ host, ports: {tcp, ws, browser, plain}, ipcAddr,
+ * `{ host, ports: {tcp, ws, browser, plain, rest}, ipcAddr,
  *    browserOrigin, caPem, user, password, stop, logs }`.
  */
 async function startMatrixServer() {

@@ -3,7 +3,7 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use crate::access::{AccessError, Action, Actor, Mode, ResourceMeta, ResourcePath};
-use crate::query::batch::AccessGate;
+use crate::query::batch::{AccessGate, BatchOp};
 
 use super::super::ShamirDb;
 
@@ -16,6 +16,41 @@ impl AccessGate for ShamirDb {
         action: Action,
     ) -> Result<(), AccessError> {
         self.authorize_access(actor, path, action).await
+    }
+}
+
+impl ShamirDb {
+    /// Whether a network server may pass an admin `op` of a non-superuser on to
+    /// the engine. Schema rules are refused by their handler without `Manage` on
+    /// the table. Compiling `shamir` source, which stays in process, needs
+    /// `Execute` on `compiler://`. Rust source runs on the host behind a scan
+    /// that is no sandbox: it, validators, uploaded bytes and grants of egress or
+    /// secrets do not pass.
+    pub async fn admitted_by_rights(&self, actor: &Actor, op: &BatchOp) -> bool {
+        let compiles_shamir = match op {
+            BatchOp::SetTableSchema(_)
+            | BatchOp::AddSchemaRule(_)
+            | BatchOp::RemoveSchemaRule(_) => return true,
+            BatchOp::CreateFunction(op) => {
+                op.lang.as_deref() == Some("shamir")
+                    && op.source.is_some()
+                    && op.wasm.is_none()
+                    && op.net_grants.is_empty()
+                    && op.secret_grants.is_empty()
+            }
+            BatchOp::CheckFunction(op) => {
+                let spec = &op.check_function;
+                spec.lang.as_deref() == Some("shamir")
+                    && spec.source.is_some()
+                    && spec.wasm.is_none()
+            }
+            _ => return false,
+        };
+        compiles_shamir
+            && self
+                .authorize_access(actor, &ResourcePath::WasmCompiler, Action::Execute)
+                .await
+                .is_ok()
     }
 }
 

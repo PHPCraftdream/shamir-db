@@ -163,16 +163,9 @@ jobs:
   # `serial_test::#[serial]` (already a dev-dependency) rather than
   # forcing `--test-threads=1` on the whole suite.
   #
-  # NOTE: the Node.js napi e2e suite under `tests/e2e/` AND the TS client
-  # e2e suite (`crates/client/shamir-client-ts/src/__tests__/**/e2e-*.test.ts`) are
-  # intentionally NOT wired into this per-PR gate — both require a release
-  # `shamir-server` build (and the napi one needs the MSVC-built
-  # `shamir-client-node` binding, a regular workspace member), too heavy
-  # for every PR. They now run on the scheduled nightly workflow
-  # `.github/workflows/ts-e2e-nightly.yml` (cron + `workflow_dispatch`).
-  # The pure-TS unit tests for `shamir-client-ts` ARE gated per-PR — see the
-  # `ts-unit` job below (the e2e-* suites self-skip there because no server
-  # binary is built in that job).
+  # NOTE: the live client suites (`tests/e2e/` and the TS `e2e-*.test.ts`)
+  # need a release `shamir-server`; they are the `ts-e2e` / `node-e2e` jobs
+  # below, not part of this one.
   # Matrixed across OSes — this is the suite that actually exercises sockets,
   # TLS+SCRAM, fsync-durability-across-restart, and the storage backends'
   # on-disk file locking, where OS differences bite hardest.
@@ -250,152 +243,30 @@ jobs:
       - run: npm ci && npm run typecheck && npm test
         working-directory: crates/client/shamir-client-ts
 
-  # TS client e2e against a freshly-built release binary (CR-B9). Mirrors
-  # `ts-e2e-nightly.yml`'s `ts-e2e` job recipe exactly: a self-contained
-  # release build (default target, NOT `--target <triple>`, so the binary
-  # lands at the DEFAULT `target/release/shamir-server` path that
-  # `e2e-harness.ts`'s `serverBinPath()` fallback resolves with no
-  # `SHAMIR_SERVER_BIN` override needed) followed by `npm test`, which now
-  # exercises the full `e2e-*.test.ts` suite (not just the unit subset
-  # `ts-unit` above covers) since `SERVER_AVAILABLE` becomes true. This is a
-  # SEPARATE, SELF-CONTAINED build from the matrixed `build` job below —
-  # that job builds to `target/<triple>/release/` paths, and
-  # downloading+renaming a cross-job artifact into the default path the
-  # harness expects is more complexity than a second straightforward build
-  # step costs. `needs: [fmt, clippy, test]` only (same as the other gates)
-  # — it doesn't need `integration`/`ts-unit` to have passed first, they're
-  # independent checks.
+  # TS client e2e against a freshly-built release binary (CR-B9): the steps and
+  # the fail-closed live-evidence contract are `.github/actions/live-ts`, shared
+  # with the pull request gate and `ts-e2e-nightly.yml`. A SEPARATE build from
+  # the matrixed `build` job below (that one writes `target/<triple>/release/`).
+  # `needs: [fmt, clippy, test]` only (same as the other gates).
   ts-e2e:
     name: ts client e2e (shamir-client-ts)
     needs: [fmt, clippy, test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Verify the tagged candidate commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          actual="$(git rev-parse HEAD)"
-          if [ "$actual" != "$GITHUB_SHA" ]; then
-            echo "::error::checked out $actual, expected the tagged candidate $GITHUB_SHA"
-            exit 1
-          fi
-      - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
-      # Produce the release binary `e2e-harness.ts`'s `serverBinPath()` falls
-      # back to at `<repo>/target/release/shamir-server`. No workflow in this
-      # repo sets `CARGO_TARGET_DIR` (grep-confirmed), so the default
-      # `target/` dir is used and the harness's fallback path resolves the
-      # binary with no `SHAMIR_SERVER_BIN` override needed. `--locked` matches
-      # ci.yml's test/integration pinning discipline (no silent lockfile
-      # drift); a no-op when Cargo.lock is current.
-      - name: Build shamir-server (release)
-        run: cargo build --release --locked -p shamir-server
-      # Pin the binary the live-evidence contract below is about: path plus the
-      # sha256 of that exact file, so a packaged/older binary cannot stand in
-      # for the tagged candidate.
-      - name: Verify shamir-server release binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin="$GITHUB_WORKSPACE/target/release/shamir-server"
-          test -x "$bin"
-          {
-            echo "SHAMIR_SERVER_BIN=$bin"
-            echo "SHAMIR_SERVER_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)"
-          } >> "$GITHUB_ENV"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: crates/client/shamir-client-ts/package-lock.json
-      # `SERVER_AVAILABLE` is now true (the binary exists at
-      # target/release/shamir-server), so the full `e2e-*.test.ts` suite
-      # executes instead of self-skipping. `npm test` = `vitest run`; a
-      # non-zero exit (any failed test) fails the job. The JSON reporter feeds
-      # the live-evidence contract; the default reporter keeps the log readable.
-      - name: TS client e2e (vitest)
-        working-directory: crates/client/shamir-client-ts
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm ci
-          npm test -- --reporter=default --reporter=json \
-            --outputFile.json="$RUNNER_TEMP/ts-e2e.json" 2>&1 | tee "$RUNNER_TEMP/ts-e2e.log"
-      - name: Live-evidence contract (fail closed)
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -I scripts/ci/gates/merge_gate_check.py --live-evidence \
-            --expected-sha "$GITHUB_SHA" \
-            --actual-sha "$(git rev-parse HEAD)" \
-            --server-binary "${SHAMIR_SERVER_BIN:-}" \
-            --server-sha256 "${SHAMIR_SERVER_SHA256:-}" \
-            --fixture crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json \
-            --fixture crates/devtools/shamir-e2e/tests/matrix/legacy/fixtures/captured_named_ping_body.bin \
-            --counts "$RUNNER_TEMP/ts-e2e.json" \
-            --counts-kind vitest-json
+      - uses: ./.github/actions/live-ts
 
   # Node napi binding e2e against a freshly-built release binary. This is the
-  # tag workflow's live addon cell: `ci.yml`'s `node-binding` job only proves
-  # the package BUILDS and is consumable, and `ts-e2e` above drives the pure-TS
-  # client, so without this job a release could ship a binding that never spoke
-  # to a server. Recipe mirrors `ts-e2e-nightly.yml`'s `node-e2e` job
-  # (windows-latest/MSVC, `npm install && npm run build && npm test`), plus the
-  # same fail-closed live-evidence contract.
+  # tag workflow's live addon cell: without it a release could ship a binding
+  # that never spoke to a server. Steps and contract are
+  # `.github/actions/live-node`, shared with the gate and the nightly.
   node-e2e:
     name: node napi e2e (tests/e2e)
     needs: [fmt, clippy, test]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Verify the tagged candidate commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          actual="$(git rev-parse HEAD)"
-          if [ "$actual" != "$GITHUB_SHA" ]; then
-            echo "::error::checked out $actual, expected the tagged candidate $GITHUB_SHA"
-            exit 1
-          fi
-      - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: '22'
-      - name: Build server + napi binding, run node e2e
-        working-directory: tests/e2e
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm install && npm run build
-          npm test 2>&1 | tee "$RUNNER_TEMP/node-e2e.log"
-      - name: Verify the server binary the harness drove
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin="$GITHUB_WORKSPACE/target/release/shamir-server.exe"
-          test -f "$bin"
-          {
-            echo "SHAMIR_SERVER_BIN=$bin"
-            echo "SHAMIR_SERVER_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)"
-          } >> "$GITHUB_ENV"
-      - name: Live-evidence contract (fail closed)
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -I scripts/ci/gates/merge_gate_check.py --live-evidence \
-            --expected-sha "$GITHUB_SHA" \
-            --actual-sha "$(git rev-parse HEAD)" \
-            --server-binary "${SHAMIR_SERVER_BIN:-}" \
-            --server-sha256 "${SHAMIR_SERVER_SHA256:-}" \
-            --fixture crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json \
-            --fixture crates/devtools/shamir-e2e/tests/matrix/legacy/fixtures/captured_named_ping_body.bin \
-            --counts "$RUNNER_TEMP/node-e2e.log" \
-            --counts-kind node-runner-log \
-            --allow-skip 'numeric connection: replication_status returns the same rows as the named reply'
+      - uses: ./.github/actions/live-node
 
   # --------------------------------------------------------------------------
   # tag <-> version consistency check (CR-B9)

@@ -2,10 +2,9 @@
  * The `InsertedRecord` adapter (round C4j): the hand-written write-result
  * record terminal (`src/ops/write/inserted_record.rs`).
  *
- * Wire rule: `InsertedRecord` requires the NAMED serde encoding — both
- * `Serialize` (lines 32-36) and `Deserialize` (lines 89-95) return
- * `Err(custom("InsertedRecord requires numeric wire encoding"))` whenever
- * `is_wire_mode()` is true. The numeric wire therefore has NO
+ * Wire rule: both `Serialize` and `Deserialize` of `InsertedRecord` always
+ * return `Err(custom("InsertedRecord requires numeric wire encoding"))`.
+ * The numeric wire therefore has NO
  * `InsertedRecord` form: every read and write is the `decode` class
  * (`wire/codec/entry.rs` maps the serde custom error to `Decode`). The
  * shared JSON vectors `insertedrecord-map` / `insertedrecord-scalar` pin

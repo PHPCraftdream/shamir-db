@@ -42,7 +42,7 @@ import { decodeSubscriptionData } from '../adapters/impl/c4k/subscription/data.j
 import { decodePush } from '../adapters/impl/c4k/subscription/push.js';
 import { readTypedReplyPayload } from '../adapters/impl/c4k/query-record.js';
 import { readDVal } from '../adapters/impl/c4e/dval.js';
-import { readCatalogueLiveStatus, readRepositoryLiveStatus, readSeedStatusReply } from '../adapters/impl/c4k/seed-status-reply.js';
+import { readCatalogueLiveStatus, readRepositoryLiveStatus, readSeedStatusReply } from '../adapters/impl/c4k/replies/seed-status-reply.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 
@@ -212,8 +212,11 @@ describe('shared numeric vectors: fixture integrity', () => {
       'queryrecord-reject-typed-plan-empty-map',
       'queryrecord-reject-unknown-id-8',
     ]);
-    // The shared Rust JSON now carries 438 rejects (11 token accepts reclassified).
-    expect(rejects.length).toBe(438);
+    // The shared Rust JSON now carries 435 rejects (11 token accepts
+    // reclassified, two key-choice refusals added, the eight
+    // `*-network-refused` artifact rows are accept rows again, two REST
+    // session rows).
+    expect(rejects.length).toBe(435);
   });
 
   it('every vector name is unique', () => {
@@ -282,11 +285,13 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       // `batch-request-minimal`, the three `DVal` rows and the nine
       // `WireFault` rows).
       'batch-op-cancel-cursor-admin',
+      'batch-op-cancel-journal-hold',
       'batch-op-cancel-request',
       'batch-op-cancel-tx',
       'batch-op-create-db',
       'batch-op-drop-db',
       'batch-op-get-buffer-config',
+      'batch-op-list-journal-holds',
       'batch-request-minimal',
       'batch-response-minimal',
       'bytebuf-bin8-len2',
@@ -356,6 +361,7 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'query-value-str-k',
       'queryrecord-full-map-absent-id',
       'queryrecord-full-map-present-id',
+      'queryrecord-full-row-id-with-i-and-o',
       'queryrecord-projection-absent-slot',
       'queryrecord-projection-nested-reflective-key',
       'queryrecord-projection-present-id',
@@ -402,9 +408,53 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'wire-fault-as_of_future_version',
       'wire-fault-as_of_reopen_required',
       'wire-fault-as_of_visibility_timeout',
+      'wire-fault-backup_invalid_destination',
+      'wire-fault-backup_io_error',
+      'wire-fault-hmac_mismatch',
+      'wire-fault-hmac_required',
       'wire-fault-internal',
+      'wire-fault-invalid_owner',
       'wire-fault-leaf-faults',
+      'wire-fault-lock_timeout',
+      'wire-fault-nesting_too_deep',
+      'wire-fault-nesting_too_deep-limit',
+      'wire-fault-missing_required',
+      'wire-fault-online_backup_follower_read_only',
+      'wire-fault-permission_denied',
+      'wire-fault-read_only_replica',
       'wire-fault-resync_required',
+      'wire-fault-schema-leaf-faults',
+      'wire-fault-schema_migration_checksum_mismatch',
+      'wire-fault-schema_migration_durability_unavailable',
+      'wire-fault-schema_migration_follower_read_only',
+      'wire-fault-schema_migration_gap',
+      'wire-fault-schema_migration_identity_mismatch',
+      'wire-fault-schema_migration_in_doubt',
+      'wire-fault-schema_migration_in_progress',
+      'wire-fault-schema_migration_operation_deferred',
+      'wire-fault-schema_migration_postcondition_failed',
+      'wire-fault-schema_migration_predecessor_mismatch',
+      'wire-fault-server_busy',
+      'wire-fault-timeout',
+      'wire-fault-tx_handle_conflict',
+      'wire-fault-tx_not_found',
+      'wire-fault-tx_too_large',
+      'wire-fault-unique_requires_index',
+      'wire-fault-rename_index_failed',
+      'wire-fault-cross_family_collision',
+      'wire-fault-repository_replaced',
+      'wire-fault-gateway_op_disallowed',
+      'wire-fault-invalid_username',
+      'wire-fault-tx_already_open',
+      'wire-fault-tx_wrong_db',
+      'wire-fault-tx_wrong_repo',
+      'wire-fault-unknown_repo_scope',
+      'wire-fault-buffer_config_no_effect',
+      'wire-fault-cursor_id_conflict',
+      'wire-fault-unsupported_query_version',
+      'wire-fault-transaction_aborted',
+      'wire-fault-unknown_repo_scope-op',
+      'wire-fault-user_exists',
       'wire-fault-visibility_future_version',
       'wire-fault-visibility_wait_invalid',
       'wire-fault-write_committed_visibility_pending',
@@ -511,7 +561,7 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
     // production QueryRecord typed-reply readers.
     const value = id === 8
       ? readSeedStatusReply(reader, 5)
-      : readTypedReplyPayload(reader, id, 5);
+      : readTypedReplyPayload(reader, id);
     reader.finish();
     return value;
   }

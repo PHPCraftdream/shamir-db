@@ -42,6 +42,7 @@ async fn launcher_starts_http_loopback_ephemeral_and_shuts_down_cleanly() {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -124,6 +125,7 @@ async fn launcher_shutdown_stops_token_gc_task() {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),

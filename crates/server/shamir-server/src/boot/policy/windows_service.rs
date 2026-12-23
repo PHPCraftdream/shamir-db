@@ -7,6 +7,7 @@
 //! signals the async shutdown future, draining the server gracefully before
 //! reporting `Stopped`.
 
+use shamir_types::core::own_frame::on_heap;
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -190,7 +191,9 @@ fn service_main_inner() -> anyhow::Result<()> {
     // counts as boot_failed).
     let mut panicked = false;
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rt.block_on(runtime::serve(config, bootstrap, shutdown, on_ready))
+        rt.block_on(on_heap(|| {
+            runtime::serve(config, bootstrap, shutdown, on_ready)
+        }))
     })) {
         Ok(result) => result,
         Err(_panic) => {

@@ -12,15 +12,16 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::access::{principal64, Actor};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
-use shamir_db::engine::ChangelogEvent;
+use shamir_db::engine::{ChangeOp, ChangelogEvent, RecordChange};
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
-use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
+use shamir_query_types::wire::replicated::{ReplicatedChangeOp, ReplicatedEvent as WireEvent};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::db_handler::handler::ShamirDbHandler;
@@ -175,8 +176,7 @@ async fn wire_pull(
     .await
     .expect("wire Pull reply within 30s")
     .expect("dispatch wire Pull");
-    let response: DbResponse =
-        shamir_query_types::wire::codec::wire_decode(&reply).expect("decode wire response");
+    let response: DbResponse = wire_decode(&reply).expect("decode wire response");
     match response {
         DbResponse::Repl(ReplResponse::Pull {
             leader_epoch,
@@ -188,10 +188,77 @@ async fn wire_pull(
             assert_eq!(leader_epoch, 1);
             assert_eq!(gap_at, None);
             assert_eq!(current_version, current);
-            rmp_serde::from_slice(&events).expect("decode Pull events")
+            let events: Vec<WireEvent> = wire_decode(&events).expect("decode numeric Pull events");
+            events.into_iter().map(journal_form).collect()
         }
         other => panic!("expected authorized wire Pull, got {other:?}"),
     }
+}
+
+/// The journal entry an event of the wire stands for.
+fn journal_form(event: WireEvent) -> ChangelogEvent {
+    let table_incarnations = event
+        .table_incarnations()
+        .expect("one incarnation per table name");
+    ChangelogEvent {
+        repo: event.repo,
+        commit_version: event.commit_version,
+        tx_id: event.tx_id,
+        actor: event.actor,
+        timestamp_ns: event.timestamp_ns,
+        changes: event
+            .changes
+            .into_iter()
+            .map(|change| RecordChange {
+                table: change.table,
+                key: change.key.into(),
+                op: match change.op {
+                    ReplicatedChangeOp::Put => ChangeOp::Put,
+                    ReplicatedChangeOp::Delete => ChangeOp::Delete,
+                },
+                value: change.value.map(Into::into),
+            })
+            .collect(),
+        table_incarnations,
+    }
+}
+
+/// The two pages are equal. A failure names the first difference by version: the
+/// pages hold megabytes, and printing them stops the CI runner.
+fn assert_same_page(actual: &[ChangelogEvent], expected: &[ChangelogEvent], what: &str) {
+    if actual == expected {
+        return;
+    }
+    let at = actual
+        .iter()
+        .zip(expected)
+        .position(|(left, right)| left != right)
+        .unwrap_or(actual.len().min(expected.len()));
+    let shape = |events: &[ChangelogEvent]| {
+        events.get(at).map(|event| {
+            let changes: Vec<_> = event
+                .changes
+                .iter()
+                .map(|change| {
+                    (
+                        &change.table,
+                        change.value.as_ref().map(|value| value.len()),
+                    )
+                })
+                .collect();
+            format!(
+                "version {} of {}, changes {changes:?}, incarnations {:?}",
+                event.commit_version, event.repo, event.table_incarnations
+            )
+        })
+    };
+    panic!(
+        "{what}: {} events against {}, first difference at {at}: {:?} against {:?}",
+        actual.len(),
+        expected.len(),
+        shape(actual),
+        shape(expected)
+    );
 }
 
 // Budget compact journal entries, not the named response or transport bytes.
@@ -219,13 +286,17 @@ async fn wire_oversized_event_limit_returns_ordered_cap_and_resumes() {
         cap,
         "ready small events must fill the capped page",
     );
-    assert_eq!(first, expected[..cap], "inclusive start and ordered prefix");
+    assert_same_page(
+        &first,
+        &expected[..cap],
+        "inclusive start and ordered prefix",
+    );
     let resume = first.last().expect("nonempty page").commit_version + 1;
     let second = wire_pull(&handler, &session, resume, current).await;
-    assert_eq!(
-        second,
-        expected[cap..],
-        "resume without loss or duplication"
+    assert_same_page(
+        &second,
+        &expected[cap..],
+        "resume without loss or duplication",
     );
 }
 
@@ -244,7 +315,11 @@ async fn wire_byte_budget_returns_nonempty_prefix_and_resumes() {
     );
     let used = journal_bytes(&first);
     assert!(used < BYTE_BUDGET, "journal bytes {used} exceed budget");
-    assert_eq!(first, committed[..first.len()], "ordered resumable prefix");
+    assert_same_page(
+        &first,
+        &committed[..first.len()],
+        "ordered resumable prefix",
+    );
     assert!(
         used + journal_bytes(&committed[first.len()..first.len() + 1]) > BYTE_BUDGET,
         "prefix must stop at the first entry that would exceed the budget",
@@ -252,9 +327,9 @@ async fn wire_byte_budget_returns_nonempty_prefix_and_resumes() {
     let resume = first.last().expect("nonempty page").commit_version + 1;
     let second = wire_pull(&handler, &session, resume, current).await;
     assert!(journal_bytes(&second) <= BYTE_BUDGET);
-    assert_eq!(
-        second,
-        committed[first.len()..],
+    assert_same_page(
+        &second,
+        &committed[first.len()..],
         "resume without loss or duplication",
     );
 }

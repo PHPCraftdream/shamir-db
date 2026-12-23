@@ -56,7 +56,7 @@ fn t002_renders_code_line_column_and_message() {
 
 #[test]
 fn t003_renders_code_line_column_and_message() {
-    let source = "@entry scalar probe() -> i64 {\n  return \"a\" + \"b\"; return 1; }";
+    let source = "@entry scalar probe() -> i64 {\n  return true + true; return 1; }";
     assert_eq!(
         first_diagnostic(source).to_string(),
         "T003:2:10: operator + requires numeric operands"

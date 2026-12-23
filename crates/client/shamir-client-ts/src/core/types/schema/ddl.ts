@@ -229,6 +229,13 @@ export interface Retention {
 /**
  * Full per-table buffer config (admin/types.rs `BufferConfigDto`).
  * `ttl_ms` is skip-if-none; the rest are required.
+ *
+ * `max_bytes`, `max_entries` and `ttl_ms` size and age the read cache of the
+ * records and of the table's service store. No write is delayed, so the
+ * `flush_*` members act on nothing and the server refuses a value other than
+ * the default (500 ms, 256). A table whose repository has no buffer
+ * (`in_memory`, `hybrid`, or one recorded as `fjall_raw`) refuses every change
+ * with `buffer_config_no_effect`.
  */
 export interface BufferConfigDto {
   max_bytes: number;
@@ -537,6 +544,8 @@ export interface ChangesSinceOp {
   changes_since: number | bigint;
   repo: string;
   limit?: number;
+  /** Name each change's table incarnation (older servers refuse the member). */
+  incarnations?: boolean;
 }
 
 /**
@@ -550,6 +559,8 @@ export interface ChangesSinceOp {
 export interface InternerDumpOp {
   interner_dump: string;
   since?: number;
+  /** Dictionary incarnation (16 bytes) the caller's cache belongs to. */
+  incarnation?: Uint8Array;
 }
 
 /**
@@ -562,6 +573,8 @@ export interface InternerDumpOp {
 export interface InternerTouchOp {
   interner_touch: string;
   names: string[];
+  /** Dictionary incarnation (16 bytes); the server requires it. */
+  incarnation?: Uint8Array;
 }
 
 // ── List ops (internally tagged: `#[serde(tag = "list")]`) ──────────
@@ -622,6 +635,8 @@ export interface RenameIndexOp {
   table: string;
   repo?: string;
   if_exists?: boolean;
+  /** Client correlation id (base58 record id), pollable by `getDdlOpStatus`. */
+  request_id?: string;
 }
 
 export interface DropIndexOp {
@@ -630,6 +645,8 @@ export interface DropIndexOp {
   repo: string;
   hmac: string;
   if_exists?: boolean;
+  /** Client correlation id (base58 record id), pollable by `getDdlOpStatus`. */
+  request_id?: string;
 }
 
 export interface StartMigrationOp {

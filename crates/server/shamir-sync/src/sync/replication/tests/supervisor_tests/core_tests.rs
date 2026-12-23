@@ -625,6 +625,7 @@ pub(crate) fn single_insert_event() -> Vec<ReplicatedEvent> {
                 op: ChangeOp::Put,
                 value: Some(InnerValue::Str("row".into()).to_bytes().unwrap()),
             }],
+            table_incarnations: Vec::new(),
         },
         field_bindings: Vec::new(),
     }]

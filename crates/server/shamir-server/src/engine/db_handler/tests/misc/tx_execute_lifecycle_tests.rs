@@ -25,6 +25,8 @@ use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use crate::db_handler::config::QueryLimitsCap;
+use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::tx_registry::{InteractiveTx, TxRegistryError};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
@@ -119,8 +121,9 @@ async fn execute(
     handler: &ShamirDbHandler,
     session: &Session,
     handle: u64,
-    batch: BatchRequest,
+    mut batch: BatchRequest,
 ) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     handler
         .tx_execute(session, CURRENT_QUERY_LANG_VERSION, "app", handle, batch)
         .await
@@ -185,7 +188,7 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
         match execute(&handler, &session, handle, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "tx_wrong_repo");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
         }
@@ -195,7 +198,7 @@ fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
         ));
         assert!(matches!(
             execute(&handler, &session, handle, read("items")).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound
         ));
     });
 }
@@ -217,7 +220,7 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
         match execute(&handler, &session, handle, read_from_repo("missing_repo")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "tx_wrong_repo");
             }
             other => panic!("expected explicit repository refusal, got {other:?}"),
         }
@@ -227,7 +230,7 @@ fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
         ));
         assert!(matches!(
             execute(&handler, &session, handle, read("items")).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound
         ));
     });
 }
@@ -290,7 +293,7 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
         match execute(&handler, &session, refused, read_from_repo("other")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request")
+                assert_eq!(code, "tx_wrong_repo")
             }
             other => panic!("expected wrong-repo refusal, got {other:?}"),
         }
@@ -300,11 +303,11 @@ fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
         ));
         assert!(matches!(
             execute(&handler, &session, refused, read("items")).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound
         ));
         assert!(matches!(
             handler.tx_rollback(&session, "app", refused).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound
         ));
         assert!(matches!(
             execute(&handler, &other_session, separate, read("items")).await,
@@ -338,7 +341,7 @@ fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "tx_wrong_repo");
             }
             other => panic!("expected repository binding refusal, got {other:?}"),
         }
@@ -346,7 +349,7 @@ fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
             DbResponse::Error { fault } => {
                 assert_eq!(
                     fault.code,
-                    shamir_query_types::wire::WireFaultCode::InvalidRequest
+                    shamir_query_types::wire::WireFaultCode::TxNotFound
                 )
             }
             other => panic!("binding refusal did not remove transaction: {other:?}"),
@@ -404,7 +407,7 @@ fn tx_execute_refuses_replacement_repo_and_unchanged_repo_control_works() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request");
+                assert_eq!(code, "tx_wrong_repo");
             }
             other => panic!("expected replacement binding refusal, got {other:?}"),
         }
@@ -480,7 +483,7 @@ fn zero_lifetime_rejects_execute_removes_handle_and_frees_session() {
         match execute(&handler, &session, handle, read("items")).await {
             DbResponse::Error { fault } => {
                 let (code, _) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request")
+                assert_eq!(code, "tx_not_found")
             }
             other => panic!("removed handle remained executable: {other:?}"),
         }
@@ -692,7 +695,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
             let response: DbResponse = wire_decode(&reply).unwrap();
             assert!(matches!(
                 response,
-                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion
             ));
             for request in [
                 DbRequest::TxBegin {
@@ -713,7 +716,7 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
                 let response: DbResponse = wire_decode(&reply).unwrap();
                 assert!(matches!(
                     response,
-                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion
                 ));
             }
         }
@@ -744,20 +747,21 @@ fn vis1_legacy_requests_reject_before_writes_and_commit_consumption() {
             let response: DbResponse = wire_decode(&reply).unwrap();
             assert!(matches!(
                 response,
-                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest
+                DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion
             ));
             assert!(handler
                 .tx_registry
                 .get_owned(handle, &session.session_id)
                 .is_ok());
         }
+        let mut fresh = read("items");
+        declare_live_scopes(handler.db(), "app", &mut fresh).await;
         match handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
-                read("items"),
-                &conn,
+                fresh,
             )
             .await
         {

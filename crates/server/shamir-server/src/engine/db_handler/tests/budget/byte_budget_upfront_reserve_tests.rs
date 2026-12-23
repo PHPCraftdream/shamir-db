@@ -29,11 +29,11 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::byte_budget::{run_with_guard_slot, take_stashed_guard, ByteBudget, ByteBudgetGuard};
 use crate::db_handler::config::QueryLimitsCap;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -92,12 +92,11 @@ async fn build_handler(
         let session = alice_session();
         let conn = ConnectionServices::without_push(0);
         let resp = seed_handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 b.build(),
-                &conn,
             )
             .await;
         assert!(
@@ -139,7 +138,7 @@ async fn main_scope(handler: &ShamirDbHandler) -> ScopeTable {
     }
 }
 
-/// Run `handler.execute(..)` for a SELECT-all batch, scoped exactly like a
+/// Run `handler.execute_with_rid(..)` for a SELECT-all batch, scoped exactly like a
 /// real dispatch task (`run_with_guard_slot` + `take_stashed_guard`
 /// immediately after). Returns the response plus whatever guard `execute`
 /// stashed for it (`None` when the budget is unbounded).
@@ -150,12 +149,11 @@ async fn execute_select_with_guard(
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
         let resp = handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 select_all_batch(handler).await,
-                &conn,
             )
             .await;
         (resp, take_stashed_guard())
@@ -170,12 +168,11 @@ async fn measure_one_response_size(n_rows: usize) -> usize {
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
     let resp = handler
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             select_all_batch(&handler).await,
-            &conn,
         )
         .await;
     match resp {
@@ -404,12 +401,11 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
 
     run_with_guard_slot(async {
         let resp = handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 select_all_batch(&handler).await,
-                &conn,
             )
             .await;
         assert!(matches!(resp, DbResponse::Batch { .. }));
@@ -417,7 +413,7 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
         // `execute()` must have stashed serialized bytes for this exact
         // response — this is the P-2 mechanism (`stash_serialized_response`)
         // that lets `RequestHandler::handle` skip its own encode call.
-        let stashed = crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric)
+        let stashed = crate::byte_budget::take_stashed_serialized_response()
             .expect("execute() must stash serialized bytes when the budget is bounded");
         CALLS.fetch_add(1, Ordering::SeqCst);
 
@@ -430,7 +426,7 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
         // single-use slot (exactly one producer, one consumer), not a
         // cache that could be read twice / re-serialized twice.
         assert!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
+            crate::byte_budget::take_stashed_serialized_response().is_none(),
             "the stashed bytes must be consumed exactly once"
         );
 
@@ -442,26 +438,23 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
 }
 
 // ---------------------------------------------------------------------------
-// Stashed reply bytes are numeric-only and one-shot.
+// Stashed reply bytes are one-shot.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn stash_numeric_take_numeric_returns_bytes_once() {
+async fn stash_then_take_returns_bytes_once() {
     // Outside `run_with_guard_slot` the stash is a silent no-op, so these
     // direct stash/take pairs must run INSIDE a guard-slot scope to hit the
     // real task-local slot.
     run_with_guard_slot(async {
-        crate::byte_budget::stash_serialized_response(
-            b"numeric-bytes".to_vec(),
-            BodyCodec::Numeric,
-        );
+        crate::byte_budget::stash_serialized_response(b"numeric-bytes".to_vec());
         assert_eq!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric),
+            crate::byte_budget::take_stashed_serialized_response(),
             Some(b"numeric-bytes".to_vec()),
-            "a Numeric take must reuse the stashed numeric reply bytes",
+            "the take must reuse the stashed reply bytes",
         );
         assert!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
+            crate::byte_budget::take_stashed_serialized_response().is_none(),
             "the take is one-shot",
         );
     })
@@ -480,7 +473,8 @@ async fn named_request_produces_no_stashed_reply() {
     .await;
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
-    let named_body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode named ping");
+    // {"op": "ping"}
+    let named_body = [0x81, 0xa2, b'o', b'p', 0xa4, b'p', b'i', b'n', b'g'];
     run_with_guard_slot(async {
         let response = handler
             .handle(&session, &named_body, &conn)
@@ -492,7 +486,7 @@ async fn named_request_produces_no_stashed_reply() {
             "named body must be refused with a numeric error reply, got {decoded:?}"
         );
         assert!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
+            crate::byte_budget::take_stashed_serialized_response().is_none(),
             "a refused named request never stashes a reply",
         );
     })
@@ -502,11 +496,11 @@ async fn named_request_produces_no_stashed_reply() {
 #[tokio::test]
 async fn larger_replacement_stash_overwrites_earlier_stash() {
     run_with_guard_slot(async {
-        crate::byte_budget::stash_serialized_response(b"small".to_vec(), BodyCodec::Numeric);
+        crate::byte_budget::stash_serialized_response(b"small".to_vec());
         let larger = vec![b'x'; 64];
-        crate::byte_budget::stash_serialized_response(larger.clone(), BodyCodec::Numeric);
+        crate::byte_budget::stash_serialized_response(larger.clone());
         assert_eq!(
-            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric),
+            crate::byte_budget::take_stashed_serialized_response(),
             Some(larger),
             "the take must return the REPLACEMENT bytes, not the stale smaller stash",
         );
@@ -518,8 +512,8 @@ async fn larger_replacement_stash_overwrites_earlier_stash() {
 async fn stash_and_take_outside_request_scope_are_silent_noops() {
     // Outside `run_with_guard_slot` the task-local slot does not exist: the
     // stash must silently drop its bytes and the take must return `None`.
-    crate::byte_budget::stash_serialized_response(b"dropped".to_vec(), BodyCodec::Numeric);
-    assert!(crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none());
+    crate::byte_budget::stash_serialized_response(b"dropped".to_vec());
+    assert!(crate::byte_budget::take_stashed_serialized_response().is_none());
 }
 
 // ---------------------------------------------------------------------------

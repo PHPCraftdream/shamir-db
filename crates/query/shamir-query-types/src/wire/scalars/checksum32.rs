@@ -1,25 +1,14 @@
-//! Mode-aware `[u8; 32]` checksum codec for reply DTOs.
+//! `[u8; 32]` checksum codec for reply DTOs.
 //!
-//! Named mode keeps the historical byte form of the schema-migration reply
-//! projections: msgpack BIN (`serialize_bytes`), exactly what the
-//! hand-built QueryValue maps carried. Wire mode keeps the derived array
-//! form: an array of 32 byte integers, the ordinary `[u8; 32]` shape the
-//! pinned numeric request goldens use. Deserialization accepts both shapes
-//! in both modes (rmp-serde forwards bin to the sequence visitor, and old
-//! named replies carry bin while numeric replies carry the array).
+//! Encodes the ordinary `[u8; 32]` shape the pinned numeric request goldens use:
+//! an array of 32 byte integers. Decoding also accepts msgpack BIN of 32 bytes.
 
 use serde::de::{Deserializer, Error, SeqAccess, Visitor};
 use serde::ser::Serializer;
 use serde::Serialize;
 
-use crate::wire::codec::is_wire_mode;
-
 pub fn serialize<S: Serializer>(checksum: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error> {
-    if is_wire_mode() {
-        checksum.serialize(serializer)
-    } else {
-        serializer.serialize_bytes(checksum)
-    }
+    checksum.serialize(serializer)
 }
 
 pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 32], D::Error> {
@@ -56,28 +45,18 @@ impl<'de> Visitor<'de> for Checksum32Visitor {
     }
 }
 
-/// `Option<[u8; 32]>` variant of [`serialize`]/[`deserialize`]: named mode
-/// keeps the historical bin-or-absent form of the status reply projection,
-/// wire mode keeps the array-or-absent derived form.
+/// `Option<[u8; 32]>` variant of [`serialize`]/[`deserialize`]: the array, or nil.
 pub mod option {
     use serde::de::{Deserializer, Error, Visitor};
     use serde::ser::Serializer;
     use serde::Serialize;
-
-    use super::is_wire_mode;
 
     pub fn serialize<S: Serializer>(
         checksum: &Option<[u8; 32]>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         match checksum {
-            Some(checksum) => {
-                if is_wire_mode() {
-                    checksum.serialize(serializer)
-                } else {
-                    serializer.serialize_bytes(checksum)
-                }
-            }
+            Some(checksum) => checksum.serialize(serializer),
             None => serializer.serialize_none(),
         }
     }

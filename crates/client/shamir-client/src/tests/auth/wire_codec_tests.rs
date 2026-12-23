@@ -57,7 +57,10 @@ fn numeric_request_bytes_equal_wire_encode() {
 /// frame must fail closed at the strict reply entry.
 #[test]
 fn reply_entry_refuses_named_pong() {
-    let bytes = rmp_serde::to_vec_named(&DbResponse::Pong).expect("named pong");
+    // {"kind": "pong"}
+    let bytes = [
+        0x81, 0xa4, b'k', b'i', b'n', b'd', 0xa4, b'p', b'o', b'n', b'g',
+    ];
     match decode_db_response(&bytes) {
         Err(crate::error::ClientError::Decode(_)) => {}
         other => panic!("named pong must be refused, got {other:?}"),
@@ -127,10 +130,9 @@ fn reply_entry_rejects_shared_root_reject_vectors() {
     );
 }
 
-/// The sniff-failure path is the shared strict boundary's verdict, verbatim:
-/// the empty body is refused with the typed malformed-frame diagnostic (no
-/// synthetic "body codec sniff failed" wrapper, no retry under the other
-/// codec, no plain-decoder IO error).
+/// A root refusal is the shared strict boundary's verdict, verbatim: the
+/// empty body is refused with the typed malformed-frame diagnostic (no
+/// wrapper, no plain-decoder IO error).
 #[test]
 fn sniff_failure_preserves_strict_named_error() {
     let err = match decode_db_response(&[]) {
@@ -140,6 +142,6 @@ fn sniff_failure_preserves_strict_named_error() {
     assert_eq!(
         err.to_string(),
         "strict decode refused: malformed messagepack marker or trailing bytes",
-        "sniff-failure must surface the strict boundary's typed malformed-frame refusal"
+        "a root refusal must surface the strict boundary's typed malformed-frame refusal"
     );
 }

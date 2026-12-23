@@ -11,18 +11,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use shamir_db::access::{principal64, Actor};
-use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
+use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
+use shamir_db::engine::repo::{to_mvcc_retention, BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::InternerManager;
-use shamir_db::storage::storage_membuffer::MemBufferConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_server_security::user_directory::FjallUserDirectory;
+use shamir_sync::backup::open_source_file;
 use shamir_sync::format_stamp::{check_data_dir, EpochPolicy, IgnoreSet, StampMode};
 use shamir_sync::replication_seed::{
     verify_dump_file, DumpReader, PortableItem, RepositoryEngine, RepositoryItem, TableItem,
 };
 use tokio_util::sync::CancellationToken;
 
+use super::super::super::buffer_settings;
 use super::super::driver::phase;
 use super::super::error::LogicalImportError;
 use super::super::reader::CancelledRead;
@@ -109,10 +110,16 @@ pub(crate) async fn run(
         let owner = actor_for(item.owner.as_deref(), &user_ids)?;
         create_table(&home, &db_name, item, owner).await?;
     }
+    restore_access(&home, &db_name, pf, &user_ids).await?;
     phase(
         "definitions",
         definitions_started,
-        &format!("repositories={} tables={}", pf.repos.len(), pf.tables.len()),
+        &format!(
+            "repositories={} tables={} access_settings={}",
+            pf.repos.len(),
+            pf.tables.len(),
+            pf.access.len()
+        ),
     );
     let cap_bytes = boundary
         .as_ref()
@@ -172,6 +179,57 @@ fn actor_for(
             Ok(Actor::User(principal64(*user_id)))
         }
     }
+}
+
+/// Exported modes and server-wide access entries. Runs once every definition
+/// exists, so no restored restriction can block the load.
+async fn restore_access(
+    home: &ShamirDb,
+    db_name: &str,
+    pf: &Preflight,
+    user_ids: &BTreeMap<String, [u8; 16]>,
+) -> Result<(), LogicalImportError> {
+    let database = &pf.database;
+    let mut definitions = vec![(
+        ResourcePath::database(db_name),
+        &database.owner,
+        database.mode,
+    )];
+    for item in pf.repos.values() {
+        let path = ResourcePath::store(db_name, &item.name);
+        definitions.push((path, &item.owner, item.mode));
+    }
+    for item in pf.tables.values() {
+        let path = ResourcePath::table(db_name, &item.repository, &item.name);
+        definitions.push((path, &item.owner, item.mode));
+    }
+    for (path, owner, mode) in definitions {
+        let owner = actor_for(owner.as_deref(), user_ids)?;
+        // Creation already stored the private default.
+        let created = ResourceMeta::owned_enforced(owner);
+        if mode != created.mode {
+            set_meta(home, &path, ResourceMeta { mode, ..created }).await?;
+        }
+    }
+    for setting in &pf.access {
+        let meta = ResourceMeta {
+            owner: actor_for(setting.owner.as_deref(), user_ids)?,
+            group: None,
+            mode: setting.mode,
+        };
+        set_meta(home, &setting.path(), meta).await?;
+    }
+    Ok(())
+}
+
+async fn set_meta(
+    home: &ShamirDb,
+    path: &ResourcePath,
+    meta: ResourceMeta,
+) -> Result<(), LogicalImportError> {
+    home.set_resource_meta(path, &meta)
+        .await
+        .map_err(|e| load(format!("cannot restore the access entry of {path}: {e}")))
 }
 
 async fn create_repo(
@@ -237,21 +295,29 @@ async fn create_table(
                 item.repository, item.name
             ))
         })?;
-    let Some(ttl) = item.buffer_ttl_ms else {
+    // Before the records load, so that they are written under the policy.
+    if let Some(retention) = &item.retention {
+        table
+            .set_retention(to_mvcc_retention(retention))
+            .await
+            .map_err(|e| {
+                load(format!(
+                    "cannot set history retention for '{}/{}': {e}",
+                    item.repository, item.name
+                ))
+            })?;
+    }
+    let Some(buffer) = buffer_settings::from_dump(item.buffer_ttl_ms, item.buffer_settings)
+        .map_err(|e| load(format!("table '{}/{}': {e}", item.repository, item.name)))?
+    else {
         return Ok(());
     };
-    table
-        .set_buffer_config(&MemBufferConfig {
-            ttl_ms: Some(ttl),
-            ..MemBufferConfig::default()
-        })
-        .await
-        .map_err(|e| {
-            load(format!(
-                "cannot set buffer TTL for '{}/{}': {e}",
-                item.repository, item.name
-            ))
-        })
+    table.set_buffer_config(&buffer).await.map_err(|e| {
+        load(format!(
+            "cannot set the buffer configuration for '{}/{}': {e}",
+            item.repository, item.name
+        ))
+    })
 }
 
 /// Stream the Records section through `TableManager::set_tx` inside one
@@ -356,7 +422,7 @@ async fn load_records_serial(
     let db = home
         .get_db(db_name)
         .ok_or_else(|| load("database disappeared during load".to_string()))?;
-    let file = std::fs::File::open(artifact)?;
+    let file = open_source_file(artifact)?;
     let mut reader = DumpReader::new(CancelledRead::new(file, cancel.clone()))
         .map_err(|e| record::artifact_err(e, cancel))?;
     let mut caches = record::LoadCaches::default();

@@ -30,7 +30,6 @@ use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::batch_execute::execute_batch_impl;
 use crate::query::batch::exec::exec_scope::ScopeRowMeter;
-use crate::query::batch::query_value_serializer::to_query_value;
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::tests::executor::common::test_repo_scope;
 use crate::query::batch::{
@@ -42,6 +41,7 @@ use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
 use crate::table::{TableConfig, TableManager};
 use crate::tx::RepoCore;
+use shamir_types::codecs::basic::to_query_value;
 
 /// Test dictionary scope for the fluent builders: the only textual
 /// spelling used across the seeded `sink` table is the `id` column,
@@ -122,6 +122,7 @@ fn estimator_exact_scalars_containers_and_binary_records() {
                 actor: Actor::Admin(u64::MAX),
                 timestamp_ns: u64::MAX,
                 changes: vec![ChangesSinceRecordChange {
+                    incarnation: None,
                     table: "t".repeat(2048),
                     key: vec![1; 4096],
                     op: ChangeOpKind::Put,

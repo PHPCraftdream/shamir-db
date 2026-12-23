@@ -28,7 +28,7 @@ import { canonicalBatchOp } from '../../../../protocol/hmac.js';
 import { Encoder } from './encoder.js';
 import { MigrationError } from '../client/error.js';
 import { MigrationDictionaries, encodePinnedPath, encodePinnedPaths } from './dictionary.js';
-import { encodeRule, encodeRules } from './rules.js';
+import { encodeRule, encodeRules, type RuleForm } from './rules.js';
 
 const utf8 = new TextEncoder();
 const PREFIX = utf8.encode('shamir-db schema migration op v1\0');
@@ -69,6 +69,7 @@ function failCanonical(message: string): never {
 export function encodeMigrationOperation(
   op: SchemaMigrationOp,
   dictionaries: MigrationDictionaries,
+  form: RuleForm = 'current',
 ): Uint8Array {
   try {
     switch (op.operation) {
@@ -83,7 +84,7 @@ export function encodeMigrationOperation(
           e.opt(r.max_count, (v) => e.u64(v));
           e.opt(r.min_count, (v) => e.u64(v));
         });
-        e.opt(schema, (s) => encodeRules(e, s, repo, dictionaries));
+        e.opt(schema, (s) => encodeRules(e, s, repo, dictionaries, form));
         return e.finish();
       }
       case 'drop_table':
@@ -155,7 +156,7 @@ export function encodeMigrationOperation(
         const e = start(7);
         e.str(set_table_schema);
         e.str(repo);
-        encodeRules(e, schema, repo, dictionaries);
+        encodeRules(e, schema, repo, dictionaries, form);
         e.opt(expected_version, (v) => e.u64(v));
         return e.finish();
       }
@@ -164,7 +165,7 @@ export function encodeMigrationOperation(
         const e = start(8);
         e.str(add_schema_rule);
         e.str(repo);
-        encodeRule(e, rule, repo, dictionaries);
+        encodeRule(e, rule, repo, dictionaries, form);
         return e.finish();
       }
       case 'remove_schema_rule': {

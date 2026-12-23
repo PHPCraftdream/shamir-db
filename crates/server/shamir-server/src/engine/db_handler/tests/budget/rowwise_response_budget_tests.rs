@@ -30,6 +30,8 @@ use crate::byte_budget::{
     run_with_guard_slot, take_stashed_guard, take_stashed_serialized_response, ByteBudget,
 };
 use crate::db_handler::config::QueryLimitsCap;
+use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::ports::DirectoryPorts;
 use crate::user_directory::{FjallUserDirectory, ScramDerivationGate};
@@ -57,6 +59,7 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
         )
         .await
         .unwrap();
+        let (dict, scope) = seed_dict_and_scope(&db, &["id"]).await;
         let budget = ByteBudget::new(cap);
         let handler = ShamirDbHandler::new(Arc::new(db))
             .with_byte_budget(budget.clone())
@@ -75,23 +78,23 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
         );
         let conn = ConnectionServices::without_push(0);
         let mut batch = Batch::new();
+        batch.scopes([scope]);
         // An INSERT miss is deliberately uncoded: unlike a READ miss, the
         // engine keeps its table-derived diagnostic (see query_runner.rs).
         batch
             .try_insert(
                 "r",
                 insert("t".repeat(10_240)).row(doc! { "id" => "k1" }),
-                &dict(),
+                &dict,
             )
             .expect("insert registers");
         run_with_guard_slot(async {
             let response = handler
-                .execute(
-                    &session,
+                .execute_with_rid(
+                    &ExecuteCtx::new(&session, &conn, None),
                     CURRENT_QUERY_LANG_VERSION,
                     "app",
                     batch.build(),
-                    &conn,
                 )
                 .await;
             match &response {
@@ -108,10 +111,8 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
                 }
                 other => panic!("expected the coded INSERT-miss reply, got {other:?}"),
             }
-            let wire = take_stashed_serialized_response(
-                shamir_query_types::wire::preflight::BodyCodec::Numeric,
-            )
-            .expect("the accepted envelope is stashed for the writer");
+            let wire = take_stashed_serialized_response()
+                .expect("the accepted envelope is stashed for the writer");
             assert!(
                 wire.len() <= 1024,
                 "the folded envelope fits the cap without the message member: {}",
@@ -186,12 +187,11 @@ async fn seeded_handler(result_cap: usize) -> ShamirDbHandler {
         .with_query_limits(QueryLimitsCap::UNLIMITED)
         .with_byte_budget(ByteBudget::unbounded());
     let seeded = seeder
-        .execute(
-            &alice_session(),
+        .execute_with_rid(
+            &ExecuteCtx::new(&alice_session(), &ConnectionServices::without_push(0), None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             seed.build(),
-            &ConnectionServices::without_push(0),
         )
         .await;
     assert!(
@@ -209,7 +209,8 @@ async fn seeded_handler(result_cap: usize) -> ShamirDbHandler {
 
 /// Dispatch one `Execute` request over the real wire entry point
 /// (`RequestHandler::handle`) and decode the reply it would write.
-async fn dispatch(handler: &ShamirDbHandler, batch: BatchRequest) -> DbResponse {
+async fn dispatch(handler: &ShamirDbHandler, mut batch: BatchRequest) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     let req = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
@@ -233,8 +234,9 @@ async fn dispatch(handler: &ShamirDbHandler, batch: BatchRequest) -> DbResponse 
 /// to the simulated writer instead of dropping it at scope exit.
 async fn dispatch_with_guard(
     handler: &ShamirDbHandler,
-    batch: BatchRequest,
+    mut batch: BatchRequest,
 ) -> (DbResponse, Vec<u8>, crate::byte_budget::ByteBudgetGuard) {
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     let req = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
@@ -467,7 +469,9 @@ async fn tiny_caller_result_cap_still_refuses_a_larger_data_reply() {
 #[tokio::test]
 async fn tiny_caller_result_cap_refuses_a_long_non_canonical_diagnostic() {
     let handler = seeded_handler(16_384).await;
+    let (dict, scope) = seed_dict_and_scope(handler.db(), &["id"]).await;
     let mut batch = Batch::new();
+    batch.scopes([scope]);
     batch.limits(BatchLimits {
         max_result_size: 1,
         ..BatchLimits::default()
@@ -476,7 +480,7 @@ async fn tiny_caller_result_cap_refuses_a_long_non_canonical_diagnostic() {
         .try_insert(
             "w",
             insert("t".repeat(6_144)).row(doc! { "id" => "k1" }),
-            &dict(),
+            &dict,
         )
         .expect("insert registers");
 
@@ -508,13 +512,19 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
     batch
         .try_query("missing", Query::from("absent_table"))
         .expect("query registers");
-    let batch = batch.build();
+    let mut batch = batch.build();
+    declare_live_scopes(handler.db(), "app", &mut batch).await;
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
 
     run_with_guard_slot(async {
         let response = handler
-            .execute(&session, CURRENT_QUERY_LANG_VERSION, "app", batch, &conn)
+            .execute_with_rid(
+&ExecuteCtx::new(&session, &conn, None),
+CURRENT_QUERY_LANG_VERSION,
+"app",
+batch,
+)
             .await;
         match &response {
             DbResponse::Error { fault } => {
@@ -524,9 +534,7 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
             other => panic!("expected the canonical refusal, got {other:?}"),
         }
 
-        let wire = take_stashed_serialized_response(
-            shamir_query_types::wire::preflight::BodyCodec::Numeric,
-        )
+        let wire = take_stashed_serialized_response()
         .expect("the accepted envelope is stashed");
         let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&wire)
             .expect("decode the stashed reply");
@@ -652,7 +660,7 @@ async fn create_user_argon2_busy_stays_server_busy_under_one_byte_result_limit()
     .await;
     let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::ServerBusy),
         "CreateUser must return the fixed server-owned busy refusal: {response:?}",
     );
     assert!(
@@ -784,7 +792,7 @@ async fn assert_nested_busy(
     .await;
     let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
-        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest),
+        matches!(&response, DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::ServerBusy),
         "nested CreateUser must return the fixed server-owned busy refusal: {response:?}",
     );
     assert!(
@@ -860,15 +868,6 @@ async fn create_user_busy_inside_for_each_body_stays_server_busy_under_one_byte_
     drop(fixture.held);
     drop(guard);
     assert_eq!(fixture.budget.used(), 0);
-}
-
-fn dict() -> LocalFieldDictionary {
-    let mut dict = LocalFieldDictionary::new();
-    for (i, field) in ["id", "pad"].iter().enumerate() {
-        dict.touch(field, FieldId::new(i as u64 + 1).expect("nonzero field id"))
-            .expect("dictionary touch");
-    }
-    dict
 }
 
 /// Touch the fixture fields in the live repo interner (public fixture path,

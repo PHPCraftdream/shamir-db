@@ -9,7 +9,6 @@ use shamir_types::types::common::{new_map, TMap};
 
 use crate::byte_budget::stash_serialized_response;
 use crate::cursor_registry::{Cursor, CursorActivity, CursorRegistryError, PaginationMode};
-use shamir_query_types::wire::preflight::BodyCodec;
 
 use super::budget::{
     enforce_page_budget, error_response, reserve_page_budget_upfront, wrap_engine_err,
@@ -29,10 +28,6 @@ impl ShamirDbHandler {
     /// FG-5b CREATE — resolve the query's table, open an MVCC snapshot
     /// pinned for the cursor's whole lifetime, run the first page, and
     /// park the cursor in the registry bound to this session.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "scope fence and codec ride with the request"
-    )]
     pub(in crate::engine::db_handler) async fn create_cursor(
         &self,
         session: &Session,
@@ -41,20 +36,11 @@ impl ShamirDbHandler {
         query: ReadQuery,
         page_size: u32,
         scopes: Vec<ScopeTable>,
-        codec: BodyCodec,
     ) -> DbResponse {
         let repo = query.from.repo.clone();
         let table = query.from.table.clone();
         let response = self
-            .create_cursor_inner(
-                session,
-                query_version,
-                db_name,
-                query,
-                page_size,
-                scopes,
-                codec,
-            )
+            .create_cursor_inner(session, query_version, db_name, query, page_size, scopes)
             .await;
         if let (Some(audit), DbResponse::Error { fault }) = (&self.audit, &response) {
             let (code, _) = crate::db_handler::db_fault_parts(fault);
@@ -70,10 +56,6 @@ impl ShamirDbHandler {
         response
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "scope fence and codec ride with the request"
-    )]
     async fn create_cursor_inner(
         &self,
         session: &Session,
@@ -82,7 +64,6 @@ impl ShamirDbHandler {
         query: ReadQuery,
         page_size: u32,
         scopes: Vec<ScopeTable>,
-        codec: BodyCodec,
     ) -> DbResponse {
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return crate::db_handler::db_error_response(
@@ -118,12 +99,12 @@ impl ShamirDbHandler {
         let Some(authorized_config) = repo.table_config(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
-        if let Err(e) =
-            crate::db_handler::cursor_support::validate_scope_fence(&repo, &repo_name, &scopes)
-                .await
-        {
-            return error_response(&e);
-        }
+        let dictionary = match crate::db_handler::cursor_support::validate_scope_fence(
+            &repo, &repo_name, &scopes,
+        ) {
+            Ok(incarnation) => incarnation,
+            Err(e) => return error_response(&e),
+        };
         let Some(authorized_registration) = repo.table_registration(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
@@ -200,6 +181,11 @@ impl ShamirDbHandler {
                 "access_denied",
                 "the authorized table registration changed during the request",
             ));
+        }
+        if let Err(e) =
+            crate::db_handler::cursor_support::validate_scope_fence(&repo, &repo_name, &scopes)
+        {
+            return error_response(&e);
         }
         let gate = match repo.tx_gate().await {
             Ok(g) => g,
@@ -513,7 +499,7 @@ impl ShamirDbHandler {
         // still has to clear `cursor_registry.register`, which can itself
         // fail and produce a DIFFERENT response; stashing here would leak
         // stale `CursorPage` bytes into that failure's wire response.
-        let bytes = match enforce_page_budget(self, &response, budget_guard, codec).await {
+        let bytes = match enforce_page_budget(self, &response, budget_guard).await {
             Ok(bytes) => bytes,
             Err(e) => return error_response(&e),
         };
@@ -535,7 +521,7 @@ impl ShamirDbHandler {
             //
             // This `response` IS the final return value — safe to stash now.
             if let Some(bytes) = bytes {
-                stash_serialized_response(bytes, codec);
+                stash_serialized_response(bytes);
             }
             return response;
         }
@@ -555,6 +541,7 @@ impl ShamirDbHandler {
         // construction so `CursorRegistry::register` mirrors it inside its
         // existing linearization point. Safe fields only — no bearer token,
         // prefix, query literal or row data ever enters `CursorActivity`.
+        .with_dictionary(dictionary)
         .with_activity(CursorActivity {
             session_handle: session.activity_handle(),
             user_id: session.user_id,
@@ -579,10 +566,18 @@ impl ShamirDbHandler {
             cursor,
             self.cursor_limits.max_cursors_per_session as u32,
         ) {
+            // The session ended while the cursor was opening.
+            Ok(_) if session.is_ended() => {
+                drop(
+                    self.cursor_registry
+                        .remove_all_for_session(&session.session_id),
+                );
+                crate::db_handler::db_error_response("access_denied", "the session ended")
+            }
             Ok(_) => {
                 // `response` is now confirmed final — safe to stash.
                 if let Some(bytes) = bytes {
-                    stash_serialized_response(bytes, codec);
+                    stash_serialized_response(bytes);
                 }
                 response
             }

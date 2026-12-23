@@ -18,6 +18,7 @@ fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
 #[test]
 fn subscribe_op_round_trip() {
     let op = SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: None,
@@ -52,6 +53,7 @@ fn unsubscribe_op_round_trip() {
 #[test]
 fn batch_op_subscribe_discriminator() {
     let op = BatchOp::Subscribe(SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef::new("users"),
             filter: None,
@@ -77,6 +79,22 @@ fn batch_op_subscribe_discriminator() {
     assert_eq!(back, op);
 }
 
+/// The batch arm writes the opt-in too (`04 c3`), and reads it back.
+#[test]
+fn batch_op_subscribe_keeps_the_incarnations_opt_in() {
+    let op = BatchOp::Subscribe(SubscribeOp {
+        incarnations: true,
+        subscribe: vec![],
+        deliver: Default::default(),
+        initial: false,
+        from_version: None,
+    });
+    let bytes = wire_encode(&op).unwrap();
+    assert_eq!(&bytes[bytes.len() - 2..], [0x04, 0xc3]);
+    let back: BatchOp = wire_decode(&bytes).unwrap();
+    assert_eq!(back, op);
+}
+
 #[test]
 fn batch_op_unsubscribe_discriminator() {
     // Typed request DTO; numeric round-trip (the named surface is removed).
@@ -90,6 +108,7 @@ fn batch_op_unsubscribe_discriminator() {
 #[test]
 fn subscribe_is_not_admin() {
     let op = BatchOp::Subscribe(SubscribeOp {
+        incarnations: false,
         subscribe: vec![],
         deliver: Default::default(),
         initial: false,

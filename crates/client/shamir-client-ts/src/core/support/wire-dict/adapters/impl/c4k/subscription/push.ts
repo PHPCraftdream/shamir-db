@@ -1,7 +1,9 @@
 /**
  * The outer `SubscriptionPush` root (report 451 §2) — strict byte
  * reader and canonical writer. Push role classification belongs to the
- * shared session-envelope codec (`c4d/session-envelope.ts`), never to
+ * Push role classification belongs to the session codec
+ * (`src/session-wire/session.ts` — session frames:
+ * `encodePushSessionFrame`/`decodeServerSessionFrame`), never to
  * a raw first-key sniff.
  *
  * Numeric wire rule: a map `{0: kind, 1: sub:u64, 2: seq:u64,

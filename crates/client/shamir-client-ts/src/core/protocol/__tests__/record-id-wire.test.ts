@@ -5,11 +5,9 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { WsFramer } from '../framing.js';
-import type { Socket } from '../../support/platform.js';
-import { decodeRequestEnvelope } from '../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { decodeProofRequestFrame } from '../../../session-wire/proof.js';
 import { numericResponseEnvelope } from '../../support/wire-dict/__tests__/numeric-envelope.js';
-import { ShamirClient } from '../../client/client.js';
+import { openFakeSessionClient, waitFor, type FakeClientSession } from '../../../__tests__/connection/session-wire/session-peer.js';
 import { encodeDbRequest, decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse, decodeDbResponse } from '../../support/wire-dict/root/response.js';
 
@@ -32,31 +30,8 @@ function assertIdIsMsgpackString(bytes: Uint8Array, id: string): void {
   throw new Error(`RecordId string not found in numeric bytes`);
 }
 
-class FakeSocket implements Socket {
-  sent: Uint8Array[] = [];
-  messageHandler: (_data: Uint8Array) => void = () => {};
-  closeHandler: (_err?: Error) => void = () => {};
-  closed = false;
-  send(data: Uint8Array): void { if (this.closed) throw new Error('connection closed'); this.sent.push(data); }
-  onMessage(h: (data: Uint8Array) => void): void { this.messageHandler = h; }
-  onClose(h: (err?: Error) => void): void { this.closeHandler = h; }
-  close(): Promise<void> { this.closed = true; return Promise.resolve(); }
-  pushFrame(body: Uint8Array): void {
-    const buf = new Uint8Array(4 + body.length);
-    const len = body.length >>> 0;
-    buf[0] = (len >>> 24) & 0xff; buf[1] = (len >>> 16) & 0xff;
-    buf[2] = (len >>> 8) & 0xff; buf[3] = len & 0xff;
-    buf.set(body, 4); this.messageHandler(buf);
-  }
-}
-
-function makeClient(): { client: ShamirClient; socket: FakeSocket } {
-  const socket = new FakeSocket();
-  const framer = new WsFramer(socket);
-  const Ctor = ShamirClient as unknown as new (...args: unknown[]) => ShamirClient;
-  const client = new Ctor({}, framer, new Uint8Array(32).fill(0x01), new Uint8Array(32).fill(0x02),
-    BigInt('1830000000000000000'), undefined, undefined, 0, 0);
-  return { client, socket };
+async function makeClient(): Promise<FakeClientSession> {
+  return openFakeSessionClient({ requestTimeoutMs: 0 });
 }
 
 describe('RecordId in numeric DB payloads', () => {
@@ -132,13 +107,12 @@ describe('RecordId in numeric DB payloads', () => {
 
 describe('getDdlOpStatus over a fake transport', () => {
   it('poll request carries op_id as a string in the numeric DB payload', async () => {
-    const { client, socket } = makeClient();
-    const pending = client.getDdlOpStatus('db', 'main', 't', OP_ID);
-    await Promise.resolve();
-    expect(socket.sent.length).toBe(1);
-    const envelope = decodeRequestEnvelope(socket.sent[0].subarray(4));
-    expect(typeof envelope.requestId).toBe('number');
-    const reqBytes = envelope.req;
+    const session = await makeClient();
+    const pending = session.client.getDdlOpStatus('db', 'main', 't', OP_ID);
+    await waitFor(() => session.requestFrames().length >= 1);
+    const frame = session.requestFrames()[0]!;
+    expect(typeof frame.envelope.requestId).toBe('number');
+    const reqBytes = frame.envelope.body;
     assertIdIsMsgpackString(reqBytes, OP_ID);
     const req = decodeDbRequest(reqBytes);
     expect(req.op).toBe('get_ddl_op_status');
@@ -147,7 +121,7 @@ describe('getDdlOpStatus over a fake transport', () => {
     expect(req.table).toBe('t');
     expect(req.op_id).toBe(OP_ID);
 
-    socket.pushFrame(numericResponseEnvelope(envelope.requestId, encodeDbResponse({
+    session.socket.pushFrame(numericResponseEnvelope(frame.envelope.requestId, encodeDbResponse({
       kind: 'ddl_op_status',
       // `DdlOpKind::Other` is a UNIT variant (read/clause/ddl.rs 89-91;
       // oracle ddl_op_kind_tests.rs 196: the bare id 0x0a) — the named
@@ -162,11 +136,24 @@ describe('getDdlOpStatus over a fake transport', () => {
   });
 
   it('returns null when the server reports the op as unknown', async () => {
-    const { client, socket } = makeClient();
-    const pending = client.getDdlOpStatus('db', 'main', 't', OP_ID);
-    await Promise.resolve();
-    const envelope = decodeRequestEnvelope(socket.sent[0].subarray(4));
-    socket.pushFrame(numericResponseEnvelope(envelope.requestId, encodeDbResponse({ kind: 'ddl_op_status', status: null })));
+    const session = await makeClient();
+    const pending = session.client.getDdlOpStatus('db', 'main', 't', OP_ID);
+    await waitFor(() => session.requestFrames().length >= 1);
+    const requestId = session.requestFrames()[0]!.envelope.requestId;
+    session.socket.pushFrame(numericResponseEnvelope(requestId, encodeDbResponse({ kind: 'ddl_op_status', status: null })));
     expect(await pending).toBeNull();
+  });
+});
+
+describe('the RecordId of a numeric row', () => {
+  const row = (id: string) => ({ kind: 'record', record: { rowKind: 'result', value: 7, id } });
+
+  it('accepts every base58 character, "i" and "o" among them', () => {
+    const id = '8C2kCzsB2fJy9MiZos1mS';
+    expect(decodeDbResponse(encodeDbResponse(row(id))).record).toMatchObject({ id });
+  });
+
+  it('refuses "l", which base58 does not have', () => {
+    expect(() => decodeDbResponse(encodeDbResponse(row('8C2kCzsB2fJy9Ml')))).toThrow(/base58/);
   });
 });

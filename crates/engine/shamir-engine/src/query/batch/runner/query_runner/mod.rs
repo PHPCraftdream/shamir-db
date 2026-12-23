@@ -19,14 +19,14 @@ pub(in crate::query::batch) use fk_isolation::{
     implicit_tx_isolation_for_fk_parent, require_footprint_if_fk_child, retry_on_unique_violation,
     FkParentOpKind,
 };
-#[cfg(test)]
-pub(in crate::query::batch) use helpers::transactional_body_outcome_error;
 pub(in crate::query::batch) use helpers::{
-    build_resolved_refs, commit_error_transaction_info, db_error_code, plan_abort_reason,
-    resolve_skip, skip_or_abort, skipped_query_result,
+    build_resolved_refs, commit_error_transaction_info, plan_abort_fault, resolve_skip,
+    skip_or_abort, skipped_query_result, write_error,
 };
 #[cfg(test)]
 pub(crate) use helpers::{effective_max_iterations, ABSOLUTE_MAX_FOR_EACH_ITERATIONS};
+#[cfg(test)]
+pub(in crate::query::batch) use helpers::{plan_abort_reason, transactional_body_outcome_error};
 pub use runner::QueryRunner;
 
 #[cfg(test)]

@@ -1,14 +1,13 @@
-//! Accessors, request helpers and teardown for [`Client`].
+//! Accessors and request helpers of [`Client`].
 
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 use zeroize::{Zeroize, Zeroizing};
 
-use shamir_connect::common::envelope::RequestEnvelopeRef;
+use shamir_connect::common::proof_envelope::{AuthenticatedRequestEnvelope, ProofRequestFrame};
 use shamir_connect::common::wire::RotationInProgressPayload;
 
 use shamir_transport_tcp::framing::write_frame_prereserved;
@@ -21,8 +20,10 @@ use shamir_query_types::wire::{CursorId, DbRequest, DbResponse, CURRENT_QUERY_LA
 use crate::client::api::{decode_db_response_checked, encode_request_into};
 use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
 use crate::client::transport::{await_pending_response, Lifecycle};
-use crate::client::Client;
+use crate::client::{request_deadline, Client};
 use crate::error::{ClientError, CloseCause};
+use crate::interner_cache::ops::retired_by;
+use crate::LostOutcome;
 
 thread_local! {
     /// Card RV-TRANSPORT-TCP-79910BA5: the scratch holds the FRAMED,
@@ -258,15 +259,16 @@ impl Client {
         self.next_request_id.store(id, Ordering::Relaxed);
     }
 
-    /// 32-byte session id assigned by the server.
-    pub fn session_id(&self) -> [u8; 32] {
-        self.session_id
-    }
-
     /// `SHA256(server_ed25519_pub_key)` — persist this for subsequent
     /// connections via `ConnectOptions.trusted_pin`.
     pub fn server_pub_key_pin(&self) -> [u8; 32] {
         self.pinned_hash
+    }
+
+    /// Identity of this session on the server; it survives a reconnect.
+    /// Keep it private: it keys the HMAC that confirms destructive operations.
+    pub fn session_id(&self) -> [u8; 32] {
+        *self.internal_identity
     }
 
     /// Absolute session expiry (unix nanoseconds).
@@ -274,20 +276,8 @@ impl Client {
         self.expires_at_ns
     }
 
-    /// Resumption ticket bytes (if the server issued one). Persist
-    /// per-server to skip Argon2id on the next connection.
-    pub fn resumption_ticket(&self) -> Option<&[u8]> {
-        self.resumption_ticket.as_deref().map(Vec::as_slice)
-    }
-
-    /// Resumption expiry (paired with [`Self::resumption_ticket`]).
-    pub fn resumption_expires_at_ns(&self) -> Option<u64> {
-        self.resumption_expires_at_ns
-    }
-
     /// Max query-language version advertised by the server during the
-    /// handshake (`auth_ok.server_query_version` or
-    /// `resume_ok.server_query_version`). Returns `0` when the server
+    /// handshake (`auth_ok.server_query_version`). Returns `0` when the server
     /// did not send the field (pre-v2 server) — treat as v1.
     ///
     /// Use this to gate v2 id-keyed write/read: emit v2 protocol only when
@@ -298,8 +288,8 @@ impl Client {
 
     /// `auth_ok.rotation_in_progress` (spec §6.5), when the server sent one.
     /// Surfaced as a hint when unchanged; a verified changed identity returns
-    /// `ClientError::IdentityRotationPending`. The caller must approve out of
-    /// band and reconnect with the new pin; no pin is updated automatically.
+    /// `ClientError::ServerIdentityChanged` with the rotation. The caller must
+    /// approve out of band and reconnect with the new pin; no pin is updated.
     pub fn rotation_in_progress(&self) -> Option<&RotationInProgressPayload> {
         self.rotation_in_progress.as_ref()
     }
@@ -444,10 +434,39 @@ impl Client {
     }
 
     /// Same request path as [`Self::roundtrip`], additionally carrying the
-    /// CHECKED subscription grant slots (designated alias + exact unsigned ids)
-    /// the reply passed. The ids come from the typed grant, never from the
-    /// lossy named projection.
+    /// checked subscription grant slots; rolls back dropped transaction
+    /// scopes first.
     pub(crate) async fn roundtrip_with_grants(
+        &self,
+        req: &DbRequest,
+    ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
+        if !self.abandoned.is_empty() {
+            // Boxed to keep every request future small.
+            Box::pin(self.roll_back_abandoned()).await;
+        }
+        self.send_with_grants(req).await
+    }
+
+    /// One request and its reply, with the CHECKED subscription grant slots
+    /// (designated alias + exact unsigned ids) the reply passed. The ids come
+    /// from the typed grant, never from the lossy named projection.
+    ///
+    /// The one path of every request: what its DDL retires is discarded, and a
+    /// lost reply says whether a write may be behind it.
+    pub(crate) async fn send_with_grants(
+        &self,
+        req: &DbRequest,
+    ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
+        self.check_declared(req)?;
+        let retired = retired_by(req);
+        let reply = self.exchange_with_grants(req).await;
+        // Whatever the outcome, names of a dropped repo must not be reused.
+        self.forget_retired(&retired);
+        reply.map_err(|error| error.of_request(req))
+    }
+
+    /// The exchange of [`Self::send_with_grants`].
+    async fn exchange_with_grants(
         &self,
         req: &DbRequest,
     ) -> Result<(DbResponse, Vec<crate::client::subscription::CheckedSlot>), ClientError> {
@@ -461,6 +480,7 @@ impl Client {
         if self.state.closed_hint.load(Ordering::Acquire) {
             return Err(ClientError::ConnectionClosed(
                 self.state.cause().unwrap_or(CloseCause::ReaderCancelled),
+                LostOutcome::NothingApplied,
             ));
         }
         #[cfg(test)]
@@ -472,11 +492,9 @@ impl Client {
         // RV-TRANSPORT-TCP-79910BA5: thread-local ZEROIZING scratch slots for
         // request serialisation, reused across calls. Both buffers are taken
         // OUT of their `RefCell` slots (borrow released before any `.await`;
-        // owning them across await is fine), the request body encodes into
-        // the body slot via the typed-source `encode_request_into` helper, and
-        // the borrowed envelope encodes into the framed slot with its
-        // 4-byte length prefix patched in place — zero per-call heap
-        // allocations and no clone of the request bytes. The
+        // owning them across await is fine) and the request body encodes into
+        // the body slot via the typed-source `encode_request_into` helper;
+        // the proof frame carries one owned copy of that body. The
         // `ScratchReturn` guards zeroize and restore the slots on every
         // exit path (including cancellation) after the write phase ends.
         let rid =
@@ -489,6 +507,7 @@ impl Client {
                     self.state.shutdown(CloseCause::RequestIdExhausted);
                     return Err(ClientError::ConnectionClosed(
                         self.state.cause().unwrap_or(CloseCause::RequestIdExhausted),
+                        LostOutcome::NothingApplied,
                     ));
                 }
             };
@@ -502,10 +521,6 @@ impl Client {
             // path, including after the write phase and on cancellation.
             framed_return.0 = Some(REQ_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut())));
             body_return.0 = Some(REQ_BODY_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut())));
-            let framed = framed_return
-                .0
-                .as_mut()
-                .expect("framed scratch taken from slot");
             let body = body_return
                 .0
                 .as_mut()
@@ -518,24 +533,6 @@ impl Client {
             // The `ScratchReturn` guards zeroize the partial output before
             // the slot is refilled (35A189A9 contract).
             body_encoded?;
-            let framed_vec: &mut Vec<u8> = &mut *framed;
-            framed_vec.zeroize();
-            // Reserve the frame-length prefix as placeholders; patched in
-            // place below once the envelope size is known (no third buffer,
-            // card RV-TRANSPORT-TCP-79910BA5).
-            framed_vec.extend_from_slice(&[0u8; 4]);
-            let envelope = RequestEnvelopeRef {
-                session_id: &self.session_id,
-                request_id: Some(rid),
-                req: &body_vec[..],
-            };
-            // The positional envelope encoder reports its failures as a connect error.
-            let envelope_bytes = envelope
-                .to_msgpack()
-                .map_err(|e| ClientError::Protocol(format!("envelope encode: {e}")))?;
-            framed_vec.extend_from_slice(&envelope_bytes);
-            let len = ((framed_vec.len() - 4) as u32).to_be_bytes();
-            framed_vec[0..4].copy_from_slice(&len);
             Ok(())
         };
         encode_result?;
@@ -550,13 +547,17 @@ impl Client {
         let registration_guard = {
             let reg = &self.state.pending;
             if let Some(cause) = reg.closed.cause() {
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(
+                    cause,
+                    LostOutcome::NothingApplied,
+                ));
             }
             if reg.map.insert_sync(rid, tx).is_err() {
                 self.state
                     .shutdown(CloseCause::Protocol(Arc::from("request id collision")));
                 return Err(ClientError::ConnectionClosed(
                     self.state.cause().unwrap_or(CloseCause::ReaderCancelled),
+                    LostOutcome::NothingApplied,
                 ));
             }
             // Close-vs-register recheck: an insert that landed after
@@ -564,7 +565,10 @@ impl Client {
             // and fail with the published cause.
             if let Some(cause) = reg.closed.cause() {
                 reg.map.remove_sync(&rid);
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(
+                    cause,
+                    LostOutcome::NothingApplied,
+                ));
             }
             RegistrationGuard {
                 state: self.state.clone(),
@@ -583,14 +587,79 @@ impl Client {
             let mut write = tokio::select! {
                 w = self.write.lock() => w,
                 cause = self.state.closed_wait() => {
-                    return Err(ClientError::ConnectionClosed(cause));
+                    return Err(ClientError::ConnectionClosed(cause, LostOutcome::NothingApplied));
                 }
             };
             // Authoritative recheck AFTER acquiring the writer: the fast
             // path above is only a hint.
             if let Some(cause) = self.state.pending.closed.cause() {
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(
+                    cause,
+                    LostOutcome::NothingApplied,
+                ));
             }
+            // Claim the next request-direction sequence number (spec
+            // proof-envelope §): exhaustion is an unrecoverable protocol
+            // state — shut the connection down with a typed cause.
+            let sequence = match self.sequence.claim() {
+                Some(sequence) => sequence,
+                None => {
+                    self.state.shutdown(CloseCause::SequenceExhausted);
+                    return Err(ClientError::ConnectionClosed(
+                        self.state.cause().unwrap_or(CloseCause::SequenceExhausted),
+                        LostOutcome::NothingApplied,
+                    ));
+                }
+            };
+            let body_slice = body_return
+                .0
+                .as_ref()
+                .expect("body scratch in flight")
+                .as_slice();
+            // Sign the proof-bearing request frame over the encoded body.
+            let envelope = AuthenticatedRequestEnvelope {
+                handle_digest: self.handle_digest,
+                generation: self.generation,
+                connection_nonce: *self.connection_nonce,
+                generation_nonce: *self.generation_nonce,
+                sequence,
+                request_id: Some(rid),
+                body: body_slice.to_vec(),
+            };
+            let proof_frame = match ProofRequestFrame::sign(envelope, self.holder.as_ref()) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    self.state
+                        .shutdown(CloseCause::Protocol(Arc::from("proof frame encode")));
+                    return Err(ClientError::Protocol(format!(
+                        "proof frame encode: {error}"
+                    )));
+                }
+            };
+            let mut frame_bytes = match proof_frame.to_msgpack() {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.state
+                        .shutdown(CloseCause::Protocol(Arc::from("proof frame encode")));
+                    return Err(ClientError::Protocol(format!(
+                        "proof frame encode: {error}"
+                    )));
+                }
+            };
+            let framed_vec = framed_return
+                .0
+                .as_mut()
+                .expect("framed scratch taken from slot");
+            framed_vec.zeroize();
+            // Reserve the frame-length prefix as placeholders; patched in
+            // place below once the frame size is known (no third buffer,
+            // card RV-TRANSPORT-TCP-79910BA5).
+            framed_vec.extend_from_slice(&[0u8; 4]);
+            framed_vec.extend_from_slice(&frame_bytes);
+            frame_bytes.zeroize();
+            let len = (framed_vec.len() - 4) as u32;
+            let len = len.to_be_bytes();
+            framed_vec[0..4].copy_from_slice(&len);
             #[cfg(test)]
             if let Some(hook) = &self.hooks.after_writer_acquired {
                 hook.fire().await;
@@ -609,7 +678,8 @@ impl Client {
                 cause = self.state.closed_wait() => {
                     cancel_guard.defuse();
                     drop(write);
-                    return Err(ClientError::ConnectionClosed(cause));
+                    // The frame may be partly out.
+                    return Err(ClientError::ConnectionClosed(cause, LostOutcome::Unknown));
                 }
                 r = write_frame_prereserved(&mut *write, framed) => {
                     // On Err the shared shutdown(Io) below runs with the real
@@ -650,10 +720,10 @@ impl Client {
         }
 
         // Await our oneshot.  The reader task delivers Ok(payload) or Err.
-        // When `request_timeout` is set, bound the wait: a server that
-        // accepts the connection but never answers this rid must not hang
-        // the caller forever. `None` preserves the original unbounded await.
-        let payload = await_pending_response(rx, self.request_timeout, &self.state, rid).await?;
+        // Bound the wait: a server that accepts the connection but never
+        // answers this rid must not hang the caller forever.
+        let deadline = request_deadline(self.request_timeout, req);
+        let payload = await_pending_response(rx, deadline, &self.state, rid).await?;
 
         drop(registration_guard);
         if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {
@@ -903,40 +973,11 @@ impl Client {
             _ => Err(ClientError::Protocol("expected Record response".into())),
         }
     }
-
-    /// Close the TLS write half cleanly and abort the reader task.
-    ///
-    /// After this call the session is dead on the server side too
-    /// (TCP close → session evicted).
-    pub async fn close(mut self) {
-        // Terminal transition FIRST: every pending request fails with
-        // `LocalClose` and every subscription handle ends BEFORE the reader
-        // is torn down, so no consumer can outlive its cause.
-        self.state.shutdown(CloseCause::LocalClose);
-        if let Some(handle) = self.reader_handle.take() {
-            handle.abort();
-        }
-        let mut w = self.write.lock().await;
-        let _ = AsyncWriteExt::shutdown(&mut *w).await;
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        // Terminal transition BEFORE aborting the reader (P0 C1): Drop must
-        // close subscriptions and fail pending requests with ClientDropped.
-        self.state.shutdown(CloseCause::ClientDropped);
-        // §B21: abort the reader task when the Client drops without an
-        // explicit `close()` call so the task does not outlive the Client.
-        if let Some(handle) = self.reader_handle.take() {
-            handle.abort();
-        }
-    }
 }
 
 mod call_result;
 mod execute;
-mod execute_slot_check;
+pub(super) mod execute_slot_check;
 #[cfg(test)]
 mod execute_slot_check_tests;
 pub(super) mod grant_projection;

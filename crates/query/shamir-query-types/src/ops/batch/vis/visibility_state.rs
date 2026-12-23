@@ -5,12 +5,7 @@ use crate::wire::codec::WireCodec;
 /// materialization. `blocking_version` is exactly `visible_through + 1`, the
 /// first position outside the sampled prefix, NOT evidence of a wedged owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, WireCodec)]
-#[serde(
-    remote = "Self",
-    tag = "state",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 pub enum VisibilityState {
     Visible,

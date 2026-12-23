@@ -10,7 +10,7 @@ use shamir_types::types::record_id::RecordId;
 
 use shamir_query_types::write::DVal;
 
-use crate::dict::{self, FieldResolver};
+use crate::dict::{self, require_detached, Detached, FieldResolver};
 use crate::val::IntoFieldPath;
 
 use super::conds::{where_methods, Combine, Conds, LeafKind, LeafOp};
@@ -412,10 +412,12 @@ impl Query {
             let mut out = Vec::new();
             let mut labels = Vec::new();
             for item in items {
+                let (item, named) = item.unwrap_named();
                 match item {
+                    PendingSelectItem::Named { .. } => unreachable!("unwrap_named strips names"),
                     PendingSelectItem::Ready(item) => {
                         out.push(*item);
-                        labels.push(None);
+                        labels.push(named);
                     }
                     PendingSelectItem::Text { path, label } => {
                         match dict::field_target(scope_ref, path) {
@@ -424,7 +426,7 @@ impl Query {
                                     path,
                                     alias: OutputSlot(0),
                                 });
-                                labels.push(Some(label));
+                                labels.push(Some(named.unwrap_or(label)));
                             }
                             Err(e) => self.conds.record(e),
                         }
@@ -468,12 +470,17 @@ impl Query {
     /// the wire-ready [`ReadQuery`].
     ///
     /// Refuses (never silently drops):
+    /// - a bound dictionary that declares a repository
+    ///   ([`DictError::ScopeWouldBeDropped`](crate::dict::DictError)): register
+    ///   such a query with [`crate::batch::Batch::try_query`], or bind
+    ///   [`crate::dict::Detached`] and declare the repository yourself;
     /// - any pending dictionary refusal ([`QueryBuildError::Dictionary`]) —
     ///   an unresolved spelling must be refreshed (BatchOps 60/61) and the
     ///   lowering retried once; builders never mint an ID;
     /// - [`QueryBuildError::HavingWithoutGroupBy`];
     /// - [`QueryBuildError::InvalidPage`] / [`QueryBuildError::InvalidPageSize`].
     pub fn build(mut self) -> Result<ReadQuery, QueryBuildError> {
+        require_detached(&*self.conds.scope)?;
         self.resolve_pending();
         if let Some(e) = &self.conds.error {
             return Err(QueryBuildError::Dictionary(e.clone()));
@@ -491,14 +498,37 @@ impl Query {
                 });
             }
         }
-        Ok(self.build_inner())
+        let scope = Rc::clone(&self.conds.scope);
+        let labels = std::mem::take(&mut self.labels);
+        let query = self.build_inner();
+        if !labels.is_empty() {
+            scope.declare_labels(&query, &labels);
+        }
+        Ok(query)
     }
 
     /// Backward-compatible alias kept for the many existing infallible call
-    /// sites. Panics only on a dictionary refusal or validation failure —
-    /// new code should prefer [`Query::build`].
+    /// sites; new code should prefer [`Query::build`].
+    ///
+    /// # Panics
+    ///
+    /// On a dictionary refusal or validation failure, and when the bound scope
+    /// declares a repository: a bare [`ReadQuery`] would drop that
+    /// declaration and a server would refuse its field ids. Register such a
+    /// query with [`crate::batch::Batch::try_query`].
     pub fn unwrap_build(self) -> ReadQuery {
+        assert!(
+            self.conds.scope.scope_tables().is_empty(),
+            "unwrap_build drops the query's dictionary scope: use Batch::try_query"
+        );
         self.build().expect("query build")
+    }
+
+    /// The same query over a [`Detached`] scope, for a caller that declares
+    /// the repository itself.
+    pub(crate) fn detached(mut self) -> Self {
+        self.conds.scope = Rc::new(Detached(Rc::clone(&self.conds.scope)));
+        self
     }
 
     /// Shared construction used by [`build`](Query::build).

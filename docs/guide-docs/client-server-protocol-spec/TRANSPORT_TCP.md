@@ -84,13 +84,13 @@ auth_ok (frame 4): verify server_signature, key continuity, and final identity_s
   ▼
 [active session — {sid, req} ↔ {rid, res}]
   ▼
-TCP close ИЛИ logout ИЛИ idle timeout
+TCP close ИЛИ idle timeout
 ```
 
 Один TCP = одна active session. Повторный auth_init → close.
 
-The transport diagram shows the v2 full-SCRAM handshake only. It does not
-cover ticket-based session resumption, which uses a separate protocol.
+The transport diagram stops at `auth_ok`. The mandatory activation exchange,
+key login and reconnect are described in SESSION_RESUMPTION.md.
 
 ## 6. Session Frame Format
 

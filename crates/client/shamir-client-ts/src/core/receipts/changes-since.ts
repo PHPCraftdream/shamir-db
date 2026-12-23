@@ -56,6 +56,7 @@ function decodeChange(raw: unknown): ChangesSinceRecordChange {
     key: asBytes(change.key),
     op: change.op === 'Delete' ? 'Delete' : 'Put',
     value: change.value == null ? null : asBytes(change.value),
+    ...(change.incarnation == null ? {} : { incarnation: asBytes(change.incarnation) }),
   };
 }
 
@@ -76,7 +77,7 @@ function decodeEvent(raw: unknown): ChangesSinceEvent {
 
 /** The reply ID of the typed changes-since record (the Rust
  * `ReplyTypeId::ChangesSinceResponse`). The wire-dict adapter now DECODES
- * ID 4 into exactly this envelope (`c4k/changes-since-reply.ts`, task
+ * ID 4 into exactly this envelope (`c4k/replies/changes-since-reply.ts`, task
  * #454); the member names are the declaration names the named projection
  * already uses, and the optional members (`gap_at` / `visible_through`)
  * normalize present-nil to the same `null` the named form decodes to. */
@@ -133,8 +134,9 @@ export async function requestChangesSince(
   repo: string,
   cursor: number | bigint,
   limit?: number,
+  incarnations?: boolean,
 ): Promise<ChangesSinceResult> {
-  const op = changesSinceOp(cursor, { repo, limit });
+  const op = changesSinceOp(cursor, { repo, limit, incarnations });
   const batch = Batch.create('changes_since').add('changes_since', op).build();
   const response = await client.execute(db, batch);
   const result = response.results['changes_since'];

@@ -1,10 +1,15 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+
 use zeroize::Zeroizing;
 
+use crate::common::admit::ACTIVE_WINDOW_NS;
 use crate::common::credential::{HolderSigner, HolderVerifier};
-use crate::common::handle::{Generation, SessionHandle};
+use crate::common::handle::{Generation, SessionHandle, SessionIdentity};
 use crate::common::time::ns;
 use crate::common::transcript::SessionBindingProfile;
 use crate::common::types::{BindingMode, TransportKind};
+use crate::server::family::cell::Detach;
 use crate::server::family::error::FamilyError;
 use crate::server::family::snapshot::{
     FamilyLimits, NewFamily, MAX_ADMISSIONS_PER_FAMILY, MAX_FAMILIES_PER_NODE,
@@ -92,6 +97,66 @@ fn per_user_family_cap_enforced() {
     assert_eq!(store.family_count(), MAX_FAMILIES_PER_USER);
     assert_eq!(store.user_family_count(&[0x07; 16]), MAX_FAMILIES_PER_USER);
     assert!(store.open_family(new_family(0x08), NOW).is_ok());
+}
+
+#[test]
+fn full_user_cap_evicts_the_least_recently_active_idle_family() {
+    let store = SessionFamilyStore::new();
+    let opened: Vec<_> = (0..MAX_FAMILIES_PER_USER)
+        .map(|_| store.open_family(new_family(0x07), NOW).unwrap())
+        .collect();
+    // Everything except the third family is used again later.
+    let later = NOW + ACTIVE_WINDOW_NS;
+    for (index, family) in opened.iter().enumerate() {
+        if index != 2 {
+            store
+                .note_user_activity(&family.handle, NOW + 1 + index as u64)
+                .unwrap();
+        }
+    }
+
+    let newest = store.open_family(new_family(0x07), later).unwrap();
+    assert_eq!(newest.evicted, vec![opened[2].internal_identity]);
+    assert_eq!(store.user_family_count(&[0x07; 16]), MAX_FAMILIES_PER_USER);
+    assert_eq!(store.family_count(), MAX_FAMILIES_PER_USER);
+    assert!(store.snapshot_for_handle(&opened[2].handle).is_none());
+    assert!(store.snapshot_for_handle(&newest.handle).is_some());
+
+    // The rest were active less than a window ago: nothing to evict.
+    assert!(matches!(
+        store.open_family(new_family(0x07), later),
+        Err(FamilyError::UserLimitReached)
+    ));
+}
+
+#[test]
+fn family_with_a_running_request_is_not_evicted() {
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 1,
+        ..FamilyLimits::default()
+    });
+    let busy = store.open_family(new_family(0x07), NOW).unwrap();
+    let permit = store.admit(&busy.handle, NOW).unwrap();
+    let later = NOW + ACTIVE_WINDOW_NS;
+    assert!(matches!(
+        store.open_family(new_family(0x07), later),
+        Err(FamilyError::UserLimitReached)
+    ));
+    drop(permit);
+    assert!(store.open_family(new_family(0x07), later).is_ok());
+}
+
+#[test]
+fn expired_families_never_block_a_new_login() {
+    let store = SessionFamilyStore::new();
+    for _ in 0..MAX_FAMILIES_PER_USER {
+        store.open_family(new_family(0x07), NOW).unwrap();
+    }
+    let later = NOW + SESSION_IDLE_TTL_NS + 1;
+    let opened = store.open_family(new_family(0x07), later).unwrap();
+    assert!(opened.evicted.is_empty(), "expiry is not an eviction");
+    assert_eq!(store.user_family_count(&[0x07; 16]), 1);
+    assert_eq!(store.family_count(), 1);
 }
 
 #[test]
@@ -251,4 +316,123 @@ fn family_constants_are_pinned() {
     assert_eq!(MAX_ADMISSIONS_PER_FAMILY, 64);
     assert_eq!(SESSION_IDLE_TTL_NS, 15 * ns::MINUTE);
     assert_eq!(SESSION_ABSOLUTE_TTL_NS, 8 * ns::HOUR);
+}
+
+#[test]
+fn a_full_node_still_replaces_the_users_own_idle_family() {
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 1,
+        max_per_node: 1,
+        ..FamilyLimits::default()
+    });
+    let first = store.open_family(new_family(0x07), NOW).unwrap();
+    let second = store
+        .open_family(new_family(0x07), NOW + ACTIVE_WINDOW_NS + 1)
+        .unwrap();
+    assert_eq!(second.evicted, vec![first.internal_identity]);
+    assert_eq!(store.family_count(), 1);
+    assert!(store.snapshot_for_handle(&first.handle).is_none());
+}
+
+/// A login that fails must have evicted nothing: its evicted ids would be
+/// lost. Another user keeps asking for the only node slot meanwhile.
+#[test]
+fn a_refused_login_never_loses_an_evicted_family() {
+    for round in 0..500 {
+        let store = SessionFamilyStore::with_limits(FamilyLimits {
+            max_per_user: 1,
+            max_per_node: 1,
+            ..FamilyLimits::default()
+        });
+        let old = store.open_family(new_family(0x07), NOW).unwrap();
+        let done = AtomicBool::new(false);
+        let barrier = Barrier::new(2);
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                while !done.load(Ordering::Acquire) {
+                    if store.open_family(new_family(0x08), NOW).is_ok() {
+                        break;
+                    }
+                }
+            });
+            barrier.wait();
+            let result = store.open_family(new_family(0x07), NOW + ACTIVE_WINDOW_NS + 1);
+            done.store(true, Ordering::Release);
+            result
+        });
+        match result {
+            Ok(opened) => assert_eq!(opened.evicted, vec![old.internal_identity]),
+            Err(error) => assert!(
+                store.snapshot_for_handle(&old.handle).is_some(),
+                "round {round}: {error} after the idle family was evicted"
+            ),
+        }
+    }
+}
+
+/// Binds a connection to `handle` and records what it is told.
+fn watch(store: &SessionFamilyStore, handle: &SessionHandle) -> Arc<Mutex<Vec<Detach>>> {
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    assert!(store.bind_connection(handle, move |detach| sink.lock().unwrap().push(detach)));
+    told
+}
+
+/// Records the families the expiry hook is run for.
+fn watch_expiry(store: &SessionFamilyStore) -> Arc<Mutex<Vec<SessionIdentity>>> {
+    let expired = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&expired);
+    store.set_expiry_hook(move |identity| sink.lock().unwrap().push(*identity));
+    expired
+}
+
+#[test]
+fn the_connection_of_an_evicted_family_is_told() {
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 1,
+        ..FamilyLimits::default()
+    });
+    let expired = watch_expiry(&store);
+    let first = store.open_family(new_family(0x07), NOW).unwrap();
+    let told = watch(&store, &first.handle);
+
+    let second = store
+        .open_family(new_family(0x07), NOW + ACTIVE_WINDOW_NS)
+        .unwrap();
+
+    assert_eq!(second.evicted, vec![first.internal_identity]);
+    assert_eq!(*told.lock().unwrap(), vec![Detach::Ended]);
+    assert!(expired.lock().unwrap().is_empty(), "eviction is not expiry");
+}
+
+#[test]
+fn an_expired_family_is_ended_by_the_sweep() {
+    let store = SessionFamilyStore::new();
+    let expired = watch_expiry(&store);
+    let opened = store.open_family(new_family(0x01), NOW).unwrap();
+    let told = watch(&store, &opened.handle);
+
+    assert_eq!(store.gc_expired(NOW + SESSION_IDLE_TTL_NS + 1), 1);
+
+    assert_eq!(*told.lock().unwrap(), vec![Detach::Ended]);
+    assert_eq!(*expired.lock().unwrap(), vec![opened.internal_identity]);
+}
+
+#[test]
+fn an_expired_family_is_ended_by_a_login_at_the_cap() {
+    let store = SessionFamilyStore::with_limits(FamilyLimits {
+        max_per_user: 1,
+        ..FamilyLimits::default()
+    });
+    let expired = watch_expiry(&store);
+    let first = store.open_family(new_family(0x07), NOW).unwrap();
+    let told = watch(&store, &first.handle);
+
+    store
+        .open_family(new_family(0x07), NOW + SESSION_IDLE_TTL_NS + 1)
+        .unwrap();
+
+    assert_eq!(*told.lock().unwrap(), vec![Detach::Ended]);
+    assert_eq!(*expired.lock().unwrap(), vec![first.internal_identity]);
 }

@@ -1,17 +1,14 @@
 //! Drift-proof oracles for the step-7 reply family the typed reply carrier
 //! now carries: the two nested changes-since payloads and the six
-//! schema-migration reply DTOs. For every type the NAMED bytes are pinned
-//! byte-exact (the historical hand-built reply projection: bin checksums
-//! through the checksum32 adapter, PascalCase op names, preserved omissions;
-//! the plan predecessor is the derived array-checksum map in both modes) and
-//! the NUMERIC bytes are
-//! pinned byte-exact (declaration-index field maps with skip holes,
-//! checksums as arrays of 32 bytes, bare enum ids). Numeric and named map
-//! headers both count WRITTEN entries only: the plan payload writes 6
-//! entries (protocol_version, migration, checksum, predecessor, operations,
-//! warnings) with the optional tail skipped, hence 0x86. These tests back the
-//! ledger's plain-struct drift-proof classifications for the eight
-//! formerly pending step-7 shard rows.
+//! schema-migration reply DTOs. For every type the NUMERIC bytes are pinned
+//! byte-exact (declaration-index field maps with skip holes, checksums as
+//! arrays of 32 bytes, bare enum ids). Numeric map headers count WRITTEN
+//! entries only: the plan payload writes 6 entries (protocol_version,
+//! migration, checksum, predecessor, operations, warnings) with the optional
+//! tail skipped, hence 0x86. The `*_NAMED` constants are frozen string-keyed
+//! frames (bin checksums) that the numeric wire refuses. These tests back the
+//! ledger's plain-struct drift-proof classifications for the eight formerly
+//! pending step-7 shard rows.
 
 use std::str::FromStr;
 
@@ -61,6 +58,7 @@ fn sample_event() -> ChangesSinceEvent {
 
 fn sample_change() -> ChangesSinceRecordChange {
     ChangesSinceRecordChange {
+        incarnation: None,
         table: String::from("t"),
         key: vec![1, 2],
         op: ChangeOpKind::Put,
@@ -185,13 +183,8 @@ fn sample_planned() -> SchemaMigrationPlannedOperation {
 }
 
 #[test]
-fn applied_entry_named_bytes_are_unchanged_and_numeric_checksum_is_an_array() {
+fn applied_entry_numeric_checksum_is_an_array() {
     let entry = sample_entry();
-    assert_eq!(rmp_serde::to_vec_named(&entry).unwrap(), ENTRY_NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationAppliedEntry>(ENTRY_NAMED).unwrap(),
-        entry
-    );
     assert_eq!(wire_encode(&entry).unwrap(), ENTRY_NUMERIC);
     assert_eq!(
         wire_decode::<SchemaMigrationAppliedEntry>(ENTRY_NUMERIC).unwrap(),
@@ -387,13 +380,8 @@ fn sample_plan() -> SchemaMigrationPlanResult {
 }
 
 #[test]
-fn apply_result_named_checksum_is_bin_and_numeric_checksum_is_an_array() {
+fn apply_result_numeric_checksum_is_an_array() {
     let apply = sample_apply();
-    assert_eq!(rmp_serde::to_vec_named(&apply).unwrap(), APPLY_NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationApplyResult>(APPLY_NAMED).unwrap(),
-        apply
-    );
     assert_eq!(wire_encode(&apply).unwrap(), APPLY_NUMERIC);
     assert_eq!(
         wire_decode::<SchemaMigrationApplyResult>(APPLY_NUMERIC).unwrap(),
@@ -417,13 +405,8 @@ fn status_result_named_projection_is_unchanged_and_numeric_omits_optionals() {
 }
 
 #[test]
-fn plan_result_named_and_numeric_predecessor_checksum_is_the_array_map() {
+fn plan_result_numeric_checksums_are_arrays() {
     let plan = sample_plan();
-    assert_eq!(rmp_serde::to_vec_named(&plan).unwrap(), PLAN_NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationPlanResult>(PLAN_NAMED).unwrap(),
-        plan
-    );
     assert_eq!(wire_encode(&plan).unwrap(), PLAN_NUMERIC);
     assert_eq!(
         wire_decode::<SchemaMigrationPlanResult>(PLAN_NUMERIC).unwrap(),
@@ -439,20 +422,27 @@ fn migration_reply_numeric_frames_refuse_named_bytes() {
 }
 
 #[test]
-fn apply_result_checksum_keeps_exact_bytes_in_both_modes() {
+fn apply_result_checksum_encodes_as_an_array_and_bin_still_decodes() {
     let mut apply = sample_apply();
     apply.checksum = [7; 32];
-    let named = rmp_serde::to_vec_named(&apply).unwrap();
-    let pos = named
-        .windows(2)
-        .position(|window| window == [0xc4, 0x20])
-        .expect("named checksum is bin8 with 32 bytes");
-    assert_eq!(&named[pos + 2..pos + 34], &[7u8; 32][..]);
-    let decoded: SchemaMigrationApplyResult = rmp_serde::from_slice(&named).unwrap();
-    assert_eq!(decoded.checksum, [7; 32]);
     let numeric = wire_encode(&apply).unwrap();
+    let mut array = vec![0xdc, 0x00, 0x20];
+    array.extend_from_slice(&[7u8; 32]);
+    let pos = numeric
+        .windows(array.len())
+        .position(|window| window == array)
+        .expect("numeric checksum is an array of 32 bytes");
     assert_eq!(
         wire_decode::<SchemaMigrationApplyResult>(&numeric).unwrap(),
+        apply
+    );
+
+    let mut bin = numeric[..pos].to_vec();
+    bin.extend_from_slice(&[0xc4, 0x20]);
+    bin.extend_from_slice(&[7u8; 32]);
+    bin.extend_from_slice(&numeric[pos + array.len()..]);
+    assert_eq!(
+        wire_decode::<SchemaMigrationApplyResult>(&bin).unwrap(),
         apply
     );
 }

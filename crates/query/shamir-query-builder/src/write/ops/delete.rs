@@ -10,7 +10,7 @@ use shamir_query_types::TableRef;
 
 use std::rc::Rc;
 
-use crate::dict::{self, FieldResolver};
+use crate::dict::{self, require_detached, Detached, FieldResolver};
 use crate::write::builder_error::BuilderError;
 
 /// Builder for [`DeleteOp`].
@@ -110,8 +110,23 @@ impl Delete {
             .unwrap_or_default()
     }
 
+    /// The same builder over a [`Detached`] scope, for a caller that declares
+    /// the repository itself.
+    pub(crate) fn detached(mut self) -> Self {
+        self.scope = self
+            .scope
+            .map(|scope| Rc::new(Detached(scope)) as Rc<dyn FieldResolver>);
+        self
+    }
+
     /// Consume the builder and produce the wire DTO.
+    ///
+    /// Refuses without a WHERE clause, or when the bound scope declares a
+    /// repository (use [`crate::batch::Batch::try_delete`]).
     pub fn build(self) -> Result<DeleteOp, BuilderError> {
+        if let Some(scope) = &self.scope {
+            require_detached(&**scope)?;
+        }
         Ok(DeleteOp {
             delete_from: self.table_ref,
             where_clause: self.where_clause.ok_or(BuilderError::MissingWhereClause)?,

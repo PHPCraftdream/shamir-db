@@ -31,7 +31,9 @@ mod bootstrap_stdin;
 #[path = "../shell/mod.rs"]
 mod shell;
 
-use std::path::PathBuf;
+use shamir_types::core::own_frame::on_heap;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use zeroize::Zeroizing;
@@ -41,8 +43,12 @@ use shamir_server::backup::BackupError as Failure;
 use shamir_server::config::Config;
 use shamir_server::doctor;
 use shamir_server::logging::sink_mode_for;
+use shamir_server::offline_access::OfflineAccess;
+use shamir_server::quarantine_release::ReleaseError;
 use shamir_server::server::{BootstrapMode, Cli, Subcmd};
 use shamir_server::service::ServiceAction;
+
+use crate::shell::terminal::{secret, SecretSource};
 
 fn bootstrap_argv_warning_needed(argv_password: &Option<String>) -> bool {
     argv_password.is_some()
@@ -71,6 +77,27 @@ fn bootstrap_mode(
             token_path,
         }
     }
+}
+
+/// The new password of a released account: a hidden prompt, asked twice, on
+/// a terminal; else one line of stdin. Never argv, never logged.
+fn read_new_password(user: &str) -> Result<Zeroizing<Vec<u8>>, ReleaseError> {
+    let terminal = secret::os_terminal();
+    let mut stderr = std::io::stderr();
+    let mut read = |source: SecretSource| {
+        secret::read_secret_with_writer(source, terminal, &mut stderr)
+            .map_err(|_| ReleaseError::NewPassword("could not be read"))
+    };
+    if !std::io::stdin().is_terminal() {
+        return read(SecretSource::Stdin);
+    }
+    eprintln!("new password for {user}");
+    let first = read(SecretSource::Prompt)?;
+    eprintln!("repeat the new password");
+    if *read(SecretSource::Prompt)? != *first {
+        return Err(ReleaseError::NewPassword("entries differ"));
+    }
+    Ok(first)
 }
 
 fn main() -> std::process::ExitCode {
@@ -141,6 +168,7 @@ fn run_main() -> anyhow::Result<u8> {
                 );
             }
         }
+        let _access = enter_data_dir(cli.command.as_ref(), &mut config)?;
         shamir_server::migrate::run(&config, args)?;
         return Ok(0);
     }
@@ -165,7 +193,8 @@ fn run_main() -> anyhow::Result<u8> {
     // panicking owner never consumes it), so the OS keeps the lock until the
     // process exits.
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rt.block_on(run_async(cli))
+        // The Windows main thread has 1 MiB: build the server future apart.
+        rt.block_on(on_heap(|| run_async(cli)))
     })) {
         Ok(result) => result,
         Err(_panic) => {
@@ -193,6 +222,43 @@ fn run_main() -> anyhow::Result<u8> {
         rt.shutdown_timeout(shamir_server::runtime::EXIT_RUNTIME_SHUTDOWN_TIMEOUT);
     }
     result.map(|(code, _)| code)
+}
+
+/// Root's rights (Unix) or unchecked reparse points (Windows) end here for a
+/// command that works in a data directory. It then gets the path that was
+/// checked, never the one that was asked for.
+fn enter_data_dir(command: Option<&Subcmd>, config: &mut Config) -> anyhow::Result<OfflineAccess> {
+    let access = shamir_server::offline_access::enter_for_command(command, &config.data_dir)?;
+    if let Some(notice) = access.notice() {
+        eprintln!("{notice}");
+    }
+    // `logical-import` checked its `--target`, not the configured directory.
+    let import = matches!(command, Some(Subcmd::LogicalImport(_)));
+    if let Some(checked) = access.path().filter(|_| !import) {
+        // A log file inside the data directory keeps being inside it.
+        let asked = shamir_server::service::absolute(&config.data_dir)?;
+        if let Some(log) = config.logging.file.clone().map(PathBuf::from) {
+            if let Some(name) = log
+                .file_name()
+                .filter(|_| log.parent() == Some(asked.as_path()))
+            {
+                config.logging.file = checked.join(name).to_str().map(str::to_owned);
+            }
+        }
+        config.data_dir = checked.to_path_buf();
+    }
+    Ok(access)
+}
+
+/// A file refused under the identity of the data's owner says what it needs.
+fn explained<T, E>(result: Result<T, E>, access: &OfflineAccess) -> anyhow::Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    result.map_err(|error| match access.rights_hint() {
+        Some(hint) => anyhow::Error::new(error).context(hint),
+        None => error.into(),
+    })
 }
 
 /// Fixed usage line for the standalone `backup-verify` command (stderr; the
@@ -316,10 +382,13 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
     let offline = match cli.command {
         Some(
             Subcmd::Restore { .. }
+            | Subcmd::ReleaseQuarantine { .. }
+            | Subcmd::RecoverSuperuser { .. }
             | Subcmd::Backup { .. }
             | Subcmd::LogicalExport(_)
             | Subcmd::LogicalImport(_)
             | Subcmd::ReplicationSeedExport { .. }
+            | Subcmd::ReplicationSeedHolds { .. }
             | Subcmd::ReplicationSeedInstall { .. }
             | Subcmd::ReplicationSeedVerify { .. }
             | Subcmd::AccessTree { .. }
@@ -341,14 +410,20 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
         sink_mode_for(offline),
     )?;
 
+    // Before any command opens the data directory.
+    let access = enter_data_dir(cli.command.as_ref(), &mut config)?;
+
     // Subcommand dispatch — `backup` / `access-tree` exit without booting
     // the server.
     match cli.command {
-        Some(Subcmd::LogicalExport(args)) => {
+        Some(Subcmd::LogicalExport(mut args)) => {
+            if let Some(checked) = access.output() {
+                args.output = checked.to_path_buf();
+            }
             let cancel = tokio_util::sync::CancellationToken::new();
-            let operation =
-                shamir_server::logical_dump::export(&config.data_dir, &args, cancel.clone());
-            tokio::pin!(operation);
+            let mut operation = on_heap(|| {
+                shamir_server::logical_dump::export(&config.data_dir, &args, cancel.clone())
+            });
             let report = tokio::select! {
                 result = &mut operation => result?,
                 signal = tokio::signal::ctrl_c() => {
@@ -364,10 +439,13 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             );
             return Ok((0, false));
         }
-        Some(Subcmd::LogicalImport(args)) => {
+        Some(Subcmd::LogicalImport(mut args)) => {
+            if let Some(checked) = access.path() {
+                args.target = checked.to_path_buf();
+            }
             let cancel = tokio_util::sync::CancellationToken::new();
-            let operation = shamir_server::logical_import::import(args, cancel.clone());
-            tokio::pin!(operation);
+            let mut operation =
+                on_heap(|| shamir_server::logical_import::import(args, cancel.clone()));
             let report = tokio::select! {
                 result = &mut operation => result?,
                 signal = tokio::signal::ctrl_c() => {
@@ -377,11 +455,13 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                     operation.await?
                 }
             };
+            access.finish()?;
             println!(
-                "logical-import {} published: {} items, {} bytes{}",
+                "logical-import {} published: {} items, {} bytes, access settings [{}]{}",
                 report.database,
                 report.items,
                 report.bytes,
+                report.access_settings.join(", "),
                 if report.published {
                     ""
                 } else {
@@ -390,10 +470,51 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             );
             return Ok((0, false));
         }
-        Some(Subcmd::ReplicationSeedExport { db, repo, out }) => {
-            let digest =
-                shamir_server::replication_seed::export(&config.data_dir, &db, &repo, &out).await?;
+        Some(Subcmd::ReplicationSeedExport {
+            db,
+            repo,
+            out,
+            hold_hours,
+        }) => {
+            let out = access.output().map_or(out, Path::to_path_buf);
+            let digest = on_heap(|| {
+                shamir_server::replication_seed::export(
+                    &config.data_dir,
+                    &db,
+                    &repo,
+                    &out,
+                    hold_hours,
+                )
+            })
+            .await?;
             println!("manifest sha256: {digest}");
+            println!("journal hold: {hold_hours} h");
+            return Ok((0, false));
+        }
+        Some(Subcmd::ReplicationSeedHolds { db, repo, release }) => {
+            let holds = on_heap(|| {
+                shamir_server::offline_access::journal_holds(
+                    &config.data_dir,
+                    &db,
+                    &repo,
+                    release.as_deref(),
+                )
+            })
+            .await?;
+            let now = shamir_db::engine::repo::SeedHold::now_ms();
+            for hold in &holds {
+                let owner = hold.follower.as_ref().map_or_else(
+                    || "export".to_owned(),
+                    |follower| format!("follower {:?} of {:?}", follower.node_id, follower.user),
+                );
+                println!(
+                    "hold {}: {owner}, from version {}, expires in {} s",
+                    hold.id,
+                    hold.floor,
+                    hold.expires_at_ms.saturating_sub(now) / 1000
+                );
+            }
+            println!("journal holds: {}", holds.len());
             return Ok((0, false));
         }
         Some(Subcmd::ReplicationSeedInstall {
@@ -403,14 +524,16 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             manifest_digest,
             subscription,
         }) => {
-            let receipt = shamir_server::replication_seed::install_subscription(
-                &config.data_dir,
-                &db,
-                &repo,
-                &artifact,
-                &manifest_digest,
-                &subscription,
-            )
+            let receipt = on_heap(|| {
+                shamir_server::replication_seed::install_subscription(
+                    &config.data_dir,
+                    &db,
+                    &repo,
+                    &artifact,
+                    &manifest_digest,
+                    &subscription,
+                )
+            })
             .await?;
             println!("installed manifest sha256: {}", receipt.artifact_digest);
             return Ok((0, false));
@@ -432,7 +555,8 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::Backup { to }) => {
-            let report = backup::backup(&config.data_dir, &to)?;
+            let to = access.output().map_or(to, Path::to_path_buf);
+            let report = explained(backup::backup(&config.data_dir, &to), &access)?;
             println!(
                 "backup ok: {} files, {} bytes → {}",
                 report.files_copied,
@@ -443,13 +567,23 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
             return Ok((0, false));
         }
         Some(Subcmd::Restore { from, force }) => {
-            let report = shamir_server::restore::restore(&from, &config.data_dir, force)?;
+            let restored =
+                shamir_server::restore::restore_with_record(&from, &config.data_dir, force);
+            let (report, unrecorded) = explained(restored, &access)?;
+            if let Some(why) = unrecorded {
+                eprintln!("warning: the restore is not in the server audit log: {why}");
+            }
+            access.finish()?;
             println!(
-                "restore ok: {} files, {} bytes restored → {}, {} user(s) had tickets invalidated",
+                "restore ok: {} files, {} bytes restored → {}, {} user(s) had sessions invalidated",
                 report.files_restored,
                 report.bytes_restored,
                 config.data_dir.display(),
                 report.users_invalidated
+            );
+            println!(
+                "restored credentials are quarantined — release each account with \
+                 `release-quarantine` (it asks for a new password) before it can log in"
             );
             if let Some(pre) = &report.pre_restore_backup {
                 println!(
@@ -457,6 +591,47 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                     pre.display()
                 );
             }
+            return Ok((0, false));
+        }
+        Some(Subcmd::ReleaseQuarantine { user, actor }) => {
+            let prompt_user = user.clone();
+            let report = shamir_server::quarantine_release::run(
+                &config.data_dir,
+                &shamir_server::quarantine_release::QuarantineReleaseArgs { user, actor },
+                &config.kdf_defaults,
+                || read_new_password(&prompt_user),
+            )?;
+            println!(
+                "quarantine release ok: {} → {}",
+                report.user,
+                if report.released {
+                    "new password set; authentication keys are revoked and must be enrolled again"
+                } else {
+                    "already released"
+                }
+            );
+            return Ok((0, false));
+        }
+        Some(Subcmd::RecoverSuperuser { user, actor }) => {
+            let report = shamir_server::superuser_recovery::run(
+                &config.data_dir,
+                &shamir_server::superuser_recovery::SuperuserRecoveryArgs { user, actor },
+                &config.kdf_defaults,
+                shamir_server::superuser_recovery::process_is_privileged,
+            )?;
+            println!(
+                "superuser recovery ok: {}, {} authentication key(s) revoked",
+                report.user, report.revoked_keys
+            );
+            println!(
+                "one-time token (shown only now, valid 24 hours): {}",
+                report.token.as_str()
+            );
+            println!(
+                "start the server, log in as {} with the token as the password and set a new \
+                 password (the old password is the token)",
+                report.user
+            );
             return Ok((0, false));
         }
         Some(Subcmd::AccessTree {
@@ -477,7 +652,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                 user,
                 password,
             };
-            shamir_server::access_tree::run(&config, &args).await?;
+            on_heap(|| shamir_server::access_tree::run(&config, &args)).await?;
             return Ok((0, false));
         }
         Some(Subcmd::Service { action }) => {
@@ -510,7 +685,7 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
                 pretty,
                 json,
             };
-            shamir_server::doctor::run(&config, &args).await?;
+            on_heap(|| shamir_server::doctor::run(&config, &args)).await?;
             return Ok((0, false));
         }
         Some(Subcmd::FormatMigrate(_)) => {
@@ -581,12 +756,14 @@ async fn run_async(cli: Cli) -> anyhow::Result<(u8, bool)> {
     // exit. The runtime is dropped normally after `serve` returned — which is
     // why `serve` waits for the scheduled-backup worker and keeps the
     // single-instance data-directory lock until that worker finished.
-    shamir_server::runtime::serve(
-        config,
-        bootstrap,
-        shamir_server::runtime::foreground_shutdown(),
-        shamir_server::runtime::notify_ready,
-    )
+    on_heap(|| {
+        shamir_server::runtime::serve(
+            config,
+            bootstrap,
+            shamir_server::runtime::foreground_shutdown(),
+            shamir_server::runtime::notify_ready,
+        )
+    })
     .await
     // The bool is the report's abnormality, surfaced for the bounded runtime
     // shutdown decision in `main`.

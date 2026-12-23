@@ -11,7 +11,7 @@ use std::sync::Arc;
 use futures::future::join_all;
 use futures::poll;
 use shamir_collections::{new_map, TMap};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::doc;
@@ -72,6 +72,7 @@ fn dml_row(fields: Vec<(&str, DVal)>) -> QueryRecord {
 }
 
 use crate::client::LifecycleHooks;
+use crate::client::TestRequestFrame;
 use crate::Client;
 
 /// The dictionary incarnation the fixture replies are fenced on.
@@ -133,7 +134,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
             let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
                 .await
                 .unwrap();
-            let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+            let env = TestRequestFrame::from_msgpack(&frame).unwrap();
             let req: DbRequest = wire_decode(&env.req).unwrap();
             let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute")
@@ -190,7 +191,7 @@ async fn rv_client_2b10814d_real_touch_count_mismatch_caches_nothing() {
         let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
             .await
             .unwrap();
-        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let env = TestRequestFrame::from_msgpack(&frame).unwrap();
         // §B.4 fail-closed: the reply carries TWO ids for ONE requested
         // name — a count mismatch is refused and nothing is cached.
         let mut result = QueryResult::default();
@@ -269,7 +270,7 @@ async fn rv_client_3594376f_real_sparse_touch_does_not_advance_refresh_cursor() 
             let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
                 .await
                 .unwrap();
-            let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+            let env = TestRequestFrame::from_msgpack(&frame).unwrap();
             let req: DbRequest = wire_decode(&env.req).unwrap();
             let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute")
@@ -369,7 +370,7 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
         let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
             .await
             .unwrap();
-        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let env = TestRequestFrame::from_msgpack(&frame).unwrap();
         let req: DbRequest = wire_decode(&env.req).unwrap();
         let DbRequest::Execute { .. } = req else {
             panic!("expected Execute")
@@ -462,7 +463,7 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
         let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
             .await
             .unwrap();
-        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let env = TestRequestFrame::from_msgpack(&frame).unwrap();
         let req: DbRequest = wire_decode(&env.req).unwrap();
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
@@ -553,7 +554,7 @@ async fn rv_client_caller_id_onconflict_preserves_encoding_without_touch() {
         let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
             .await
             .unwrap();
-        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let env = TestRequestFrame::from_msgpack(&frame).unwrap();
         let req: DbRequest = wire_decode(&env.req).unwrap();
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
@@ -640,7 +641,7 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
                 Ok(f) => f,
                 Err(_) => break, // client dropped — connection over
             };
-            let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+            let env = TestRequestFrame::from_msgpack(&frame).expect("request envelope");
             let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
             let DbRequest::Execute { batch, .. } = &req else {
                 panic!("emulated server: unexpected request {req:?}");
@@ -739,7 +740,7 @@ async fn refresh_with_wrong_reply_incarnation_is_typed_protocol_error() {
         let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
             .await
             .unwrap();
-        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let env = TestRequestFrame::from_msgpack(&frame).unwrap();
         let req: DbRequest = wire_decode(&env.req).unwrap();
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
@@ -825,7 +826,7 @@ async fn touch_with_wrong_reply_incarnation_is_typed_protocol_error() {
         let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
             .await
             .unwrap();
-        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let env = TestRequestFrame::from_msgpack(&frame).unwrap();
         let req: DbRequest = wire_decode(&env.req).unwrap();
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")

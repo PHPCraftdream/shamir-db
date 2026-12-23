@@ -22,7 +22,6 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::QueryResult;
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbResponse;
 
 use crate::byte_budget::{run_with_guard_slot, take_stashed_serialized_response};
@@ -132,6 +131,7 @@ async fn hold_granted_activation(
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
+            liveness: None,
         },
         &mut response,
     )
@@ -151,20 +151,13 @@ async fn ack_at_the_exact_measured_limit_is_accepted_gate_released_slot_stays() 
     let (final_response, mut activation, encoded) = hold_granted_activation(&db, &conn).await;
     let limit = encoded.len();
     run_with_guard_slot(with_projected_reply_slot(|| async {
-        let refusal = finalize_reply(
-            &final_response,
-            Some(&mut activation),
-            BodyCodec::Numeric,
-            false,
-            limit,
-            None,
-        );
+        let refusal = finalize_reply(&final_response, Some(&mut activation), false, limit, None);
         assert!(
             refusal.is_none(),
             "a cap exactly equal to the measured length accepts the ack"
         );
-        let stashed = take_stashed_serialized_response(BodyCodec::Numeric)
-            .expect("the accepted ack is stashed for the writer");
+        let stashed =
+            take_stashed_serialized_response().expect("the accepted ack is stashed for the writer");
         assert_eq!(
             stashed, encoded,
             "the stashed bytes are exactly the measured reply"
@@ -206,26 +199,18 @@ async fn ack_one_byte_over_the_measured_limit_refuses_and_cleans_every_reservati
     );
     let limit = encoded.len() - 1;
     run_with_guard_slot(with_projected_reply_slot(|| async {
-        let refusal = finalize_reply(
-            &final_response,
-            Some(&mut activation),
-            BodyCodec::Numeric,
-            false,
-            limit,
-            None,
-        );
+        let refusal = finalize_reply(&final_response, Some(&mut activation), false, limit, None);
         let Some(DbResponse::Error { fault }) = refusal else {
             panic!("a cap one byte below the measured length refuses the ack");
         };
         let (code, _) = crate::db_handler::db_fault_parts(&fault);
         assert_eq!(code, "result_too_large");
         assert!(
-            take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
+            take_stashed_serialized_response().is_none(),
             "the rejected payload is never stashed for emission"
         );
         assert!(
-            crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
-                .is_none(),
+            crate::db_handler::subscribe_handler::take_projected_reply().is_none(),
             "nothing is handed off to the reply assembly"
         );
     }))

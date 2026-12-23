@@ -47,7 +47,8 @@ import type { StrictReader } from '../../../primitives/reader.js';
 import type { WireWriter } from '../../../primitives/writer.js';
 import type { WireDictAdapter } from '../../adapter.js';
 import { FILTER_VALUE_ADAPTER } from '../c4e/filter-value.js';
-import { QUERY_VALUE_ADAPTER } from '../c4j/query-value.js';
+import { isQueryValueMap, QUERY_VALUE_ADAPTER } from '../c4j/query-value.js';
+import { writeGeneralDVal } from '../c4e/dval.js';
 
 /** Member ids of the flat `FieldRuleWire` wire form (declaration order). */
 const PATH = 0;
@@ -150,6 +151,11 @@ function writeIdPath(writer: WireWriter, value: unknown, what: string): void {
   }
 }
 
+/** Whether a literal holds a map at any depth. */
+function hasMap(value: unknown): boolean {
+  return Array.isArray(value) ? value.some(hasMap) : isQueryValueMap(value);
+}
+
 /** Read one option-slot value, or `null` at the numeric nil. */
 function readOption(reader: StrictReader, readPresent: () => unknown): unknown {
   if (reader.peekByte() === 0xc0) {
@@ -196,7 +202,11 @@ function writeMember(writer: WireWriter, id: number, value: unknown, budget: num
     case ONE_OF: {
       if (!Array.isArray(value)) throw new TypeError('FieldRuleDto: member "one_of" requires an array of QueryValue values');
       writer.writeArrayHeader(value.length);
-      for (const item of value) QUERY_VALUE_ADAPTER.write(writer, item, budget);
+      for (const item of value) {
+        // A map is a `DVal` map: BIN field-id keys, names are refused.
+        if (hasMap(item)) writeGeneralDVal(writer, item, 'FieldRuleDto.one_of');
+        else QUERY_VALUE_ADAPTER.write(writer, item, budget);
+      }
       return;
     }
     case DEFAULT:

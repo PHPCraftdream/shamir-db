@@ -58,6 +58,7 @@ fn make_config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -400,24 +401,24 @@ async fn v2_new_field_pre_touch_and_roundtrip() {
 }
 
 /// De-intern unknown-id refresh test: a second client with a COLD cache reads
-/// rows whose ids it has never seen. The `deintern_id_bytes` path calls
-/// `refresh_repo` to recover the names, and the result is correctly de-interned.
+/// rows whose ids it has never seen; naming refreshes the dictionary once.
 ///
 /// Setup:
-/// 1. Client A inserts a record with a new field ("refresh_field") via `execute_with_touch`.
-/// 2. Client B connects to the SAME server with a fresh (empty) interner cache.
-/// 3. Client B calls `execute_with_touch` for a SELECT (read-only); on v2 this
-///    sets `result_encoding = Id`. The response contains IdBytes rows with ids
-///    that Client B has never seen.
-/// 4. `deintern_id_bytes` fails attempt-1, calls `refresh_repo`, merges the
-///    delta, succeeds on attempt-2. Client B returns name-keyed records.
+/// 1. Client B connects BEFORE the repo exists: authorization delivers only the
+///    dictionaries of that moment, and naming reads them.
+/// 2. Client A creates the repo and inserts a record with a new field.
+/// 3. Client B reads with `execute_with_touch`: the id-keyed rows carry ids it
+///    has never seen, so it refreshes and returns name-keyed records.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn v2_deintern_unknown_id_refresh() {
     let temp = TempDir::new().expect("tempdir");
     let (handle, addr, password) = boot_server(&temp).await;
 
+    // Client B first, so that no dictionary of the repo reaches it.
+    let client_b = connect_client(addr, password.clone()).await;
+
     // Client A: mint a field and insert a record.
-    let client_a = connect_client(addr, password.clone()).await;
+    let client_a = connect_client(addr, password).await;
     provision_db_table(&client_a, "rfdb").await;
 
     assert!(
@@ -452,10 +453,11 @@ async fn v2_deintern_unknown_id_refresh() {
     client_a.close().await;
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    // Client B: fresh connection, EMPTY interner cache.
-    let client_b = connect_client(addr, password).await;
-
-    // Sanity: client B cache is cold for "refresh_field".
+    // Sanity: client B has neither a delivered nor a cached dictionary.
+    assert!(
+        client_b.repo_scope("rfdb", "main").is_none(),
+        "client B must hold no delivered dictionary"
+    );
     assert!(
         client_b
             .resolve_field("rfdb", "main", "refresh_field")
@@ -463,9 +465,7 @@ async fn v2_deintern_unknown_id_refresh() {
         "client B must start with empty cache"
     );
 
-    // Client B does a read-only execute_with_touch. The response is id-keyed
-    // (result_encoding = Id on v2). deintern_id_bytes will not find the ids
-    // in the empty cache, call refresh_repo, and succeed on retry.
+    // The ids of the reply are unknown to client B: one refresh names them.
     let mut rb = Batch::new();
     rb.id(2);
     rb.query("sel", Query::from("items").build().expect("query build"));

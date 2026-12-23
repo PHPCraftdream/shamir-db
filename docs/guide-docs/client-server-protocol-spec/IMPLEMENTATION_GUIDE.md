@@ -29,7 +29,7 @@ Operational details для имплементаторов сервера и кл
   server_ed25519_pub_previous: Option<bytes(32)>,
   server_ed25519_rotation_until_ns: Option<u64>,      // overlap window end (HIGH-5: блокирует повторный rotateServerIdentity)
   
-  // Resumption
+  // Ключ прежних билетов: хранится ради формата, билеты не выдаются и не принимаются
   ticket_key: bytes(32),
   ticket_key_previous: Option<bytes(32)>,
   ticket_key_rotated_at_ns: u64,
@@ -107,19 +107,6 @@ struct HandshakeState {
 ```
 GC каждые 5s: drop без proof в течение `HANDSHAKE_TIMEOUT` (typically 15-20s, см. AUTH §8 table). **NOT** hardcoded 10s — раньше было misaligned с handshake timeout, что dropping legitimate slow mobile клиентов до прихода proof.
 
-#### `consumed_counters: DashMap<(user_id, ticket_family_id), u64>` [NORMATIVE]
-last_consumed `family_counter` per ticket lineage (см. SESSION_RESUMPTION §6.2).
-
-**SYNCHRONOUS DURABLE persist** перед `resume_ok` reply — **не** batched. "Durable" =:
-- POSIX `fsync` после write
-- SQLite backend: `PRAGMA synchronous=FULL` + WAL + checkpoint OR `PRAGMA synchronous=EXTRA`
-- sled/redb/fjall: equivalent flush-and-sync
-- ext4: mount option `barrier=1` (default modern, проверять)
-- xfs/btrfs: equivalent write barriers
-- **Power-fail testing required** для valid implementation (release blocker per IMPLEMENTATION_GUIDE §11)
-
-См. SESSION_RESUMPTION §10.2 для motivation. **Not batched** потому что batched flush откатывает counter при crash → ticket replay window.
-
 #### `bootstrap_token_files: DashMap<path, expires_at_ns>`
 Tracking outstanding bootstrap token files для GC (см. §1.4).
 
@@ -179,7 +166,6 @@ parallelism = 1
 
 # Strict mode hardening (defaults для backward compat, для prod рекомендуется true)
 [strict]
-allow_browser_ticket_upgrade = true     # false = browser ticket НЕ может быть resumed в native
 disable_tofu_in_production = false      # true = клиенты MUST использовать out-of-band pin
 
 # Memory budgets [NORMATIVE]
@@ -187,12 +173,6 @@ disable_tofu_in_production = false      # true = клиенты MUST испол�
 per_session_mem_mb = 64
 max_total_session_mem_per_subnet_mb = 256
 max_connections_per_ip = 100
-
-# Resumption behavior
-[resumption]
-disable_plain_ticket_upgrade = false    # true = plain ticket НЕ может resume в TLS transport
-                                         # (мнемоника: plain → stronger transport blocked)
-                                         # false (default) = embedded handoff OK
 
 # Listeners — каждый со своим binding_mode policy
 [[listener]]
@@ -288,8 +268,7 @@ Server при старте **проверяет** и fails если:
 
 **Bootstrap on plain loopback не поддерживается в v1.** Bootstrap (§11 AUTH) требует `binding_mode == 0x01` (TLS exporter). Embedded deployment с plain TCP loopback должен:
 - (a) Поднять TLS listener временно для первого bootstrap, потом switch к plain, ИЛИ
-- (b) Использовать `--regen-bootstrap` flag через CLI с предзаготовленными credentials, ИЛИ
-- (c) Pre-provision admin user через CLI tool (не через wire protocol)
+- (b) При первом старте передать пароль администратора через `--bootstrap-password-stdin`: учётная запись создаётся локально, без обмена по сети
 
 Operational note: pure-plain embedded deployments — это explicit limitation v1. v1.1+ может добавить unix-socket-based bootstrap с file-permission-based authority.
 
@@ -323,21 +302,21 @@ Audit-line (одна запись на строку, no inner whitespace в prod
 
 **Auth lifecycle:** `auth_success` (sampled), `auth_failed` (rate-limited 1/мин per (subnet, user)), `auth_aborted` (sampled).
 
-**Bootstrap:** `bootstrap_used`, `bootstrap_regen`, `bootstrap_token_file_orphan_cleaned`.
+**Bootstrap:** `bootstrap_used`, `bootstrap_token_file_orphan_cleaned`.
 
 **Lockout:** `lockout_triggered`, `lockout_released`, `revoke_all_lockouts`.
 
 **User management:** `user_created`, `user_deleted`, `roles_changed`, `password_changed`, `kdf_params_upgraded`.
 
-**Sessions:** `kick_session`, `session_evicted{reason}`.
+**Sessions:** `session_evicted{reason}`.
 
-**Resumption:** `resumption_used` (sampled), `resumption_replay_detected` (always), `resumption_downgrade_blocked` (always).
+**Вход и переподключение:** `auth_success` и `auth_failed`; для входа по ключу и переподключения результат равен `key_login` и `reconnect`.
 
-**Rotation:** `rotate_server_identity`, `rotate_server_secret`, `rotate_ticket_key`, `rotate_audit_chain_key`.
+**Rotation:** `rotate_server_identity`, `rotate_server_secret`, `rotate_audit_chain_key`.
+
+**Офлайн-команды** (сервер остановлен, transport `offline`, записываются в `audit.log`): `recover_superuser`, `release_quarantine`, `restore`. Первые две пишут запись с `result: intent` до первого изменения и `result: ok` после.
 
 **Audit integrity:** `audit_chain_verify_failed` (startup truncation/tamper detection).
-
-**Revocation:** `revoke_user_tickets`, `revoke_all_tickets`.
 
 ### 3.3. HMAC chaining + truncation defence (NORMATIVE v1)
 
@@ -440,7 +419,7 @@ Out-of-band binary `shamir-audit-verify` читает `__system__/server_meta` (
 - `client_proof`, `server_signature`, `identity_sig`
 - `client_nonce`, `server_nonce`
 - `bootstrap_token`
-- `ticket` plain или wire format
+- держательский ключ и handle сессии
 
 ### 4.2. Allow-list
 
@@ -499,7 +478,7 @@ Trade-off: атакующий получает clean slate (50 attempts зано
 
 ### 5.4. DB users snapshot leaked
 
-1. Force re-auth всем: `revokeAllUserSessions` + `revokeAllTickets` (закрывает existing sessions, форсит SCRAM на всех)
+1. Force re-auth всем: `revokeAllUserSessions` (закрывает existing sessions, форсит SCRAM на всех)
 2. Out-of-band notification всем: смените пароль (через self-service §12.5 AUTH)
 3. Audit для potential data exfil
 4. Rate-limit increased temporarily
@@ -518,26 +497,103 @@ Trade-off: атакующий получает clean slate (50 attempts зано
 
 ### 5.6. Lost admin password
 
-`shamir-server --regen-bootstrap --confirm` (требует stop сервера + физический доступ + флаг + stdin confirmation phrase):
+Перезапуск с `--bootstrap-password-stdin` ничего не меняет: пока в каталоге есть
+хоть один superuser, bootstrap не создаёт и не переписывает учётные записи.
 
-1. Generate новый `bootstrap_token`, `superuser_ever_existed` остаётся `true`
-2. Output token per `bootstrap_token_output` config
-3. Audit event `bootstrap_regen`
-4. Restart → operator делает re-bootstrap для нового admin
-5. Operator manually удаляет старого locked-out admin (если есть)
+**Пока на сервере можно войти superuser'ом** (другая учётная запись или ключ
+входа самой этой учётной записи), остановка не нужна:
 
-### 5.7. Backup restore (counter rollback prevention) — MANDATORY
+- superuser создаёт новую учётную запись (`create_scram_user`) и выдаёт ей права
+  (`SetSuperuser`);
+- другой superuser может зарегистрировать ключ входа для учётной записи с
+  забытым паролем (вход не старше 5 минут, подпись новым ключом —
+  SESSION_RESUMPTION.md §3.1). Владелец снова входит по ключу, но забытый пароль
+  так не заменить: `changePassword` требует старый.
 
-При restore SystemStore из backup `consumed_counters` могут откатываться → ticket replay window. **Mandatory recovery step:**
+**Иначе — офлайн-команда `recover-superuser`** на машине с `data_dir`:
 
-1. Restore SystemStore из backup
-2. **Перед** start сервера: `shamir-server --revoke-all-tickets-on-start` flag
-3. Server при старте инвалидирует `ticket_key` (rotates без overlap, `ticket_key_previous = NULL`)
-4. Audit event `revoke_all_tickets{reason="backup_restore"}` записан
-5. Все клиенты делают full re-auth (~2с Argon2id, acceptable для recovery scenario)
-6. После — нормальная работа
+```
+# сервер остановлен; Unix — от root, Windows — из консоли с повышенными правами
+shamir-server --config <config> recover-superuser --user <name> [--actor <кто>]
+```
 
-Документировать в operations runbook: **"Любой backup restore SystemStore = mandatory revokeAllTickets"**.
+Условия, каждое проверяется до изменения учётной записи:
+
+- процесс работает от root (Unix, effective uid 0) или повышенного Administrator
+  (Windows); иначе отказ, и `data_dir` не меняется ни на байт;
+- сервер остановлен (та же instance-блокировка `data_dir`, что у сервера);
+- названная учётная запись существует, это superuser, и это не отключённая
+  импортированная запись.
+
+**С чьими правами идёт работа.** Каталог данных принадлежит служебной учётной
+записи, и она управляет всеми именами в нём, поэтому с правами root команда в
+нём не работает:
+
+- Unix: сразу после проверки прав и до открытия или создания чего-либо процесс
+  безвозвратно переходит на владельца `users/` — его uid, основную и
+  дополнительные группы (для uid без записи в passwd — группа каталога). Если
+  `data_dir` и все каталоги в нём принадлежат root и изменить их может только
+  root, переходить не на кого. Отказ: `users/` — симлинк; `data_dir` и `users/`
+  принадлежат разным не-root учётным записям; `users/` принадлежит root, а
+  `data_dir` или любой каталог в нём принадлежит не root либо открыт на запись
+  не только root; каталог над `data_dir` принадлежит не root и не той учётной
+  записи. Путь разбирается один раз, команда работает по разрешённому пути.
+  Файлы, оставшиеся от root
+  (`.shamir.lock` или файлы хранилищ после офлайн-команд, запущенных от root),
+  дают «permission denied»: сначала `chown -R` на служебную учётную запись;
+- Windows: права не понижаются. Отказ, если reparse point (симлинк, junction)
+  — сам `data_dir` или есть где угодно внутри `users/`, `server_meta/` или `audit_checkpoint/`, или
+  это `.shamir.lock` либо файл `audit.log`; на время работы каталоги внутри
+  этих трёх нельзя переименовать или заменить. Ссылку, добавленную уже после
+  проверки, это не исключает.
+
+Остальные офлайн-команды с правами root / Administrator ведут себя так же:
+guide/07-operations.md, «Офлайн-команды, запущенные от root или Administrator».
+
+Что делает команда:
+
+- выпускает новый одноразовый bootstrap-токен и **один раз** печатает его в
+  stdout; в лог и в файл он не пишется, срок — 24 часа;
+- ставит токен паролем этой учётной записи, включает вход по паролю и снимает
+  карантин;
+- отзывает все ключи входа этой учётной записи и завершает её сессии;
+- не меняет остальные учётные записи;
+- пишет событие `recover_superuser` в аудит ключей каталога пользователей
+  (actor — значение `--actor`, по умолчанию `operator`) и в аудит сервера
+  `audit.log` (transport `offline`; actor и число отозванных ключей — в
+  details): запись `intent` до первого изменения, `ok` после. Цепочка аудита
+  проверяется раньше, чем команда трогает запись токена: не прошла — отказ.
+
+Дальше: запустить сервер и войти обычным SCRAM с токеном в роли пароля. Эта
+сессия может один раз задать собственный пароль (`changePassword`, старый пароль —
+токен; AUTH_PROTOCOL.md §11.2.5) или зарегистрировать ключ. Как и bootstrap-токен,
+новый токен перестаёт действовать после первого входа. Потерянный или
+просроченный токен выпускается повторным запуском команды.
+
+Ограничения:
+
+- запись о токене на сервере одна. Если неиспользованный и ещё не просроченный
+  токен принадлежит другой учётной записи, команда отказывает: войдите им или
+  дождитесь истечения срока. Просроченный чужой токен команда гасит так же, как
+  погасил бы следующий запуск сервера;
+- счётчики неудачных входов не сбрасываются: пара (подсеть, имя),
+  заблокированная после 50 отказов за час, остаётся заблокированной до часа.
+
+`.shamir.lock` — для сервера и всех офлайн-команд: только обычный файл. Симлинк
+или reparse point на его месте приводит к отказу; если у файла есть второе имя
+(hard link), блокировка берётся, но содержимое не переписывается.
+
+**Восстановить нельзя:** сам забытый пароль (сервер хранит только verifier) и
+отозванные ключи. Доступа нет совсем, если нет ни другого superuser'а, ни ключа,
+ни root/Administrator на машине с `data_dir`.
+
+### 5.7. Backup restore
+
+Сессии живут только в памяти, поэтому восстановление завершает их все и
+отдельного отзыва не требует. Учётные данные из backup попадают в карантин и
+**не становятся рабочими снова**: снятие карантина задаёт новый пароль, а ключи
+отзываются и регистрируются заново
+(`docs/guide-docs/guide/07-operations.md`).
 
 Аналогично — при disk corruption suspected, replication failover, OS reinstall с restored data dir.
 
@@ -554,9 +610,7 @@ Prometheus-style. Фактически отдаётся observability-listener-�
 - `shamir_lockouts_total`
 - `shamir_bootstrap_attempts_total{result}`
 - `shamir_session_created_total{transport}`
-- `shamir_session_evicted_total{reason, transport}` (logout|idle|max_age|kicked|max_sessions_lru|disconnect)
-  - **Note:** `disconnect` reason — после 5s grace окна без resumption (AUTH §7.7)
-- `shamir_resumption_used_total{result}` (ok|expired|invalid|downgrade_blocked|replay)
+- `shamir_session_evicted_total{reason, transport}` (idle|max_age|invalidated|max_sessions_lru|disconnect)
 - `shamir_frame_oversized_total{transport}`
 - `shamir_admin_command_total{command, result}`
 - `shamir_audit_chain_verify_failures_total`
@@ -566,7 +620,6 @@ Prometheus-style. Фактически отдаётся observability-listener-�
 
 - `shamir_auth_duration_seconds{transport}`
 - `shamir_handshake_state_lifetime_seconds`
-- `shamir_resumption_fsync_latency_seconds` — alert если p99 > 100ms (recommend NVMe или WAL group-commit)
 - `shamir_audit_log_append_latency_seconds`
 
 ### 6.3. Gauges
@@ -582,9 +635,7 @@ Prometheus-style. Фактически отдаётся observability-listener-�
 - Argon2 creation-gate refusals: `increase(shamir_argon2_busy_refusals_total[5m]) > 0` (user-creation derivations refused by the admission cap, permit-wait deadline, clock read failure or deadline-calculation failure; **ordinary login (proof verification) takes no Argon2 permit at all** — it runs no server-side password KDF; only the first bootstrap-token login rotates the credential (`handshake.rs:580-589`), and that rotation is ungated. Post-auth per-session in-flight-slot `server_busy` is not counted)
 - Identity rotation: `increase(shamir_admin_command_total{command="rotateServerIdentity"}[1h]) > 0`
 - Bootstrap usage anomaly: `shamir_bootstrap_attempts_total > 1`
-- Resumption downgrade: `rate(shamir_resumption_used_total{result="downgrade_blocked"}[5m]) > 0`
 - Audit chain corruption: `shamir_audit_chain_verify_failures_total > 0`
-- Resumption fsync slow: `histogram_quantile(0.99, shamir_resumption_fsync_latency_seconds) > 0.1` — рекомендация мигрировать на NVMe или включить WAL group-commit
 - TOFU consent usage in production: `rate(shamir_admin_command_total{command="accept_new_host"}[1h]) > 0` — если `disable_tofu_in_production = true`, должно быть 0
 - Clock skew: `abs(time() - shamir_last_observed_time) > 5` — manual `revokeAllTickets` recommended
 
@@ -707,10 +758,10 @@ run of the real crypto code, not hand-computed.
 integration suites (`tests/` dirs). The list below is the intended coverage;
 individual entries exist as dedicated integration tests where applicable:
 - Full TCP+TLS auth round-trip
-- Full WS native auth + resume
-- Browser path (binding_mode=0x02) auth + resume в same tier
-- Cross-transport same-tier resumption (TCP↔WS)
-- Anti-downgrade resumption rejection
+- Full WS native auth + reconnect
+- Browser path (binding_mode=0x02) auth + reconnect
+- Reconnect между TCP+TLS и native WS
+- Отказ в reconnect при другом `binding_mode` или Origin
 - Bootstrap: **✅ DONE** for `file:<path>` mode — token TTL (24h boot-time
   sweep) and file/record cleanup on first successful login are covered by
   `crates/server/shamir-server/tests/bootstrap_token_lifecycle_e2e.rs` (e2e) plus
@@ -741,7 +792,7 @@ NOT yet implemented in `shamir-connect`/`shamir-server` — `proptest` is curren
 a dev-dependency only of `shamir-tx`. Adding them is bounded scope (each is one
 proptest strategy) but out of scope for the test-vector task that produced this
 status update. Tracked as follow-up.
-- Anti-downgrade invariants: random ticket params + random session params, assert downgrade always rejected
+- Anti-downgrade invariants: random session bindings, assert смена `binding_mode` always rejected
 - Family isolation: random multi-device scenarios, assert no cross-family interference
 - AAD tampering: random byte mutations always rejected by GCM
 
@@ -764,7 +815,6 @@ Coverage that DOES exist today: RFC test vectors for the primitives
 handshake flows (§11.2).
 
 11.8. **Power-fail testing** для durability — 🔵 **ROADMAP.**
-- Resume → kill -9 server во время fsync → restart → assert ticket cannot replay
 - Test на target storage backend (SQLite/sled/redb/fjall)
 
 **Why deferred:** this requires a subprocess-kill harness (spawn a real server
@@ -875,7 +925,7 @@ Schemas очевидны из имени; semantic см. в AUTH_PROTOCOL §12, 
 
 - **AUTH_PROTOCOL.md** — нормативный протокол
 - **SECURITY_MODEL.md** — adversary model + threat coverage
-- **SESSION_RESUMPTION.md** — ticket protocol
+- **SESSION_RESUMPTION.md** — активация, подписанные запросы, переподключение
 - **TRANSPORT_TCP.md / TRANSPORT_WS.md** — transport bindings
 - **ADMIN_UI_HOSTING.md** — removal notice: no HTTP admin UI (observability listener and native clients instead)
 - **CLIENT_BROWSER.md** — browser SDK

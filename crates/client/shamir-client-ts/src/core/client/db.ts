@@ -150,6 +150,7 @@ export class Db {
         this.client.subscriptions,
         this.client,
         this.name,
+        this.client.pushNamer(this.name, request.queries[alias] as object),
       );
     }
     return { response, subs };
@@ -233,7 +234,7 @@ export class Tx {
   constructor(
     private readonly client: ShamirClient,
     private readonly db: string,
-    private readonly handle: number,
+    private readonly handle: number | bigint,
   ) {}
 
   private get ctx(): ExecCtx {

@@ -6,8 +6,11 @@
 //! The table-side [`TableResolver`] contract lives in
 //! `table::support::table_resolver` and is re-exported here.
 
+use crate::query::batch::authorized::registration_changed;
 use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::QueryResult;
+use crate::query::TableRef;
+use crate::table::TableManager;
 use shamir_engine_query::query::filter::read_budget::QueryMetrics;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::CallOp;
@@ -32,6 +35,22 @@ pub trait BatchResolver: TableResolver {
     /// Cross-repo guard upstream guarantees `repo_name` is well-defined
     /// for transactional batches.
     async fn resolve_repo(&self, repo_name: &str) -> DbResult<crate::tx::RepoCore>;
+
+    /// `false` when `table`, resolved for `table_ref`, is not of the
+    /// registration the batch was authorized against. Reads memory only.
+    fn name_still_authorized(&self, _table_ref: &TableRef, _table: &TableManager) -> bool {
+        true
+    }
+
+    /// Settles a name that moved: refused, unless the implementor can show the
+    /// actor is authorized for `table`.
+    async fn authorize_moved_name(
+        &self,
+        _table_ref: &TableRef,
+        _table: &TableManager,
+    ) -> Result<(), BatchError> {
+        Err(registration_changed())
+    }
 
     /// Optional catalogue metadata probe used to preflight table reads.
     /// `None` means the resolver cannot answer without resolving the table.

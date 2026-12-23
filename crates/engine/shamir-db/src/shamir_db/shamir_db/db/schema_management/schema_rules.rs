@@ -465,4 +465,11 @@ pub fn schema_validator_name(db: &str, repo: &str, table: &str) -> String {
     format!("__schema__/{}/{}/{}", db, repo, table)
 }
 
+/// `name` after its route moved from prefix `from` to `to` (`db/` or
+/// `db/repo/`); `None` for any other validator name.
+pub(crate) fn moved_schema_validator_name(name: &str, from: &str, to: &str) -> Option<String> {
+    let rest = name.strip_prefix("__schema__/")?.strip_prefix(from)?;
+    Some(format!("__schema__/{to}{rest}"))
+}
+
 // ── ShamirDb integration ────────────────────────────────────────────────

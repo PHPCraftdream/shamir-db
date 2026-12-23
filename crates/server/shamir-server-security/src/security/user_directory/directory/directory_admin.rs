@@ -38,6 +38,7 @@ impl FjallUserDirectory {
     /// Refuses with `Error::Encoding` (writing nothing) when the stored
     /// user_id is indexed under a different username (task #2193).
     pub fn remove(&self, username: &str) -> Result<bool> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let blob = match self.read_blob(username)? {
@@ -87,6 +88,7 @@ impl FjallUserDirectory {
         let projected = principal64(user_id);
         let pkey = projected.to_be_bytes();
 
+        fence.account(user_id);
         let mut batch = self.db.batch();
         batch.remove(&self.users, username.as_bytes());
         batch.remove(&self.user_id_index, &user_id[..]);
@@ -149,6 +151,7 @@ impl FjallUserDirectory {
     /// in the SAME critical section as the blob mutation — `read_modify_write`'s
     /// closure has no way to touch the counter.
     pub fn set_superuser(&self, username: &str, on: bool, now_ns: u64) -> Result<bool> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let blob = match self.read_blob(username)? {
@@ -169,20 +172,19 @@ impl FjallUserDirectory {
         }
 
         user.superuser = on;
-        user.credential_epoch = user.credential_epoch.saturating_add(1);
+        let old_epoch = user.credential_epoch;
+        user.credential_epoch = old_epoch.saturating_add(1);
         // Spec §12.6: privilege change must invalidate existing sessions.
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
         }
-        let new_bytes = rmp_serde::to_vec_named(&user)
-            .map_err(|e| Error::Encoding(format!("rmp encode: {e}")))?;
-        self.users
-            .insert(username.as_bytes(), new_bytes.as_slice())
-            .map_err(|e| Error::Encoding(format!("fjall: insert: {e}")))?;
+        if let Some(id) = user.user_id_array() {
+            fence.account(id);
+        }
+        let mut batch = self.db.batch();
+        self.stage_account(&mut batch, username, &user, old_epoch)?;
         // Spec §3.5 / §6.2: fsync before returning.
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
+        self.commit_batch(batch)?;
 
         if let Some(id) = user.user_id_array() {
             self.update_cache(&id, user.tickets_invalid_before_ns);
@@ -204,6 +206,7 @@ impl FjallUserDirectory {
     /// replicators is a perfectly normal state — nothing is gated on "how
     /// many are left".
     pub fn set_replicator(&self, username: &str, on: bool, now_ns: u64) -> Result<bool> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let blob = match self.read_blob(username)? {
@@ -218,24 +221,62 @@ impl FjallUserDirectory {
         }
 
         user.replicator = on;
-        user.credential_epoch = user.credential_epoch.saturating_add(1);
+        let old_epoch = user.credential_epoch;
+        user.credential_epoch = old_epoch.saturating_add(1);
         // Spec §12.6-style: privilege change must invalidate existing sessions.
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
         }
-        let new_bytes = rmp_serde::to_vec_named(&user)
-            .map_err(|e| Error::Encoding(format!("rmp encode: {e}")))?;
-        self.users
-            .insert(username.as_bytes(), new_bytes.as_slice())
-            .map_err(|e| Error::Encoding(format!("fjall: insert: {e}")))?;
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
+        if let Some(id) = user.user_id_array() {
+            fence.account(id);
+        }
+        let mut batch = self.db.batch();
+        self.stage_account(&mut batch, username, &user, old_epoch)?;
+        self.commit_batch(batch)?;
 
         if let Some(id) = user.user_id_array() {
             self.update_cache(&id, user.tickets_invalid_before_ns);
         }
         Ok(true)
+    }
+
+    /// Replace only the SCRAM verifier: neither the credential epoch nor the
+    /// ticket floor moves, so the session that just authenticated with the old
+    /// verifier stays valid. For the one-time bootstrap token; a password
+    /// change goes through `update_credentials`. A password the owner has
+    /// chosen is never replaced (checked under the write lock), so a late
+    /// token rotation cannot destroy it.
+    pub fn replace_verifier(&self, username: &str, verifier: &UserRecord) -> Result<()> {
+        self.read_modify_write(username, |user| {
+            if user.password_chosen {
+                return false;
+            }
+            user.set_verifier(verifier);
+            true
+        })
+        .map(|_| ())
+    }
+
+    /// Whether the current password was chosen by the account's owner (a
+    /// password change) or by an operator releasing a quarantine, as opposed
+    /// to the one the account was created with.
+    pub fn password_chosen(&self, username: &str) -> Result<bool> {
+        let blob = self.read_blob(username)?.ok_or(Error::UserNotFound)?;
+        let user: PersistedUser =
+            strict_decode_user(&blob).map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
+        Ok(user.password_chosen)
+    }
+
+    /// Names of every superuser account, sorted.
+    pub fn superuser_names(&self) -> Result<Vec<String>> {
+        let mut names: Vec<String> = self
+            .list_all()?
+            .into_iter()
+            .filter(|(_, state)| state.superuser)
+            .map(|(_, state)| state.username)
+            .collect();
+        names.sort_unstable();
+        Ok(names)
     }
 
     // ------------------------------------------------------------------

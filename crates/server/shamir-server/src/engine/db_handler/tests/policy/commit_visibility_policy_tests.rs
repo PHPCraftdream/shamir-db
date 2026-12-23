@@ -224,7 +224,7 @@ async fn pending_commit_consumes_handle_releases_snapshot_and_reconciles_over_wi
     assert_eq!(gate.visible_floor(), 0);
     assert!(
         matches!(send(&handler, &session, commit(handle, Some(STATUS))).await,
-        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest)
+        DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::TxNotFound)
     );
     lower.commit();
     assert!(matches!(
@@ -416,7 +416,7 @@ async fn invalid_commit_policy_consumes_owned_handle_but_version_and_owner_gates
             *query_version = 2;
         }
         assert!(matches!(send(&handler, &session, legacy).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::InvalidRequest));
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::UnsupportedQueryVersion));
         assert!(!gate.active_snapshots_empty());
         // Session::new leaves session_id zeroed; ownership is keyed by it.
         let mut stranger = Session::new(

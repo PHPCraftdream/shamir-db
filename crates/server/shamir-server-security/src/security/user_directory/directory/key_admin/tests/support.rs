@@ -5,6 +5,7 @@
 use shamir_connect::common::crypto::{Ed25519Keypair, StoredKey};
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::server::changepw::ChangePwApply;
 use shamir_connect::server::user_record::UserRecord;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 use tempfile::TempDir;
@@ -20,6 +21,16 @@ pub(crate) fn user_record() -> UserRecord {
         server_key: Zeroizing::new([9; 32]),
         kdf_params: KdfParams::DEFAULT,
         tickets_invalid_before_ns: 0,
+    }
+}
+
+/// New credential material of a password change.
+pub(crate) fn new_password() -> ChangePwApply {
+    ChangePwApply {
+        salt: [1; 16],
+        stored_key: StoredKey([2; 32]),
+        server_key: Zeroizing::new([3; 32]),
+        kdf_params: KdfParams::DEFAULT,
     }
 }
 

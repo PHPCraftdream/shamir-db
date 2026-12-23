@@ -8,7 +8,7 @@ use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::TransportKind;
 use shamir_connect::server::audit_chain::AuditChainWriter;
 use shamir_connect::server::session::Session;
-use shamir_db::engine::repo::DurabilityPolicy;
+use shamir_db::engine::repo::{DurabilityPolicy, SeedHold};
 use shamir_db::RepoAdminObserver;
 use shamir_query_types::admin::activity::{CancelOutcome, RequestExecId};
 use shamir_query_types::durability::{ReplicationServe, RetentionOverflow, WalCommitTier};
@@ -78,28 +78,44 @@ impl RepoAdminObserver for RepoAuditObserver {
         details.insert("db".into(), QueryValue::Str(db_name.to_owned()));
         details.insert("repo".into(), QueryValue::Str(repo.to_owned()));
         details.insert("durability".into(), QueryValue::Map(policy));
-        if let Ok(bytes) = rmp_serde::to_vec_named(&QueryValue::Map(details)) {
-            // RV-CONNECT-387EAA05: never fabricate a timestamp; on clock
-            // failure log an error and skip this append (fail closed).
-            let now_ns = match UnixNanos::try_now() {
-                Ok(now) => now.as_u64(),
-                Err(error) => {
-                    tracing::error!(%error, "audit append skipped: clock unavailable");
-                    return;
-                }
-            };
-            if let Err(error) = self.audit.append(
-                "alter_repo",
-                self.transport,
-                self.username.clone(),
-                "",
-                self.session_prefix,
-                "ok",
-                bytes,
-                now_ns,
-            ) {
-                tracing::error!(%error, "audit append rejected repository event");
+        self.append("alter_repo", QueryValue::Map(details));
+    }
+
+    fn journal_hold_cancelled(&self, db_name: &str, repo: &str, hold: &SeedHold) {
+        let mut details = new_map();
+        details.insert("db".into(), QueryValue::Str(db_name.to_owned()));
+        details.insert("repo".into(), QueryValue::Str(repo.to_owned()));
+        details.insert("hold".into(), QueryValue::Str(hold.id.clone()));
+        details.insert("floor".into(), QueryValue::from(hold.floor));
+        self.append("cancel_journal_hold", QueryValue::Map(details));
+    }
+}
+
+impl RepoAuditObserver {
+    fn append(&self, event: &str, details: QueryValue) {
+        let Ok(bytes) = rmp_serde::to_vec_named(&details) else {
+            return;
+        };
+        // RV-CONNECT-387EAA05: never fabricate a timestamp; on clock
+        // failure log an error and skip this append (fail closed).
+        let now_ns = match UnixNanos::try_now() {
+            Ok(now) => now.as_u64(),
+            Err(error) => {
+                tracing::error!(%error, "audit append skipped: clock unavailable");
+                return;
             }
+        };
+        if let Err(error) = self.audit.append(
+            event,
+            self.transport,
+            self.username.clone(),
+            "",
+            self.session_prefix,
+            "ok",
+            bytes,
+            now_ns,
+        ) {
+            tracing::error!(%error, "audit append rejected repository event");
         }
     }
 }
@@ -789,6 +805,7 @@ pub(super) fn enqueue_cancel_refusal_audit(
 
 #[path = "support/detached_audit.rs"]
 mod detached_audit;
+pub(in crate::engine::db_handler) use detached_audit::enqueue_session_end_audit;
 pub(in crate::engine::db_handler) use detached_audit::enqueue_shape_reset_audit;
 use detached_audit::{spawn_detached_audit, DetachedAuditJob};
 

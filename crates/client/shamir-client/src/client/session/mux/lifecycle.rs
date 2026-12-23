@@ -11,6 +11,7 @@ use shamir_collections::THasher;
 
 use crate::client::subscription::{SubsMap, SubscriptionRegistry};
 use crate::error::{ClientError, CloseCause};
+use crate::LostOutcome;
 
 #[cfg(test)]
 use super::hooks::HookPoint;
@@ -157,7 +158,10 @@ impl Lifecycle {
             false
         });
         for tx in waiters {
-            let _ = tx.send(Err(ClientError::ConnectionClosed(cause.clone())));
+            let _ = tx.send(Err(ClientError::ConnectionClosed(
+                cause.clone(),
+                LostOutcome::Unknown,
+            )));
         }
     }
 }

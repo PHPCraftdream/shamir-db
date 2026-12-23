@@ -13,8 +13,6 @@ pub enum BootError {
     ServerMeta(String),
     #[error("user_directory: {0}")]
     UserDirectory(String),
-    #[error("counters: {0}")]
-    Counters(String),
     #[error("audit_appender: {0}")]
     AuditAppender(String),
     #[error("audit recovery: {0}")]

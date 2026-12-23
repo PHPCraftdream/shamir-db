@@ -11,4 +11,6 @@ pub(crate) mod subscribe_handler;
 pub(crate) mod subscribe_prevalidate;
 
 // Module-name re-exports keep `handlers::backup_handlers` / `handlers::visibility_handlers` resolving.
-pub(crate) use guards::{backup_handlers, visibility_handlers};
+#[cfg(test)]
+pub(crate) use guards::declare_live_scopes;
+pub(crate) use guards::{backup_handlers, scope_fence, visibility_handlers};

@@ -245,7 +245,7 @@ fn format_email_rejects_invalid() {
     let qv = fields_from(vec![("email", QueryValue::Str("no-at-sign".into()))]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok(), "invalid email format should fail");
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::BadFormat);
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn format_url_rejects_invalid() {
     let qv = fields_from(vec![("homepage", QueryValue::Str("not-a-url".into()))]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok());
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::BadFormat);
 }
 
 #[test]
@@ -313,7 +313,7 @@ fn format_uuid_rejects_invalid() {
     let qv = fields_from(vec![("id", QueryValue::Str("not-a-uuid".into()))]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok());
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::BadFormat);
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn format_date_rejects_invalid_calendar_date() {
     let qv = fields_from(vec![("dob", QueryValue::Str("2023-02-29".into()))]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok(), "2023-02-29 is NOT a leap-year date");
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::BadFormat);
 }
 
 #[test]
@@ -378,11 +378,11 @@ fn format_date_rejects_garbage() {
     let qv = fields_from(vec![("dob", QueryValue::Str("hello".into()))]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok());
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::BadFormat);
 }
 
 #[test]
-fn format_on_non_string_records_type_mismatch() {
+fn format_on_non_string_is_bad_format() {
     let rule = rule_with(
         "email",
         TypeTag::Any,
@@ -394,7 +394,7 @@ fn format_on_non_string_records_type_mismatch() {
     let qv = fields_from(vec![("email", QueryValue::Int(42))]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok());
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::BadFormat);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -435,7 +435,7 @@ fn cross_field_le_rejects_when_start_gt_end() {
     ]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok(), "start > end should fail");
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::CompareViolation);
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn cross_field_lt_rejects_equal() {
     let qv = fields_from(vec![("lo", QueryValue::Int(5)), ("hi", QueryValue::Int(5))]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok(), "lo == hi should fail Lt");
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::CompareViolation);
 }
 
 #[test]
@@ -501,7 +501,7 @@ fn cross_field_type_mismatch_on_incomparable_types() {
     ]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok(), "incomparable types should fail");
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::CompareViolation);
 }
 
 #[test]
@@ -537,5 +537,5 @@ fn cross_field_string_eq_rejects() {
     ]);
     let v = check_extended_no_ctx(&rule, &qv);
     assert!(!v.is_ok(), "different strings should fail Eq");
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::CompareViolation);
 }

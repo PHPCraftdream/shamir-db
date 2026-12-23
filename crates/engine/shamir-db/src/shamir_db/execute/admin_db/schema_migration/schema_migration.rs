@@ -14,10 +14,12 @@
 //! storage-move errors.
 
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum_with, SchemaMigrationAdminOp, SchemaMigrationAppliedEntry,
-    SchemaMigrationChecksumValidation, SchemaMigrationErrorCode, SchemaMigrationInFlight,
-    SchemaMigrationStatusRequest, SchemaMigrationStatusResult, SchemaMigrationTarget,
+    canonical_body_checksum_with, journaled_body_checksum_with, SchemaMigrationAdminOp,
+    SchemaMigrationAppliedEntry, SchemaMigrationChecksumValidation, SchemaMigrationErrorCode,
+    SchemaMigrationInFlight, SchemaMigrationStatusRequest, SchemaMigrationStatusResult,
+    SchemaMigrationTarget,
 };
+use shamir_types::core::own_frame::on_heap;
 
 use crate::access::{Action, ResourcePath};
 use crate::query::batch::{BatchError, BatchOp};
@@ -38,25 +40,20 @@ impl ShamirAdminExecutor {
         };
         match op {
             SchemaMigrationAdminOp::ApplicationSchemaStatus(request) => {
-                self.authorize_database_read().await?;
-                self.status_result(request).await
+                on_heap(|| self.authorize_database_read()).await?;
+                on_heap(|| self.status_result(request)).await
             }
             SchemaMigrationAdminOp::ApplicationSchemaPlan(request) => {
-                super::plan::authorize_database_manage(self).await?;
-                // Box::pin keeps the plan future out of this dispatcher's
-                // own stack frame (Windows debug-build overflow, 2026-11-17).
-                Box::pin(super::plan::plan_application_schema(self, request)).await
+                on_heap(|| super::plan::authorize_database_manage(self)).await?;
+                on_heap(|| super::plan::plan_application_schema(self, request)).await
             }
             SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(request) => {
                 // §5.2 admission order starts with `Manage` on the database
                 // through the normal access path; everything else (identity,
                 // checksum, predecessor, fence, preflights) holds inside the
-                // apply handler before any effect. Box::pin keeps the apply
-                // future — which awaits many DDL handlers — out of this
-                // dispatcher's own stack frame (same Windows debug-build
-                // overflow mechanism as the plan arm).
-                super::plan::authorize_database_manage(self).await?;
-                Box::pin(super::apply::apply_application_schema(self, request)).await
+                // apply handler before any effect.
+                on_heap(|| super::plan::authorize_database_manage(self)).await?;
+                on_heap(|| super::apply::apply_application_schema(self, request)).await
             }
         }
     }
@@ -159,10 +156,7 @@ pub(super) fn schema_migration_state_code(
 }
 
 /// Wrap the assembled status outcome as the typed reply-record DTO (reply
-/// id 7). The carrier's mode-aware serializer selects the numeric envelope,
-/// while its named serializer preserves the pre-existing status projection
-/// byte-for-byte (bin checksums, snake_case verdicts and error codes,
-/// additive `fence_generation` / `applied` keys).
+/// id 7); it serializes as the numeric `{reply_type_id: payload}` envelope.
 fn typed_status(outcome: StatusOutcome<'_>) -> QueryResult {
     let (last_applied_id, last_applied_ordinal, last_applied_checksum, in_flight) =
         match outcome.history {
@@ -217,19 +211,19 @@ async fn validate_last_applied_checksum(
     let Some(applied) = history.applied.last() else {
         return SchemaMigrationChecksumValidation::NotChecked;
     };
-    let body = history
-        .events
-        .iter()
-        .rev()
-        .find(|event| {
-            event.migration.id == applied.migration.id && event.kind == JournalEventKind::Started
-        })
-        .and_then(|event| event.body.as_ref());
-    let Some(body) = body else {
+    let started = history.events.iter().rev().find(|event| {
+        event.migration.id == applied.migration.id && event.kind == JournalEventKind::Started
+    });
+    let Some((event, body)) =
+        started.and_then(|event| event.body.as_ref().map(|body| (event, body)))
+    else {
         return SchemaMigrationChecksumValidation::MissingBody;
     };
-    let dictionaries = body_dictionaries(shamir, db_name, body).await;
-    match canonical_body_checksum_with(body, &dictionaries) {
+    let recomputed = match &event.named_fields {
+        Some(named) => journaled_body_checksum_with(body, named),
+        None => canonical_body_checksum_with(body, &body_dictionaries(shamir, db_name, body).await),
+    };
+    match recomputed {
         Ok(checksum) if checksum == applied.checksum => SchemaMigrationChecksumValidation::Valid,
         Ok(_) => SchemaMigrationChecksumValidation::Mismatch,
         Err(_) => SchemaMigrationChecksumValidation::UnknownVersion,

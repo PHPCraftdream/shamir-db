@@ -15,7 +15,6 @@ use shamir_query_types::read::OpSlot;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource};
 use shamir_query_types::subscription_wire::{CheckedGrant, ExpectedGrant};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::TableRef;
 
@@ -66,6 +65,7 @@ async fn subscribe_batch(db: &ShamirDb) -> BatchRequest {
 
 fn subscribe_op() -> SubscribeOp {
     SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef {
                 repo: "main".into(),
@@ -152,6 +152,7 @@ async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices)
             db_name: "test_db",
             batch: &batch,
             actor: shamir_db::access::Actor::System,
+            liveness: None,
         },
         &mut response,
     )
@@ -165,8 +166,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
     let session = admin_session(7);
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
-    let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
+    let ctx = crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None);
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
     run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
@@ -181,9 +181,8 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
             matches!(response, DbResponse::Batch { .. }),
             "subscribe grants"
         );
-        let projected =
-            crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
-                .expect("the numeric cohort request hands off the measured projected bytes");
+        let projected = crate::db_handler::subscribe_handler::take_projected_reply()
+            .expect("the numeric cohort request hands off the measured projected bytes");
         // FULL-EXTENT ORACLE (task #2262): the emitted reply is ONE complete
         // numeric DbResponse::Batch envelope (variant 3, field 0), consumed
         // to its end, carrying the typed subscribe grant at the alias slot —
@@ -214,8 +213,8 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
             "the emitted reply never carries the legacy named grant bytes"
         );
         assert!(
-            crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Named).is_none(),
-            "the handoff is one-shot and codec-checked"
+            crate::db_handler::subscribe_handler::take_projected_reply().is_none(),
+            "the handoff is one-shot"
         );
     }))
     .await;
@@ -227,8 +226,7 @@ async fn default_selector_numeric_request_emits_typed_grant_bytes() {
     let session = admin_session(8);
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
-    let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
+    let ctx = crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None);
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
     run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
@@ -241,11 +239,10 @@ async fn default_selector_numeric_request_emits_typed_grant_bytes() {
             .await;
         assert!(matches!(response, DbResponse::Batch { .. }));
         assert!(
-            crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
-                .is_some(),
+            crate::db_handler::subscribe_handler::take_projected_reply().is_some(),
             "the numeric ack hands off the measured projected bytes once"
         );
-        let stashed = crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric)
+        let stashed = crate::byte_budget::take_stashed_serialized_response()
             .expect("the numeric reply is stashed as measured");
         assert!(
             !stashed.windows(legacy.len()).any(|w| w == legacy),
@@ -274,8 +271,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
             ..QueryLimitsCap::UNLIMITED
         },
     );
-    let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
+    let ctx = crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None);
     run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
             .execute_with_rid(
@@ -290,7 +286,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
             "the oversize ack is refused at the limit (+1 byte is over it)"
         );
         assert!(
-            crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
+            crate::db_handler::subscribe_handler::take_projected_reply()
                 .is_none(),
             "the rejected payload is never stashed for emission"
         );
@@ -322,8 +318,7 @@ async fn mixed_write_and_unsubscribe_keeps_the_independent_write_outcome() {
         )
         .expect("insert registers");
     batch.unsubscribe("u", 1);
-    let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
+    let ctx = crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None);
     let response = handler
         .execute_with_rid(&ctx, CURRENT_QUERY_LANG_VERSION, "test_db", batch.build())
         .await;

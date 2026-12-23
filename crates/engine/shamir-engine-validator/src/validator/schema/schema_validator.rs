@@ -153,7 +153,7 @@ impl RecordValidator for SchemaValidator {
             match fields.present(&path_refs) {
                 // Field absent.
                 None if rule.constraints.required => {
-                    v.field_error(repo, &rule.path, WireFaultCode::Validation);
+                    v.field_error(repo, &rule.path, WireFaultCode::MissingRequired);
                 }
                 None => {
                     // Absent and not required — skip.
@@ -164,7 +164,7 @@ impl RecordValidator for SchemaValidator {
                     // semantics: a NULL foreign key is always valid).
                 }
                 Some(shamir_types::record_view::Kind::Null) => {
-                    v.field_error(repo, &rule.path, WireFaultCode::Validation);
+                    v.field_error(repo, &rule.path, WireFaultCode::NullNotAllowed);
                 }
                 // Field present with a value — run type + constraint checks.
                 Some(_) => {
@@ -184,7 +184,12 @@ impl RecordValidator for SchemaValidator {
                             // Materialise the field value as QueryValue for the
                             // FK lookup.
                             if let Some(field_qv) = rule.materialize_as_qv(fields, &path_refs) {
-                                let table_ref = TableRef::new(&fk.ref_table);
+                                // The parent lives in the written table's
+                                // repository, not in the default one.
+                                let table_ref = match db.repo_name() {
+                                    Some(repo) => TableRef::with_repo(repo, &fk.ref_table),
+                                    None => TableRef::new(&fk.ref_table),
+                                };
                                 match db.exists_in(&table_ref, fk.ref_field, &field_qv).await {
                                     Ok(true) => {
                                         // Referenced value exists — FK satisfied.

@@ -16,6 +16,382 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A replica no longer stops on a large write
+- Fixed: a follower stopped for good when the changes it pulled in one step
+  took more than about 4 MiB, or when one transaction had more than about 4000
+  operations. The batch is now cut by size as well, and a single transaction is
+  applied whole. A replica already stopped by the size needs no reseed:
+  after the upgrade, resume its subscription if it is `reopen_required`.
+
+### An unsigned integer above the signed range stays a number
+- Fixed: an update or an upsert stored a value above `i64::MAX` as text, while
+  an insert stored a number. A `one_of` member of that size came back as text
+  after a later rule change. Rows already stored as text are not converted.
+- Filters, `$in`, `between`, index lookups, unique and foreign keys, upsert keys
+  and the logical export read such a number. A sorted index built before the
+  upgrade lacks it: drop the index and create it again.
+- The function `to_json` writes such a value as a number, not as a string.
+
+### A partly applied batch is no longer reported as safe to repeat (breaking)
+- Fixed: a batch that is not transactional commits each operation on its own
+  but answers one error. Every client called that error by its code alone, so
+  `[insert, rename table]` refused with `tx_conflict` was retryable and the
+  insert ran twice. Such a refusal of a batch with a write is now unknown and
+  not retryable, unless the code is given only before anything ran.
+- `result_too_large`, `cancelled`, `wal_durability` and
+  `schema_migration_in_doubt` on a write are unknown outcomes.
+- REST: `408`, `429` and `503` leave a write unknown unless the pinned server
+  itself answered; a proxy can give them after it forwarded the request.
+- A batch with an administrative write no longer trusts
+  `schema_migration_in_progress`, and a `tx_execute` batch with one is judged
+  like any batch that applies operation by operation: those writes commit at
+  once.
+- Rust (breaking): `ClientError::Db` and `AsOfVisibilityTimeout` have an
+  `outcome` member.
+
+### Seed export of a repository nobody has written to
+- Fixed: `replication-seed-export` of a repository without a committed write
+  produced an artifact that `replication-seed-install` refused with
+  `invalid seed receipt`. The export now refuses and says why.
+
+### A subscription source without `store` is of `main`
+- Fixed: `subscribe({ table })` of the TypeScript client, which the Node guide
+  shows, was refused before sending; `store` is optional now.
+
+### A renamed table without a store id keeps its rows to itself
+- Fixed: after a restart or a restore, rows written to a table without a
+  store id (one made by an early version) could appear in a new table created
+  under its old name after it was dropped or renamed away.
+
+### Logical dump and writes during shutdown
+- A logical dump carries a table's buffer configuration whole. A table with a
+  non-default `max_bytes`, `max_entries` or flush setting no longer makes the
+  export fail, and a stored default configuration is no longer dropped. Such a
+  dump has a new `buffer_settings` member; earlier versions refuse it.
+- Fixed: without `security.export_root`, a write ran on its connection's request
+  task, so shutdown or a disconnect could cut it half way, for example leaving
+  an index unbuilt or a new table without its retention policy. It now runs to a
+  safe point and shutdown waits for it.
+
+### No disk repository delays a write
+- Fixed: `default.main` and imported repositories put table metadata and index
+  postings on disk some time after the reply. A killed process, an online
+  backup or a `RENAME TABLE` in that window lost them: an index could miss
+  rows or be gone. Every write now reaches the storage engine before the reply.
+  Indexes already damaged this way are not repaired: drop and create them again.
+- `CREATE REPO` with `fjall`, or without an engine, now has the same read cache
+  as `default.main`, so its tables take a buffer configuration. Repositories
+  made earlier open as they were made. The caches have no total bound.
+- `default.main` and imported repositories can now be replication destinations.
+
+### The last differences between the clients (breaking)
+- Rust: a failed call says whether a write may be behind it.
+  `ClientError::ConnectionClosed` and `RequestTimeout` take a second field,
+  `Server`, `RestStatus` and `RestOutcomeUnknown` a new `outcome`
+  (`LostOutcome`), and `RestNotSent` is new. A read, an idempotent close and a
+  call that was never sent have no unknown outcome, and the timeout of such a
+  read is retryable. An `application_error` envelope now leaves a write unknown;
+  `rate_limited` and REST `408`/`429`/`503` are retryable.
+- Fixed (TypeScript): after a lost connection later calls failed with
+  `protocol_violation: request signing or send failed`. Every call now names the
+  lost connection, with `unknownOutcome: false`.
+- TypeScript and Node: a REST reply lost by a read has `unknownOutcome: false`;
+  `RestHttpError` is retryable for `429` too.
+- Node: `client.db(name)` (with `tx` and `runLive`), `{ signal }` per call,
+  `RestSession.request`, `error.clientAction`, `executeWithReceipts`,
+  `reconcileReceipts` and `executeWithTouch`.
+- Rust: a DDL sent as a whole request (`send_request`, `RestSession::request`)
+  drops the dictionaries it retires, as `execute` does.
+- Rust: a batch with field ids of a repository whose dictionary the client holds
+  and the batch does not declare is refused before it is sent
+  (`unknown_repo_scope`).
+
+### Schema rules are stored as sent, or refused (breaking)
+- Fixed: a map in `one_of` was stored as `null`, so the rule admitted every map.
+  Maps are now stored and compared. A rule that still holds the `null` refuses
+  every map: the server names its table and field at start, set the rule again.
+- Fixed: a `u64` above `i64::MAX` in `one_of` was lost by the next
+  `add_schema_rule` or `remove_schema_rule`.
+- Fixed: a map value, or a list holding maps, reached `one_of`, `scalar`,
+  `unique` and `foreign_key` checks as `null`.
+- Fixed: a `min` or `max` of the other numeric kind than the value was ignored.
+- Refused with `bad_schema` instead of being silently altered: a `default` with
+  `$ref`, `$query`, `$cond` or a map, an unknown field id in `compare`, and a
+  NaN bound. `shamir-client-ts` refuses a `Date`, `Map` or `Set` in `oneOf`, and
+  the shell an integer `min` or `max` beyond `i64`.
+- The shell accepts maps and integers up to `u64` in `one_of`.
+- `repos_created_during` of an online backup no longer counts in-memory
+  repositories.
+
+### Renames survive a crash
+- `RENAME TABLE` removes the old stores once readers release them. Before, they
+  stayed on disk.
+- A `RENAME DATABASE` or `RENAME REPO` cut short is finished at the next start.
+- A repository row without its database no longer stops the server. The
+  repository is not opened, its database name cannot be reused, and
+  `doctor --db <name> --apply` restores the database record.
+- `DROP TABLE` and `RENAME TABLE` are refused with `replication_destination_bound`
+  while a publication or replication profile names the table. The refusal names
+  the holder only to a caller with `List` on the root.
+- A schema migration and an online backup exclude each other for the whole run.
+  `create_index`, `drop_index` and `rename_index` are refused with `tx_conflict`
+  while a backup runs.
+- A rename is finished or forgotten by what was renamed, never by names alone:
+  a record left behind cannot move a later database or repository of that name.
+  While it cannot be finished, creating and dropping databases, repositories and
+  tables, renames and seed installs are refused (`tx_conflict`), and an online
+  backup fails with `rename-unfinished`.
+- A rename that completes after a failed catalogue write reports success.
+- A rename or drop the server accepted runs to its end when the request's
+  connection closes.
+- Validator bindings and schema validators follow a renamed table, repository
+  or database.
+- Fixed: after `RENAME TABLE`, dropping the new name could remove its data from
+  under a reader once the last reader of the old name ended.
+- A schema migration that renames a table named by a publication or replication
+  profile is refused by `plan` and `apply` before anything is journaled.
+
+### Foreign keys outside `main`
+- Fixed: the foreign key of a table in another repository looked for its parent
+  in `main`. An existing parent was refused with `fk_violation`, and a table of
+  the same name in `main` could admit a row without a parent. The parent is now
+  the table of the written row's repository. Rows admitted that way are not
+  re-checked.
+
+### Math functions in the `shamir` language
+- New qualified builtins: `math::abs`, `neg`, `sign`, `mod`, `ceil`, `floor`,
+  `trunc`, `round`, `sqrt`, `min`, `max`, `clamp` and `between`. `min`, `max`,
+  `clamp` and `between` take `i64` or `f64` arguments of one type. They answer
+  only when the result is exact; `pow`, `exp`, `ln` and `log` stay unavailable.
+  See [the functions guide](docs/guide-docs/guide/05-functions.md).
+
+### `shamir` call chains are bounded by the stack (breaking)
+- A module whose call chain could exhaust the Wasm stack no longer compiles
+  (`B001`, naming the function). A stack overflow at run time now reports
+  `wasm stack exhausted`, not `call depth exceeded`.
+
+### Tiny floating point values in queries (breaking)
+- `math/floor` and `math/ceil` of a nonzero `float` below the decimal range now
+  answer -1 and 1 instead of 0, `math/sign` answers -1 or 1, and
+  `validate/in_range` orders it correctly.
+- `math/sqrt`, `pow`, `exp`, `ln`, `log`, `abs`, `neg`, `mod` and
+  `cast/to_float` return a `float`, not a truncated or zero `dec`, for a
+  nonzero value below `1e-11` in magnitude.
+- `math/mod` by a nonzero divisor below the decimal range reports
+  `out_of_range`, not `div_by_zero`.
+- Built-in functions cannot back a functional index, so no index needs a
+  rebuild; values already written to records are not rewritten.
+
+### A replica never mixes tables or dictionaries (breaking)
+- A source table dropped and created again, or one renamed into the name, no
+  longer receives its changes into the follower's earlier table. The follower
+  stops with the subscription state `table_replaced` and the reason in
+  `status_message`; drop and re-create the table there, then resume. See
+  [guide 08](docs/guide-docs/guide/08-interconnect.md), which lists what is not
+  detected.
+- Pulled events name their table incarnations and the dictionary their values
+  were written under. Older sources and followers keep working by name. The
+  replication journal stores the incarnations: a server without this change
+  cannot read a journal entry that has them.
+- Rust: `Client::name_record` takes the dictionary incarnation of the record
+  (`ReplicatedEvent::dictionary`, or the new
+  `Client::changes_since_with_dictionary`) and names it by that one only.
+  `ReplicatedEvent` and `ReplicatedRecordChange` have new public fields, and
+  `ChangelogEvent` has `table_incarnations`.
+- A replication hello or pull reads the source repository's stored identity
+  without write admission or a flush. The first pull from a repository whose
+  dictionary nobody fetched yet still takes admission once.
+- A seed artifact names the source incarnation of every table (format 2), and
+  a follower installed from it refuses a table replaced after the export, also
+  before the first pull. Verify and install still read format 1 and refuse a
+  newer format by name; an installer built before this cannot read format 2.
+- A replication Hello lists the source tables with their incarnations. A
+  follower that records nothing about a table takes it from that list once it
+  is caught up. `ReplRepoInfo` has a new public field, `tables`.
+
+### A table is followed, not its name (breaking)
+- A live subscription ends with `unknown_table` and `closed` as soon as a source
+  table is dropped or renamed, after delivering the changes made before; before,
+  it stayed open and silent, or continued with a new table of the name.
+- A subscription whose repository or database is dropped or renamed ends with
+  `unknown_table` instead of `dictionary_mismatch`, which now means that another
+  instance or dictionary is under the repository's name.
+- Fixed: subscribers of one repository with different source lists could get
+  each other's `source_ordinal`, so that a record was named with the wrong
+  dictionary or refused by the client.
+- A follower asks for the Hello again when the one at its start failed. A
+  replica that cannot check which source table some of its tables came from says
+  so in the subscription's `status_message`.
+- On request (`incarnations`), `changes_since` record changes and subscription
+  records carry the incarnation of their table: TypeScript
+  `subscribe(..., { incarnations: true })` and the `changesSince` flag, Rust
+  `Subscribe::incarnations` and `Client::changes_since_with_incarnations`, shell
+  `--incarnations`. A server without this change refuses the member.
+- Rust: `SubscribeOp`, `ChangesSinceOp`, `ChangesSinceRecordChange`,
+  `SubscriptionRecord`, `SubscriptionKeyRecord` and `NamedChange` have new
+  public fields.
+
+### Lambdas in the `shamir` language (breaking)
+- `map`, `filter`, `fold` and `sort_by` are reserved builtin names: a source
+  that declares one no longer compiles (`N002`).
+- New: these four take a lambda, `|x| ...`, which reads immutable outer
+  bindings and calls no database or validator builtin. See
+  [the functions guide](docs/guide-docs/guide/05-functions.md).
+- `push` in a loop no longer copies the list each time; a list built this way
+  takes memory in proportion to its length.
+
+### One numeric entry for database bodies (breaking, Rust)
+- `shamir_query_types::wire::preflight`: `decode_db_request` returns
+  `DbRequest`, `decode_db_response` returns `DbResponse` and `encode_reply`
+  takes the reply alone. `BodyCodec`, `sniff_root`, the body-codec header
+  parser, `validate_request_alias_caps` and the named variants of the decode
+  errors are removed; `check_numeric_root` says why a root is refused.
+- `shamir_db::AdminReplyCodec` and the `admin_codec` field of
+  `AdminExecOptions` and `TxExecOptions` are removed: both values built the
+  same replies.
+- The bytes on the wire do not change, the refusal of a named body included.
+- The Rust and TypeScript clients now say that a reply which is not numeric is
+  not keyed by field ids.
+
+### The clients behave alike (breaking)
+- Request deadline: Rust, Node and TypeScript now default to 35 s, and `0`
+  (`Duration::ZERO`) means no deadline. Before, Rust and Node had no default and
+  treated `0` as "expire at once". A long strict visibility wait needs
+  `request_timeout: Some(Duration::ZERO)` or `requestTimeoutMs: 0`.
+- A long operation (index create or rename, table rename, schema change,
+  migration start, apply and commit, history purge, function and validator
+  compilation) has no default deadline; a deadline the caller sets still
+  applies. The shell waits for such a command without its 60 s limit. Rust:
+  `is_long_operation`, `batch_deadline`, `request_deadline`.
+- Connect deadline: 10 s by default in Rust and Node too, as in TypeScript.
+  Handshake deadline: 30 s by default in every client, local IPC included
+  (before: none); `0` is none. Rust: `ConnectLocalOptions`, `KeyLocalOptions`
+  and `ReconnectLocalOptions` gain `handshake_timeout`.
+- TypeScript: new `handshakeTimeoutMs`; a REST session takes the deadline of its
+  connection (before: 30 s); `reconnectState()` carries `requestTimeoutMs`.
+- TypeScript and Node: `txCommit` rejects an aborted or indeterminate commit
+  with `ShamirDbError` carrying `transaction`, as Rust does. Before, it
+  resolved and the status had to be checked.
+- A changed server identity is one error in every client, a signed rotation
+  riding on it. Rust: `ClientError::ServerIdentityChanged` replaces
+  `IdentityRotationPending` and also takes the pin and identity-signature
+  failures that were `Handshake`. Node: `ServerIdentityChangedError` replaces
+  `IdentityRotationPendingError`; a wrong pin is no longer a plain `Error`.
+  Each carries `reason`: `pin_mismatch` or `identity_sig_invalid`.
+- TypeScript: `SubscriptionHandle.nameData` gives a push its field names.
+- Node: `isOutcomeUnknown`, `isVersionConflict`, `isCursorHandleLost`;
+  `execute` takes `visibilityWait`; a cursor stream has `setPageSize`; a connect
+  or handshake timeout is a `ConnectTimeoutError`. Rust:
+  `ClientError::is_version_conflict` and `is_cursor_handle_lost`,
+  `CursorStream::set_page_size`.
+
+### Lists in the `shamir` language (breaking)
+- `push`, `set_at`, `reverse`, `sort` and `keys` are reserved builtin names: a
+  source that declares one no longer compiles (`N002`).
+- New: `+` joins two lists of one element type, `push(a, v)`,
+  `slice(a, start, len)`, `set_at(a, i, v)`, `reverse` of a list or a string,
+  `sort` of numbers or strings (at most 100,000 elements) and `keys(record)`.
+  All return a new value. See
+  [the functions guide](docs/guide-docs/guide/05-functions.md).
+
+### Strings in the `shamir` language (breaking)
+- `len(string)` now counts Unicode code points; before, it returned UTF-8
+  bytes. A stored source that sized bytes with it must use
+  `strings::byte_length` and be compiled again. `len(bytes)` is unchanged.
+- `slice` is a reserved builtin name: a source that declares it no longer
+  compiles (`N002`).
+- New: `+` joins two strings or two byte strings (at most 1 MiB), `s[i]` is the
+  code point at `i`, `slice(s, start, len)` takes code points.
+- New qualified builtins: the non-regex `strings` functions and
+  `validate::is_email`, `is_url`, `is_uuid`, `is_ipv4`, `is_phone`. See
+  [the functions guide](docs/guide-docs/guide/05-functions.md).
+
+### A repository dictionary can no longer be lost on the way into a batch (breaking)
+- Rust: a dictionary that declares a repository (`Client::repo_scope`,
+  `RepoDictionaryScope`) no longer yields bare wire values. `Query::build`, the
+  `Insert`, `Update`, `Upsert` and `Delete` builders, every terminal of
+  `create_index` (`hash`, `vector`, …) and the schema-rule builders refuse it
+  with `DictError::ScopeWouldBeDropped`; before, the batch lost the dictionary
+  silently and the server refused it. Register through the `Batch::try_*`
+  entries (new: `try_create_index_with` for the typed index constructors), or
+  lower through `dict::Detached` and declare the repository yourself.
+  `Batch::try_op` now declares the dictionary of an `Update`, `Upsert` or
+  `Delete`. The scopes of `execute_named` are unaffected: the client declares
+  them.
+
+### Stored migration history and convergence checks
+- A schema-migration journal row written before field ids could not be read
+  when it held a schema rule or an index: the whole history of its database was
+  unreadable. Such rows now load with their names and `min`/`max` bounds, and
+  an interrupted migration among them can be recovered.
+- The replication and seed convergence tests compare record ids, not only
+  fields.
+
+### Journal holds: one per follower, bounded, listed online (breaking)
+- Each follower of a source now has its own journal hold, taken with its first
+  pull (from the export's hold, or starting from version 0 without a seed) and
+  bound to the authenticated account. One follower catching up no longer
+  releases the hold that other followers of the same export depend on; the
+  export's hold stays until it expires.
+- A hold is extended only while its follower advances, may keep at most four
+  times `wal_retention_max_bytes` of WAL (past that it is given up: log line
+  and `shamir_journal_holds_given_up_total`). A repository keeps at most 64
+  export holds and 64 follower holds, at most 8 per account; follower holds
+  never count against an export, and a pull that names no follower takes none.
+- A reactive delivery batch of a subscription may no longer carry `alter_repo`
+  or `cancel_journal_hold`: both are audited, and a delivery is not.
+- `list_journal_holds` / `cancel_journal_hold` on a running server (superuser):
+  Rust, TypeScript, Node and the shell (`holds list` / `holds cancel`).
+  Cancellations, online and by `replication-seed-holds --release`, are written
+  to the audit log.
+
+### Client gaps: REST by name, keepalive, session places, refusal codes (breaking)
+- `close()` of the Rust, TypeScript and Node clients now ends the session, so
+  its place (16 per account) is free at once. A client that reconnected, or
+  whose reconnect state was taken (TypeScript), only closes; `disconnect()`
+  always only closes.
+- Clients send `Ping` by themselves after three quiet minutes, so a session
+  that only holds subscriptions is not dropped as idle; `set_keepalive` /
+  `setKeepalive` changes or switches it off.
+- A login the server closes without a reply names the login throttle and the
+  session limit instead of "another handshake version"
+  (`ClientError::Handshake` from `shamir_connect::Error::LoginRefused`;
+  `LoginRefusedError` in TypeScript).
+- Every refusal label the server writes has a decided wire code; 13 are new
+  (`rename_index_failed` 98 to `transaction_aborted` 110). `unknown_repo_scope`
+  no longer arrives as `invalid_request`, and names the operation in
+  `op_trace`.
+- Rust: `RestSession::execute_named`; REST batches discard the cached
+  dictionaries their DDL retires.
+- TypeScript retries a transaction aborted with `dictionary_mismatch` once, as
+  Rust does. Refused writes also name their field paths, by the dictionary the
+  request declared (`fields` in TypeScript and Node, `fields=[..]` in the Rust
+  message, `Client::refused_field_names`).
+
+### Reads and subscriptions declare their dictionary (breaking)
+- Replies and pushes are keyed by field ids, so the server now refuses with
+  `dictionary_mismatch`, before anything runs, a batch that reads, subscribes,
+  calls a function, or asks `changes_since` / `GetTableSchema` / `DescribeTable`
+  of a repository without declaring its dictionary in the scope table. It
+  applies to repositories whose dictionary the caller may fetch.
+- The Rust, TypeScript, Node and shell clients declare the dictionaries
+  delivered at login and reconnect, fetch a missing or replaced one and send the
+  request once more. A client written against the wire must do the same.
+- Fixed: ids of a replaced repository are no longer named by the new
+  repository's dictionary; `Client::resolve_field` and `field_name` see the
+  dictionaries delivered at login; the Node package uses them too; the
+  TypeScript client learns a name another writer registered without write
+  access; `shamir-server shell data watch` reports why a watch ended.
+
+### Replica first load survives retention and restarts
+- `replication-seed-export` leaves a journal hold on the source (`--hold-hours`,
+  default 72, at most 720, `0` = none): WAL retention certifies no recovery gap
+  above the exported version until the replica has caught up or the hold
+  expires. `replication-seed-holds` lists and cancels holds.
+- An interrupted `replication-seed-install` continues its staging attempt and
+  verifies the rows already loaded. A different artifact now starts a clean
+  attempt instead of being refused (`conflicting incomplete seed receipt`).
+
 ### P1 query-types remediation
 - `InsertedRecord::get_value_owned("_id")` now also finds a decoded `_id`
   (previously `None` for every deserialized record).

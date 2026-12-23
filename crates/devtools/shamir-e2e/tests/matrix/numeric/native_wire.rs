@@ -1,7 +1,7 @@
 //! Raw-server wire client for the NATIVE decode point: a blocking
 //! socket that performs the real SCRAM handshake against a live server
 //! through the PUBLIC `shamir_connect::client::handshake` API, then
-//! exchanges `RequestEnvelope`/`ResponseEnvelope` frames, so the test
+//! exchanges signed request and `ResponseEnvelope` frames, so the test
 //! asserts the exact bytes on the wire.
 //!
 //! # Wire byte layout (one framing rule, two carriers)
@@ -61,6 +61,7 @@ use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 use shamir_connect::common::wire::ChallengeRotationWire;
+use shamir_scram_test_support::{Activation, Binding, HeldSession};
 
 /// Per-read bound; callers also hold a `tokio::time::timeout` around the
 /// whole run, so no wait is unbounded.
@@ -108,7 +109,9 @@ pub struct RawNative {
     socket: Socket,
     /// Native WebSocket transport: WS frames wrap the native frames.
     ws: bool,
-    sid: [u8; 32],
+    session: HeldSession,
+    /// Next connection sequence of a signed request.
+    sequence: u64,
 }
 
 impl RawNative {
@@ -116,7 +119,7 @@ impl RawNative {
         let tcp = TcpStream::connect(addr).map_err(|e| e.to_string())?;
         bounded(&tcp)?;
         let mut socket = Socket::Plain(tcp);
-        let sid = handshake(
+        let session = handshake(
             &mut socket,
             TransportKind::Tcp,
             BindingMode::None,
@@ -127,7 +130,8 @@ impl RawNative {
         Ok(Self {
             socket,
             ws: false,
-            sid,
+            session,
+            sequence: 0,
         })
     }
 
@@ -154,7 +158,7 @@ impl RawNative {
         let mut stream = StreamOwned::new(conn, tcp);
         ws_upgrade(&mut stream)?;
         let mut socket = Socket::Tls(Box::new(stream));
-        let sid = handshake(
+        let session = handshake(
             &mut socket,
             TransportKind::WebSocket,
             BindingMode::TlsExporter,
@@ -165,24 +169,23 @@ impl RawNative {
         Ok(Self {
             socket,
             ws: true,
-            sid,
+            session,
+            sequence: 0,
         })
     }
 
     /// Send one DB request body under one request id WITHOUT waiting for
     /// its reply. The native frame written is exactly
-    /// `prefix || envelope` with `envelope.req == body`, carried per the
+    /// `prefix || signed frame` whose envelope body is `body`, carried per the
     /// transport (raw on TCP, one masked WS BINARY message on WS).
     /// Pairs with [`Self::recv_frame`]: interleaved traffic (subscription
     /// pushes between requests) is handled by reading frames explicitly
     /// instead of assuming the next frame is the ack.
     pub fn send_request(&mut self, request_id: u32, body: &[u8]) -> Result<(), String> {
-        let envelope = shamir_connect::common::envelope::RequestEnvelope::new(
-            self.sid,
-            Some(request_id),
-            body.to_vec(),
-        );
-        let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
+        let bytes = self
+            .session
+            .request_at(self.sequence, request_id, body.to_vec());
+        self.sequence += 1;
         write_msg(&mut self.socket, self.ws, &bytes)
     }
 
@@ -197,7 +200,7 @@ impl RawNative {
 
     /// Send one DB request body under one request id and return the
     /// decoded reply. The native frame written is exactly
-    /// `prefix || envelope` with `envelope.req == body`, carried per the
+    /// `prefix || signed frame` whose envelope body is `body`, carried per the
     /// transport (raw on TCP, one masked WS BINARY message on WS).
     pub fn request(&mut self, request_id: u32, body: &[u8]) -> Result<RawReply, String> {
         self.send_request(request_id, body)?;
@@ -230,7 +233,7 @@ fn bounded(stream: &TcpStream) -> Result<(), String> {
 // --- SCRAM handshake ---------------------------------------------------------
 
 /// Run the real SCRAM handshake on `socket` (native framing) and return
-/// the session id.
+/// the activated session.
 fn handshake(
     socket: &mut Socket,
     transport: TransportKind,
@@ -238,7 +241,7 @@ fn handshake(
     exporter: Option<[u8; 32]>,
     password: &[u8],
     ws: bool,
-) -> Result<[u8; 32], String> {
+) -> Result<HeldSession, String> {
     let username =
         NormalizedUsername::from_raw(crate::common::USERNAME).map_err(|e| e.to_string())?;
     let mut builder =
@@ -295,11 +298,25 @@ fn handshake(
     // resumption_ticket(bin), resumption_expires_at_ns(u64),
     // server_query_version(u8)[, rotation_in_progress, kdf_upgrade_required]]
     let ok_bytes = read_msg(socket, ws)?;
-    let (auth_ok, _ticket) = decode_auth_ok(&ok_bytes)?;
+    let auth_ok = decode_auth_ok(&ok_bytes)?;
     let success = hs
         .process_auth_ok(&auth_ok, &derived, &auth_message, |_| {})
         .map_err(|e| e.to_string())?;
-    Ok(success.session_id)
+
+    let activation = Activation::new(
+        &derived.client_key,
+        &auth_message,
+        success.session_id,
+        Binding {
+            transport,
+            mode: binding_mode,
+            exporter: exporter.unwrap_or([0; 32]),
+        },
+    );
+    let challenge = read_msg(socket, ws)?;
+    write_msg(socket, ws, &activation.confirm(&challenge))?;
+    let grant = read_msg(socket, ws)?;
+    Ok(activation.grant(&grant))
 }
 
 fn decode_challenge(bytes: &[u8]) -> Result<ServerChallengeV2, String> {
@@ -353,9 +370,7 @@ fn decode_challenge(bytes: &[u8]) -> Result<ServerChallengeV2, String> {
     })
 }
 
-/// Returns `(ServerAuthOk, resumption_ticket)`; the ticket is dropped by
-/// the caller (fresh non-resuming session).
-fn decode_auth_ok(bytes: &[u8]) -> Result<(ServerAuthOk, Vec<u8>), String> {
+fn decode_auth_ok(bytes: &[u8]) -> Result<ServerAuthOk, String> {
     let mut c = Cursor::new(bytes);
     let fields = c.read_array_len()?;
     if fields < 8 {
@@ -378,7 +393,7 @@ fn decode_auth_ok(bytes: &[u8]) -> Result<(ServerAuthOk, Vec<u8>), String> {
         .try_into()
         .map_err(|v: Vec<u8>| format!("session_id {}", v.len()))?;
     let expires_at_ns = c.read_uint()?;
-    let resumption_ticket = c.read_bin()?;
+    let _resumption_ticket = c.read_bin()?;
     let _resumption_expires_at_ns = c.read_uint()?;
     let _server_query_version = c.read_uint()? as u8;
     // Optional rotation / KDF-upgrade hints and the `dictionaries` tail
@@ -388,20 +403,17 @@ fn decode_auth_ok(bytes: &[u8]) -> Result<(ServerAuthOk, Vec<u8>), String> {
         c.skip_value(SKIP_DEPTH_FLOOR)?;
     }
     c.expect_end()?;
-    Ok((
-        ServerAuthOk {
-            server_signature,
-            server_pub_key,
-            identity_sig,
-            session_id,
-            expires_at_ns,
-            resumption_ticket: (!resumption_ticket.is_empty()).then_some(resumption_ticket.clone()),
-            resumption_expires_at_ns: None,
-            rotation_in_progress: None,
-            kdf_upgrade_required: None,
-        },
-        resumption_ticket,
-    ))
+    Ok(ServerAuthOk {
+        server_signature,
+        server_pub_key,
+        identity_sig,
+        session_id,
+        expires_at_ns,
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
+        rotation_in_progress: None,
+        kdf_upgrade_required: None,
+    })
 }
 
 /// Depth floor handed to [`Cursor::skip_value`] when draining `auth_ok`

@@ -1,6 +1,6 @@
 use shamir_db::access::Actor;
 use shamir_db::engine::tx::ReplicatedEvent;
-use shamir_db::{AdminExecOptions, AdminReplyCodec, ShamirDb};
+use shamir_db::{AdminExecOptions, ShamirDb};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::replication_status;
 use shamir_query_builder::response::BatchResponseExt;
@@ -33,9 +33,11 @@ pub(crate) fn wire_events(events: &[ReplicatedEvent]) -> Vec<WireReplicatedEvent
                         shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
                     },
                     value: change.value.as_ref().map(|value| value.to_vec()),
+                    incarnation: event.event.incarnation_of(&change.table),
                 })
                 .collect(),
             field_bindings: event.field_bindings.clone(),
+            dictionary: None,
         })
         .collect()
 }
@@ -102,10 +104,8 @@ pub(crate) async fn field_scope(
     )
 }
 
-/// Run the numeric `replication_status` admin op and return its typed
-/// live-status rows. The retired map-shaped admin reply is refused on the
-/// numeric wire; the status envelope is the typed reply record (`id 8`),
-/// selected by the numeric admin reply codec.
+/// Run the `replication_status` admin op and return its typed live-status
+/// rows (the typed reply record, `id 8`).
 pub(crate) async fn status_rows(db: &ShamirDb, db_name: &str) -> Vec<SeedStatusRow> {
     let mut batch = Batch::new();
     let handle = batch.op("status", replication_status());
@@ -118,11 +118,10 @@ pub(crate) async fn status_rows(db: &ShamirDb, db_name: &str) -> Vec<SeedStatusR
                 policy: ExecPolicy::EMBEDDED,
                 repo_admin_observer: None,
                 cancel: None,
-                admin_codec: AdminReplyCodec::Numeric,
             },
         )
         .await
-        .expect("numeric replication_status executes");
+        .expect("replication_status executes");
     let result = response.result(&handle).expect("status result");
     let [record] = result.records.as_slice() else {
         panic!("expected exactly one status record, got {result:?}");

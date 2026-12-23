@@ -24,10 +24,13 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { decodeDbResponse, encodeDbResponse } from '../root/response.js';
+import '../root/index.js';
 import { QUERY_RECORD_ADAPTER } from '../adapters/impl/c4k/query-record.js';
 import { StrictReader } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 import { WireStrictError } from '../primitives/errors.js';
+import { REQUEST_DEPTH_BUDGET } from '../primitives/slice-depth.js';
 
 const VECTORS_URL = new URL(
   '../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
@@ -212,45 +215,20 @@ describe('typed reply families 0/1/2/4 (export receipts, changes-since)', () => 
     expect(() => new StrictReader(bytesOf('81008100a16161ff')).finish()).toThrowError(WireStrictError);
   });
 
-  it('an event carries the bin key, the byte-array value and the bare ChangeOpKind', () => {
-    // Synthesized input after the Rust record shape
-    // (typed_changes_since_reply_roundtrips_u64_max_and_binary_changes):
-    // {4: {0: 7, 1: [{0: repo, 1: max, 2: max-1, 3: {Admin: max}, 4: max-2,
-    // 5: [{0: items, 1: bin 0001 02ff, 2: 0, 3: [9,0,8,255]},
-    //     {0: items, 1: bin 0405, 2: 1, 3: nil}]}], 2: nil}}
-    // (u64 leaves ride the 0xcf uint64 marker; the event struct is the
-    // 6-entry fixmap 0x86 of ChangesSinceEvent's declaration order; the
-    // byte-integer-array value rides per-u8 unsigned integers, so 255 is
-    // the shortest-form `cc ff`, exactly what `writeUnsigned` re-encodes.
-    // The payload struct is the 3-entry map 0x83: `gap_at` is the plain
-    // Option (present-nil `c0`, member 2 of the Rust golden
-    // `84 00 07 01 90 02 c0 03 08`), while `visible_through` carries
-    // `skip_serializing_if = "Option::is_none"` (response.rs:43-47), so a
-    // `None` is the ABSENT hole — never a trailing `c0`.)
-    const hex = '8104'
-      + '8300' + '07'
-      + '01' + '91'
-      + '86'
-      + '00' + 'a47265706f'
-      + '01' + 'cf' + 'ff'.repeat(8)
-      + '02' + 'cf' + 'ff'.repeat(7) + 'fe'
-      + '03' + '81' + 'a541646d696e' + 'cf' + 'ff'.repeat(8)
-      + '04' + 'cf' + 'ff'.repeat(7) + 'fd'
-      + '05' + '92'
-      + '84' + '00' + 'a56974656d73' + '01' + 'c4' + '04' + '00' + '01' + '02' + 'ff' + '02' + '00' + '03' + '94' + '09' + '00' + '08' + 'cc' + 'ff'
-      + '84' + '00' + 'a56974656d73' + '01' + 'c4' + '02' + '04' + '05' + '02' + '01' + '03' + 'c0'
-      + '02' + 'c0';
+  it('an event carries the numeric actor, the bin key, the byte-array value and the bare ChangeOpKind', () => {
+    const { hex } = vectorRow('typed-reply-changes-since-events');
     const decoded = adapterRead(bytesOf(hex)) as Record<string, unknown>;
-    expect(decoded['visible_through']).toBe(null); // the skipped hole decodes null
-    const event = (decoded['events'] as readonly Record<string, unknown>[])[0]!;
-    expect(event['actor']).toEqual({ Admin: 18446744073709551615n });
-    const changes = event['changes'] as readonly Record<string, unknown>[];
-    expect(changes[0]!['key']).toEqual(new Uint8Array([0, 1, 2, 255]));
-    expect(changes[0]!['op']).toBe('Put');
-    expect(changes[0]!['value']).toEqual(new Uint8Array([9, 0, 8, 255]));
+    expect(decoded['gap_at']).toBe(null);
+    expect(decoded['visible_through']).toBe(15);
+    const events = decoded['events'] as readonly Record<string, unknown>[];
+    expect(events.map((event) => event['actor']))
+      .toEqual(['System', { Admin: 42 }, { User: 18446744073709551615n }]);
+    const changes = events[0]!['changes'] as readonly Record<string, unknown>[];
+    expect(changes[0]).toEqual({
+      table: 'users', key: new Uint8Array([1, 2]), op: 'Put', value: new Uint8Array([5, 200]),
+    });
     expect(changes[1]!['op']).toBe('Delete');
     expect(changes[1]!['value']).toBe(null);
-    expect(adapterRoundTrip(bytesOf(hex))).toBe(hex);
   });
 });
 
@@ -340,5 +318,81 @@ describe('typed reply family 8 (the real replication status)', () => {
     expectKind(emptyRow!, 'decode');
     expectKind(lineage15!, 'decode');
     expectKind(catalogue14!, 'decode');
+  });
+});
+
+describe('replies as the Rust serializer writes them', () => {
+  const rows = (vectors as readonly (VectorRecord & { readonly type: string })[])
+    .filter((row) => row.kind === 'accept' && (row.type === 'TypedReplyDto' || row.type === 'QueryRecord'));
+  const decoded = (name: string) => adapterRead(bytesOf(vectorRow(name).hex)) as Record<string, any>;
+
+  it('every committed reply row decodes and re-encodes byte for byte', () => {
+    const failures = rows.flatMap((row) => {
+      try {
+        const actual = adapterRoundTrip(bytesOf(row.hex));
+        return actual === row.hex ? [] : [`${row.name}: ${actual}`];
+      } catch (error) {
+        return [`${row.name}: ${String(error)}`];
+      }
+    });
+    expect(failures).toEqual([]);
+  });
+
+  it('every committed root reply row decodes through the typed response codec', () => {
+    const roots = (vectors as readonly (VectorRecord & { readonly type: string; readonly nilForm?: boolean })[])
+      .filter((row) => row.kind === 'accept' && row.type === 'DbResponse' && row.nilForm !== true);
+    const failures = roots.flatMap((row) => {
+      try {
+        const actual = hexOf(encodeDbResponse(decodeDbResponse(bytesOf(row.hex))));
+        return actual === row.hex ? [] : [`${row.name}: ${actual}`];
+      } catch (error) {
+        return [`${row.name}: ${String(error)}`];
+      }
+    });
+    expect(failures).toEqual([]);
+  });
+
+  it('the schema receipt is `{0: operation tag, 1: payload}`', () => {
+    expect(decoded('typed-reply-schema-get-receipt'))
+      .toEqual({ typedReply: 18, schemaTag: 55, table: 't', repo: 'r', schema: [], schema_version: 1 });
+    expect(decoded('typed-reply-schema-remove-receipt'))
+      .toMatchObject({ schemaTag: 54, table: 'users', ok: true, schema_version: 4, removed: true });
+  });
+
+  it('migration plan codes and the in-doubt fault decode to names and the fault', () => {
+    const plan = decoded('typed-reply-migration-plan-operations');
+    expect(plan['operations'].map((op: any) => op.operation_kind)).toEqual(['create_table', 'set_table_schema']);
+    expect(plan['recovery_summary']).toEqual(['resume_under_new_fence', 'review_declared_dependencies']);
+    expect(decoded('typed-reply-migration-status-in-doubt')['in_flight'].in_doubt_reason).toEqual({ code: 61 });
+  });
+
+  it('DESCRIBE TABLE carries retention and buffer values and omits absent members', () => {
+    const full = decoded('typed-reply-describe-table-full');
+    expect(full['retention']).toEqual({ max_count: 100n });
+    expect(full['buffer']).toEqual({
+      max_bytes: 1048576n, max_entries: 500n, flush_interval_ms: 2000n, flush_batch_size: 100n,
+    });
+    expect(full).toMatchObject({ owner: 'alice', group: 'staff', mode: 448 });
+    expect(Object.keys(decoded('typed-reply-describe-table-receipt'))).not.toContain('retention');
+  });
+
+  it('a row value is a DVal root whatever the slice budget', () => {
+    // A nested sub-batch reply is decoded with the request budget.
+    const rows = [
+      { rowKind: 'result', value: ['missing'] },
+      { rowKind: 'projection', values: { entries: [{ key: 0, value: 7 }] } },
+    ];
+    for (const row of rows) {
+      const writer = new WireWriter();
+      QUERY_RECORD_ADAPTER.write(writer, row, REQUEST_DEPTH_BUDGET);
+      const reader = new StrictReader(writer.finish());
+      expect(QUERY_RECORD_ADAPTER.read(reader, REQUEST_DEPTH_BUDGET)).toEqual(row);
+    }
+  });
+
+  it('a row id may hold "i" and "o", and a negative integer is a number', () => {
+    const row = decoded('queryrecord-full-row-id-with-i-and-o');
+    expect(row['id']).toBe('8C2kCzsB2fJy9MiZos1mS');
+    expect(row['value'].entries[0]).toEqual({ key: 1n, value: -5 });
   });
 });

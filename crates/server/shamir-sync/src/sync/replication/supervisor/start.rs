@@ -492,6 +492,41 @@ impl SubscriptionSupervisor {
                                 "Pull event exceeded reported head; subscription marked resync_required"
                             );
                         }
+                        Err(e @ ReplError::TableReplaced { .. }) => {
+                            // What the replica holds is intact, only behind:
+                            // no quarantine, so that a Resume is possible once
+                            // the operator has re-created the table.
+                            let (local_m, name_m, message) =
+                                (Arc::clone(&local), sub_name.clone(), e.to_string());
+                            terminal::mark_with_retry(
+                                &local,
+                                &sub_name,
+                                "table_replaced",
+                                &tok_exit,
+                                generation,
+                                || {
+                                    let local = Arc::clone(&local_m);
+                                    let name = name_m.clone();
+                                    let message = message.clone();
+                                    async move {
+                                        local
+                                            .mark_subscription_terminal_generation(
+                                                &name,
+                                                "table_replaced",
+                                                &message,
+                                                Some(generation),
+                                            )
+                                            .await
+                                    }
+                                },
+                            )
+                            .await;
+                            warn!(
+                                subscription = %sub_name,
+                                error = %e,
+                                "source table replaced; subscription stopped"
+                            );
+                        }
                         Err(e @ ReplError::JournalGap { gap_at, .. })
                         | Err(
                             e @ ReplError::ApplyRejected {

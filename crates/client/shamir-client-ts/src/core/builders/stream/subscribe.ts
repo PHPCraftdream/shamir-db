@@ -30,8 +30,8 @@ export type EventName = 'put' | 'delete' | 'any';
 
 /** User-friendly subscription source config. */
 export interface SubscribeSource {
-  /** Repository name. */
-  store: string;
+  /** Repository name; `'main'` when left out. */
+  store?: string;
   /** Table name. */
   table: string;
   /** Filter — callback receiving the filter namespace, or a literal Filter. */
@@ -57,6 +57,8 @@ export interface SubscribeOpts {
   initial?: boolean;
   /** Exact u64 journal position: safe number or bigint. */
   fromVersion?: SubId;
+  /** Name each change's table incarnation, so a re-created table shows. */
+  incarnations?: boolean;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -117,7 +119,7 @@ export function subscribe(
 
   const wireSources: SubscriptionSource[] = arr.map((src) => {
     const ws: SubscriptionSource = {
-      table: resolveTableRef(src.store, src.table),
+      table: resolveTableRef(src.store ?? 'main', src.table),
     };
     const f = resolveFilter(src.where);
     if (f) ws.filter = f;
@@ -154,6 +156,7 @@ export function subscribe(
   if (deliver) op.deliver = deliver;
   if (opts?.initial) op.initial = true;
   if (opts?.fromVersion !== undefined) op.from_version = normalizeSubId(opts.fromVersion);
+  if (opts?.incarnations) op.incarnations = true;
 
   return op;
 }

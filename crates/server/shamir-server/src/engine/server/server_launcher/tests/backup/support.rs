@@ -143,6 +143,7 @@ pub(super) fn scheduled_config(
         path: None,
         kdf_override: None,
         browser_origin_allowlist: Vec::new(),
+        authority: None,
     }];
     config.observability.addr = "127.0.0.1:0".into();
     config.observability.allow_public_metrics = false;

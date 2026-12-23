@@ -24,6 +24,12 @@ pub(in crate::sem::check) fn check_builtin_call(
     depth: u32,
 ) -> TypeId {
     let call_span = expr_span(c, call_id);
+    if frame.lambda_depth > 0 && builtin_category(bid) != BuiltinCategory::Pure {
+        let name = builtin_name(bid);
+        let message = format!("a lambda may not call {name}, which has effects");
+        report(c, "T007", message, call_span);
+        return error_type(c);
+    }
     let result = match builtin_category(bid) {
         BuiltinCategory::Stage2 => match bid {
             BuiltinId::DbGet | BuiltinId::DbInsert | BuiltinId::DbQuery => {
@@ -52,7 +58,20 @@ pub(in crate::sem::check) fn check_builtin_call(
                 primitive_type(c, "validation")
             }
         }
-        BuiltinCategory::Pure => check_pure(c, frame, bid, call_span, args, depth),
+        BuiltinCategory::Pure => match bid {
+            BuiltinId::Push
+            | BuiltinId::SetAt
+            | BuiltinId::Slice
+            | BuiltinId::Reverse
+            | BuiltinId::Sort
+            | BuiltinId::Keys => super::sequence::check_sequence_call(
+                c, frame, bid, call_span, args, expected, depth,
+            ),
+            BuiltinId::Map | BuiltinId::Filter | BuiltinId::Fold | BuiltinId::SortBy => {
+                super::sequence::check_combinator(c, frame, bid, call_span, args, expected, depth)
+            }
+            _ => check_pure(c, frame, bid, call_span, args, depth),
+        },
     };
     let plan = if c.types.is_error(result) {
         None

@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, RepoEngine};
-use shamir_client::builder::dict::FieldResolver;
+use shamir_client::builder::dict::{Detached, FieldResolver};
 use shamir_client::{Client, ClientError, ConnectOptions};
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
 
@@ -80,6 +80,7 @@ fn backup_config(data_dir: &Path) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -135,6 +136,23 @@ pub async fn boot(data_dir: &Path, fresh: bool) -> Booted {
         .expect("server launch deadline")
         .expect("server launch");
     Booted { handle, password }
+}
+
+/// Release the restored `admin` account: a restore quarantines every
+/// credential until the operator does this offline, with a new password (the
+/// fixture reuses its own so later connects stay unchanged).
+pub fn release_admin(data_dir: &Path) {
+    let release = shamir_server::quarantine_release::run(
+        data_dir,
+        &shamir_server::quarantine_release::QuarantineReleaseArgs {
+            user: ADMIN_USER.to_string(),
+            actor: "test-operator".to_string(),
+        },
+        &backup_config(data_dir).kdf_defaults,
+        || Ok(Zeroizing::new(ADMIN_PASSWORD.to_vec())),
+    )
+    .expect("release the restored admin");
+    assert!(release.released, "the restore must have quarantined admin");
 }
 
 /// Connect a typed client as the bootstrap admin. Every await inside is
@@ -319,11 +337,12 @@ pub async fn setup(client: &Client) {
     let mut index = Batch::new();
     index.id(4);
     let dict = field_dict(client, DB, REPO, &["writer"]).await;
+    index.scope_auto(&dict);
     index.create_index(
         "idx-hash",
         ddl::create_index("rows_hash_idx", TABLE)
             .repo(REPO)
-            .hash(&dict, vec![vec!["writer".into()]])
+            .hash(&Detached(dict.as_ref()), vec![vec!["writer".into()]])
             .map_err(|e| format!("hash index spec invalid: {e}"))
             .expect("hash index spec validates"),
     );

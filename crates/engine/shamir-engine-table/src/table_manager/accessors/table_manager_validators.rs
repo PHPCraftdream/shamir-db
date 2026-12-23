@@ -417,10 +417,11 @@ impl TableManager {
         // (fail-open, matching the scalar-bridge precedent).
         let scalar_res = self.scalar_resolver.load_full();
         if let Some(tx) = tx {
-            let vdb = match fk_ctx.fk_cache {
+            let mut vdb = match fk_ctx.fk_cache {
                 Some(cache) => ValidatorDb::new_with_fk_cache(tx, self, fk_ctx.resolver, cache),
                 None => ValidatorDb::new(tx, self, fk_ctx.resolver),
             };
+            vdb.repo_name = fk_ctx.repo_name;
             let ctx =
                 ValidatorCtx::with_db(actor, fk_ctx.repo, interner, scalar_res.as_ref(), &vdb);
             self.run_validators_loop(&applicable, reg, &ctx, new_dyn, old_dyn)
@@ -508,10 +509,11 @@ impl TableManager {
         // Phase C1 — attach a [`ValidatorDb`] from `tx` for relational
         // validators (DELETE may have FK-referenced records, etc.).
         let scalar_res = self.scalar_resolver.load_full();
-        let vdb = match fk_ctx.fk_cache {
+        let mut vdb = match fk_ctx.fk_cache {
             Some(cache) => ValidatorDb::new_with_fk_cache(tx, self, fk_ctx.resolver, cache),
             None => ValidatorDb::new(tx, self, fk_ctx.resolver),
         };
+        vdb.repo_name = fk_ctx.repo_name;
         let ctx = ValidatorCtx::with_db(actor, fk_ctx.repo, interner, scalar_res.as_ref(), &vdb);
 
         self.run_validators_loop(&applicable, reg, &ctx, new_dyn, old_dyn)

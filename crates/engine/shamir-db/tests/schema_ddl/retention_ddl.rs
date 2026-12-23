@@ -6,16 +6,17 @@
 //! - `SetRetention` changes a live table's policy on the fly (no
 //!   migration) and the new policy governs subsequent writes.
 //! - A principal without `Manage` permission is denied `SetRetention`.
+//! - The policy survives a restart and a table rename.
 
 use std::future::Future;
 use std::task::Poll;
 
 use shamir_db::access::Actor;
 use shamir_db::engine::repo::repo_types::BoxRepoFactory;
-use shamir_db::engine::repo::RepoConfig;
+use shamir_db::engine::repo::{MvccRetention, RepoConfig};
 use shamir_db::engine::table::table_manager::table_token_for;
 use shamir_db::engine::table::TableConfig;
-use shamir_db::ShamirDb;
+use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
 
 use shamir_query_builder::ddl;
@@ -41,7 +42,7 @@ async fn table_retention(
     db_name: &str,
     repo: &str,
     table: &str,
-) -> shamir_db::engine::repo::MvccRetention {
+) -> MvccRetention {
     let db = shamir.get_db(db_name).expect("db exists");
     // Force the lazy MvccStore entry.
     let _ = db.get_table(repo, table).await.expect("table exists");
@@ -253,6 +254,134 @@ async fn set_retention_full_policy() {
     assert_eq!(policy.max_age_secs, Some(86400));
     assert_eq!(policy.max_count, Some(1000));
     assert_eq!(policy.min_count, Some(10));
+}
+
+// ---------------------------------------------------------------------------
+// The policy is stored with the table
+// ---------------------------------------------------------------------------
+
+/// Reopen the system store; a just-dropped instance may still hold its locks.
+#[cfg(feature = "fjall")]
+async fn reopen(path: &std::path::Path) -> ShamirDb {
+    for _ in 0..50 {
+        match ShamirDb::init(SystemStoreConfig::Fjall(path.to_path_buf())).await {
+            Ok(shamir) => return shamir,
+            Err(error)
+                if ["Cannot acquire lock", "already open", "Locked"]
+                    .iter()
+                    .any(|needle| error.to_string().contains(needle)) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(error) => panic!("unexpected reopen error: {error}"),
+        }
+    }
+    panic!("lock was not released within the retry window");
+}
+
+/// Both ways of setting a policy (at creation and later) outlive the process.
+#[cfg(feature = "fjall")]
+#[tokio::test]
+async fn retention_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = dir.path().join("system");
+    {
+        let shamir = ShamirDb::init(SystemStoreConfig::Fjall(system.clone()))
+            .await
+            .unwrap();
+        shamir.create_db("testdb").await.expect("create_db");
+        let repo = RepoConfig::new("main", BoxRepoFactory::fjall_raw(dir.path().join("main")));
+        shamir.add_repo("testdb", repo).await.expect("add_repo");
+
+        let mut b = Batch::new();
+        b.id(1);
+        let capped = b.create_table(
+            "capped",
+            ddl::create_table("capped").retention(Retention {
+                max_count: Some(5),
+                ..Default::default()
+            }),
+        );
+        let kept = b.create_table("kept", ddl::create_table("kept"));
+        let set = b.set_retention(
+            "sr",
+            ddl::set_retention("kept", Retention::default())
+                .repo("main")
+                .hmac("direct-db-test")
+                .build()
+                .unwrap(),
+        );
+        b.after(&kept, &capped);
+        b.after(&set, &kept);
+        shamir
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .unwrap();
+        shamir.flush_all_waiting().await.unwrap();
+    }
+
+    let shamir = reopen(&system).await;
+    let capped = table_retention(&shamir, "testdb", "main", "capped").await;
+    assert_eq!(capped.max_count, Some(5));
+    let kept = table_retention(&shamir, "testdb", "main", "kept").await;
+    assert_eq!(kept, MvccRetention::keep_history());
+}
+
+#[tokio::test]
+async fn retention_follows_a_renamed_table() {
+    // A rename works on catalogued tables, so the repository goes through `ShamirDb`.
+    let shamir = ShamirDb::init_memory().await.unwrap();
+    shamir.create_db("testdb").await.expect("create_db");
+    let repo =
+        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users"));
+    shamir.add_repo("testdb", repo).await.expect("add_repo");
+
+    let mut b = Batch::new();
+    b.id(1);
+    b.set_retention(
+        "sr",
+        ddl::set_retention("users", Retention::default())
+            .repo("main")
+            .hmac("direct-db-test")
+            .build()
+            .unwrap(),
+    );
+    shamir
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .unwrap();
+
+    shamir
+        .rename_table("testdb", "main", "users", "people")
+        .await
+        .expect("rename_table");
+
+    let policy = table_retention(&shamir, "testdb", "main", "people").await;
+    assert_eq!(policy, MvccRetention::keep_history());
+}
+
+/// A refused create leaves no table behind, which would keep no history.
+#[tokio::test]
+async fn create_table_with_invalid_retention_creates_nothing() {
+    let shamir = setup_shamir().await;
+    let mut b = Batch::new();
+    b.id(1);
+    b.create_table(
+        "ct",
+        ddl::create_table("events").retention(Retention {
+            max_count: Some(1),
+            min_count: Some(5),
+            ..Default::default()
+        }),
+    );
+
+    shamir
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect_err("min_count above max_count must be refused");
+
+    let db = shamir.get_db("testdb").expect("db exists");
+    assert!(!db.has_table("main", "events"));
 }
 
 // ---------------------------------------------------------------------------

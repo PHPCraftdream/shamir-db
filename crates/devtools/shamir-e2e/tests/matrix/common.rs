@@ -3,10 +3,16 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::str::FromStr;
 use std::time::Duration;
 
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::net::TcpStream;
+use tokio_rustls::client::TlsStream;
+use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
@@ -16,8 +22,8 @@ use shamir_client::builder::doc;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
 use shamir_client::{
-    BatchRequest, BatchResponse, BrowserResumeOptions, BrowserWsOptions, Client, ConnectOptions,
-    ResumeOptions, WssTrust,
+    BatchRequest, BatchResponse, BrowserWsOptions, Client, ConnectOptions, ReconnectOptions,
+    WssTrust,
 };
 use shamir_query_types::read::OpSlot;
 
@@ -27,12 +33,15 @@ use shamir_server::config::{
 };
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
 use shamir_test_diag::FlakeGuard;
+use shamir_transport_tcp::tls::{make_client_config_app_authenticated, AppLayerServerAuth};
 
 pub const USERNAME: &str = "admin";
 pub const PASSWORD: &[u8] = b"correct horse battery staple";
 
-/// The one origin the fixture's browser listener allows.
+/// First origin the fixture's browser listener allows.
 pub const BROWSER_ORIGIN: &str = "https://shamir.test";
+/// Second allowed origin of the same listener.
+pub const SECOND_BROWSER_ORIGIN: &str = "https://second.shamir.test";
 
 pub struct Matrix {
     pub handle: ServerHandle,
@@ -76,6 +85,7 @@ fn listener(kind: ListenerKind, profile: ProfileKind, path: Option<String>) -> L
         path,
         kdf_override: None,
         browser_origin_allowlist: vec![],
+        authority: None,
     }
 }
 
@@ -109,6 +119,7 @@ fn ipc_listener(path: String) -> ListenerConfig {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
+        authority: None,
     }
 }
 
@@ -119,7 +130,11 @@ fn browser_listener(path: String) -> ListenerConfig {
         profile: Some(ProfileKind::TlsNoExport),
         path: Some(path),
         kdf_override: None,
-        browser_origin_allowlist: vec![BROWSER_ORIGIN.to_string()],
+        browser_origin_allowlist: vec![
+            BROWSER_ORIGIN.to_string(),
+            SECOND_BROWSER_ORIGIN.to_string(),
+        ],
+        authority: None,
     }
 }
 
@@ -158,7 +173,7 @@ fn make_config(temp: &TempDir) -> Config {
         // `WARMUP_DIVISOR = 4`), i.e. 2 tokens of burst capacity at the
         // default. The matrix boots fresh servers per test and several legs
         // dial 5+ SCRAM sessions back-to-back (plus one first frame per
-        // resume connection) within that window, so the default starves the
+        // reconnect) within that window, so the default starves the
         // third handshake — the server drops the connection before the
         // challenge and the client sees `PeerEof`. 1_000/s gives a 250-token
         // warmup bucket, far above any leg's dial count.
@@ -212,6 +227,26 @@ pub async fn boot() -> Matrix {
     }
 }
 
+pub async fn tls_connect(addr: SocketAddr) -> TlsStream<TcpStream> {
+    let config = make_client_config_app_authenticated(AppLayerServerAuth::exporter_bound())
+        .expect("client TLS config");
+    let name = rustls::pki_types::ServerName::try_from("localhost").expect("server name");
+    let tcp = TcpStream::connect(addr).await.expect("TCP connect");
+    TlsConnector::from(config)
+        .connect(name, tcp)
+        .await
+        .expect("TLS handshake")
+}
+
+/// The server closes `connection` without being sent anything more.
+pub async fn assert_disconnected<R: AsyncRead + Unpin>(connection: &mut R) {
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(30), connection.read(&mut byte))
+        .await
+        .expect("the server closes the connection");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+}
+
 pub fn options(addr: SocketAddr) -> ConnectOptions {
     ConnectOptions {
         addr,
@@ -226,33 +261,19 @@ pub fn options(addr: SocketAddr) -> ConnectOptions {
     }
 }
 
-pub fn ticket_of(client: &Client) -> Vec<u8> {
-    client
-        .resumption_ticket()
-        .expect("server issues a resumption ticket")
-        .to_vec()
-}
-
-pub fn resume_options(addr: SocketAddr, client: &Client) -> ResumeOptions {
-    ResumeOptions {
+pub fn reconnect_options(addr: SocketAddr) -> ReconnectOptions {
+    ReconnectOptions {
         addr,
         server_name: "localhost".into(),
-        ticket: ticket_of(client),
-        pinned_hash: client.server_pub_key_pin(),
+        connect_timeout: Some(Duration::from_secs(10)),
+        handshake_timeout: Some(Duration::from_secs(60)),
+        request_timeout: Some(Duration::from_secs(30)),
     }
 }
 
 pub fn browser_session_options(matrix: &Matrix) -> BrowserWsOptions {
     BrowserWsOptions::new(
         options(matrix.ws_browser),
-        BROWSER_ORIGIN,
-        matrix.browser_trust(),
-    )
-}
-
-pub fn browser_resume_options(matrix: &Matrix, client: &Client) -> BrowserResumeOptions {
-    BrowserResumeOptions::new(
-        resume_options(matrix.ws_browser, client),
         BROWSER_ORIGIN,
         matrix.browser_trust(),
     )
@@ -329,14 +350,14 @@ pub const NUM_PING: &[u8] = &[0x00];
 /// Numeric `Pong`: `Pong` also owns numeric id 0, so the reply body is
 /// the single byte [0x00]. Recount (1): 1 byte. Recount (2): 1 byte.
 pub const NUM_PONG: &[u8] = &[0x00];
-/// Named `Ping`: `rmp_serde::to_vec_named(&DbRequest::Ping)` — internally
+/// Named `Ping`, as the retired named encoder wrote it: internally
 /// tagged `{"op":"ping"}`: fixmap1(0x81), "op"(0xa2 6f 70), "ping"(0xa4
 /// 70 69 6e 67). Recount (1): 1 + (1+2) + (1+4) = 9 bytes. Recount (2):
 /// map header 1, key `op` = 1 marker + 2 chars = 3, value `ping` = 1
 /// marker + 4 chars = 5; 1 + 3 + 5 = 9. Also confirmed against the
-/// sniff-test sample in `shamir-query-types`.
+/// root-admission test sample in `shamir-query-types`.
 pub const NAMED_PING: &[u8] = &[0x81, 0xa2, 0x6f, 0x70, 0xa4, 0x70, 0x69, 0x6e, 0x67];
-/// Named `Pong`: `rmp_serde::to_vec_named(&DbResponse::Pong)` —
+/// Named `Pong`, the retired named reply form:
 /// `{"kind":"pong"}`: fixmap1(0x81), "kind"(0xa4 6b 69 6e 64), "pong"
 /// (0xa4 70 6f 6e 67). Recount (1): 1 + 5 + 5 = 11. Recount (2):
 /// map header 1, key `kind` = 1+4 = 5, value `pong` = 1+4 = 5; 11.
@@ -348,13 +369,12 @@ pub const NAMED_PONG: &[u8] = &[
 /// id 99. Recount (1): 3 bytes. Recount (2): 1 (map) + 1 (key) + 1
 /// (value) = 3.
 pub const INVALID_NUMERIC: &[u8] = &[0x81, 0x63, 0xc0];
-/// Unclassifiable body: the empty fixmap (0x80) — the sniff has no
-/// first key to classify on, so the reply is written named. Recount
-/// (1): 1 byte. Recount (2): 1 byte.
+/// Unclassifiable body: the empty fixmap (0x80) — it has no first key, so
+/// the root check refuses it. Recount (1): 1 byte. Recount (2): 1 byte.
 pub const UNCLASSIFIABLE: &[u8] = &[0x80];
 
-/// `rmp_serde::to_vec_named(&DbResponse::Error { code:
-/// "invalid_request", message: "invalid_request" })` — the named error
+/// `DbResponse::Error { code: "invalid_request", message:
+/// "invalid_request" }` in the retired named form — the named error
 /// body every refusal through a classified-named path returns (REST
 /// 400 for an unclassifiable body, native reply for an unclassifiable
 /// body). Shape: fixmap3(0x83), "kind"(0xa4 6b 69 6e 64) "error"(0xa5
@@ -413,11 +433,14 @@ pub async fn roundtrip_batch(client: &Client, db: &str) -> BatchRequest {
 /// codec legs check the same full content exactly once (the expected
 /// typed row itself is [`expected_full_row`]).
 ///
+/// A named row also carries its record id as `_id`: it is checked and
+/// removed, since the two legs write to different databases.
+///
 /// Whole-row equality note: the engine's upsert MERGE branch
 /// (`shamir-engine-table` `write/set/execute.rs` lines 27-34 and 168-171:
 /// `lookup_existing_for_set` then `merge_storage_bytes` patching the old
 /// bytes) overlays the stored record with the written fields, so the
-/// returned row is exactly the three written fields `k`/`marker`/`n` —
+/// stored row is exactly the three written fields `k`/`marker`/`n` —
 /// nothing more, nothing less.
 pub fn full_row(resp: &BatchResponse) -> QueryValue {
     let rd = resp.results.get(&OpSlot(1)).expect("rd result");
@@ -426,6 +449,12 @@ pub fn full_row(resp: &BatchResponse) -> QueryValue {
     let QueryValue::Map(map) = &*value else {
         panic!("row is a map object, got {value:?}")
     };
+    let mut map = map.clone();
+    let id = map.shift_remove("_id").expect("named row carries `_id`");
+    assert!(
+        id.as_str().is_some_and(|id| RecordId::from_str(id).is_ok()),
+        "`_id` is a record id: {id:?}"
+    );
     let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!(
@@ -436,7 +465,7 @@ pub fn full_row(resp: &BatchResponse) -> QueryValue {
     assert_eq!(map["k"], "e2e", "full row key field");
     assert_eq!(map["marker"], "numeric-roundtrip", "full row marker");
     assert_eq!(map["n"], 7, "full row n");
-    value.into_owned()
+    QueryValue::Map(map)
 }
 
 /// The expected full row, built typed: exactly `k="e2e"`,

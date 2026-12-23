@@ -24,13 +24,47 @@ pub const CURRENT_REPL_PROTO_VER: u32 = 1;
 /// closed against legacy peers that cannot hold a completed-reseed lineage.
 pub const REPL_CAP_IDENTITY_FENCE: &str = "identity_fence";
 
+/// Prefix of the capability by which a seeded follower names, on every pull,
+/// the journal hold its first load keeps on the leader (the manifest digest).
+/// A leader that does not know it ignores it, as any unknown capability.
+pub const REPL_CAP_SEED_HOLD_PREFIX: &str = "seed_hold:";
+
+/// The manifest digest named by a [`REPL_CAP_SEED_HOLD_PREFIX`] capability;
+/// anything but 64 hex characters is ignored.
+pub fn seed_hold_of(capabilities: Option<&[String]>) -> Option<&str> {
+    capabilities?
+        .iter()
+        .find_map(|capability| capability.strip_prefix(REPL_CAP_SEED_HOLD_PREFIX))
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Prefix of the capability by which a follower tells itself apart from the
+/// replicas sharing its account: `follower:<id>@<node_id>`, where `<id>` is
+/// stable for the repository it replicates into. It keys the follower's
+/// journal hold on the leader, together with the authenticated account.
+pub const REPL_CAP_FOLLOWER_PREFIX: &str = "follower:";
+
+/// `(id, node_id)` named by a [`REPL_CAP_FOLLOWER_PREFIX`] capability: the id
+/// is 1 to 64 hex characters; a node id over 128 bytes or with control
+/// characters reads as empty.
+pub fn follower_of(capabilities: Option<&[String]>) -> Option<(&str, &str)> {
+    let named = capabilities?
+        .iter()
+        .find_map(|capability| capability.strip_prefix(REPL_CAP_FOLLOWER_PREFIX))?;
+    let (id, node_id) = named.split_once('@')?;
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let printable = node_id.len() <= 128 && !node_id.chars().any(char::is_control);
+    Some((id, if printable { node_id } else { "" }))
+}
+
 /// Privileged replication request (leader-facing). Carried as the single
 /// `DbRequest::Repl` variant so the replication protocol versions
 /// independently of the client query protocol (REPLICATION §5, PR5).
 /// R0 implements only Hello + Pull (§5.3); Stream/InternerSync/Status
 /// are later phases and are intentionally absent here.
 #[derive(Debug, Clone, PartialEq, Eq, WireCodec)]
-#[serde(remote = "Self", tag = "repl_op", rename_all = "snake_case")]
 #[wire_codec(crate = "crate")]
 pub enum ReplRequest {
     /// Handshake: advertise protocol version + node identity, learn the
@@ -69,6 +103,13 @@ pub enum ReplRequest {
     },
 }
 
+/// One source table and the incarnation a follower of it takes its rows from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplTableInfo {
+    pub table: String,
+    pub incarnation: [u8; 16],
+}
+
 /// Per-repo advertisement in a [`ReplResponse::Hello`] reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplRepoInfo {
@@ -97,13 +138,17 @@ pub struct ReplRepoInfo {
     /// Named publications visible in full to this caller. Missing on older peers.
     #[serde(default)]
     pub publications: Vec<crate::admin::CreatePublicationOp>,
+    /// The repo's tables, listed before [`Self::current_version`] was read:
+    /// a follower holding everything through that version and recording
+    /// nothing about a table records these. Empty from older peers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<ReplTableInfo>,
 }
 
 /// Privileged replication reply. Every variant carries `leader_epoch`
 /// (VR-style fencing, §5.2): the follower tracks the max epoch seen and
 /// drops a connection whose epoch regresses.
 #[derive(Debug, Clone, PartialEq, Eq, WireCodec)]
-#[serde(remote = "Self", tag = "repl_kind", rename_all = "snake_case")]
 #[wire_codec(crate = "crate")]
 pub enum ReplResponse {
     /// Reply to [`ReplRequest::Hello`]: the leader's epoch + the set of

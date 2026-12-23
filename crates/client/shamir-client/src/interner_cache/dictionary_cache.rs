@@ -119,6 +119,30 @@ impl DictionaryCache {
             .read_sync(&self.key(database, repo), |_, e| e.incarnation)
     }
 
+    /// Every cached dictionary, entries ascending by id, as authorization
+    /// delivers it.
+    pub fn snapshots(&self) -> Vec<RepoDictionarySnapshot> {
+        let mut out = Vec::new();
+        self.entries.iter_sync(|(database, repo), entry| {
+            let complete = entry.map.is_populated();
+            let entries = if complete {
+                entry.map.entries()
+            } else {
+                Vec::new()
+            };
+            out.push(RepoDictionarySnapshot {
+                database: database.clone(),
+                repo: repo.clone(),
+                incarnation: entry.incarnation,
+                watermark: entry.map.complete_epoch(),
+                complete,
+                entries,
+            });
+            true
+        });
+        out
+    }
+
     /// Record a dump/refresh receipt (control op 60, reply record 21
     /// kind 60) for `(database, repo)` under the entry's own atomic step:
     /// `apply` merges the receipt into the legacy [`FieldMap`] (receiving
@@ -220,6 +244,16 @@ impl DictionaryCache {
                 true
             })
             .unwrap_or(false)
+    }
+
+    /// Forget the dictionary of `(database, repo)`.
+    pub(crate) fn forget(&self, database: &str, repo: &str) {
+        let _ = self.entries.remove_sync(&self.key(database, repo));
+    }
+
+    /// Forget every dictionary of `database`.
+    pub(crate) fn forget_database(&self, database: &str) {
+        self.entries.retain_sync(|key, _| key.0 != database);
     }
 
     fn key(&self, database: &str, repo: &str) -> (String, String) {

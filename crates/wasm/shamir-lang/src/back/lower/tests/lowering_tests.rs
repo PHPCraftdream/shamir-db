@@ -93,13 +93,19 @@ fn while_break_continue_verify_through_the_real_verifier() {
         block.terminator,
         Terminator::Branch(target) if target.0 == header
     )));
-    // The condition and both ifs produce conditional branches.
+    // Both ifs are conditional branches; the loop condition is the loop test.
     let branch_ifs = function
         .blocks
         .iter()
         .filter(|block| matches!(block.terminator, Terminator::BranchIf { .. }))
         .count();
-    assert_eq!(branch_ifs, 3);
+    assert_eq!(branch_ifs, 2);
+    let loop_tests = function
+        .blocks
+        .iter()
+        .filter(|block| matches!(block.terminator, Terminator::LoopTest { .. }))
+        .count();
+    assert_eq!(loop_tests, 1);
     // Break targets a forward block (the loop exit).
     assert!(function.blocks.iter().enumerate().any(|(index, block)| {
         matches!(block.terminator, Terminator::Branch(target) if target.0 > index as u32)
@@ -425,8 +431,10 @@ fn recursive_frame_limit_accounts_for_emitted_temporaries() {
         ..CompileLimits::default()
     };
     match lower_recursive_with(wide, &tight) {
-        Err(IrError::LimitExceeded { code: "B001", .. }) => {}
-        other => panic!("expected B001 limit rejection, got {:?}", other.map(|_| ())),
+        Err(IrError::Stack { message, .. }) => {
+            assert!(message.contains("recursive function `f`"), "{message}");
+        }
+        other => panic!("expected a stack rejection, got {:?}", other.map(|_| ())),
     }
     // The same body passes under the default 2048-byte frame cap.
     lower_recursive_source(wide, &CompileLimits::default());

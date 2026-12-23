@@ -164,20 +164,23 @@ fn assert_contract(record: &impl RecordRef, interner: &Interner, value: u64, str
     );
     assert!(matches(gte(n, lit_u64(value))));
     assert!(matches(lte(n, lit_u64(value))));
-    // Between only extracts ScalarRef, so Big/raw-u64 are unsupported.
-    assert_eq!(matches(between(n, lit_u64(value), lit_u64(value))), string);
-    // Literal InSet and dynamic In share the same scalar extraction limit.
-    assert_eq!(matches(in_(n, [lit_u64(value)])), string);
+    // A uint64 field is judged by Between and In like a stored string.
+    assert!(matches(between(n, lit_u64(value), lit_u64(value))));
+    assert!(!matches(between(n, lit_u64(other), lit_u64(other))));
+    assert!(matches(in_(n, [lit_u64(value)])));
     assert!(!matches(in_(n, [lit_u64(other)])));
-    assert_eq!(
-        matches(in_(
-            n,
-            [FilterValue::FieldRef {
-                path: FieldTarget::Source(field_n(interner)),
-            }],
-        )),
-        string
-    );
+    let not_in = |values: Vec<FilterValue>| Filter::NotIn {
+        field: FieldTarget::Source(n.clone()),
+        values,
+    };
+    assert!(!matches(not_in(vec![lit_u64(value)])));
+    assert!(matches(not_in(vec![lit_u64(other)])));
+    assert!(matches(in_(
+        n,
+        [FilterValue::FieldRef {
+            path: FieldTarget::Source(field_n(interner)),
+        }],
+    )));
 }
 
 #[test]

@@ -12,14 +12,23 @@
 //! degrades to `complete=false` with `Inc`/`W` still accurate (never
 //! truncate-and-claim); (5) a mid-session chmod grant is learned only at
 //! the NEXT `snapshots_for` call — the service is stateless, nothing is
-//! pushed.
+//! pushed; (6) the snapshots of one reply never exceed the budget, and the
+//! budget leaves the grant envelope its room.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use shamir_connect::common::credential::UserPublicKey;
+use shamir_connect::common::handle::{
+    ConnectionNonce, Generation, GenerationNonce, SessionHandle, SessionIdentity,
+};
+use shamir_connect::common::types::limits::{MAX_PRE_AUTH_FRAME, USERNAME_MAX_BYTES};
 use shamir_connect::common::wire::RepoDictionarySnapshot;
+use shamir_connect::frames::key_login::KeyLoginGrantFrame;
+use shamir_connect::frames::session::SessionGrant;
 use shamir_db::access::{principal64, Actor};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, RepoInstance};
+use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
@@ -27,7 +36,9 @@ use shamir_query_types::admin::ResourceRef;
 use shamir_transport_tcp::MAX_FRAME_SIZE_DEFAULT;
 use shamir_types::core::interner::{InternerQuota, MAX_REGISTRATION_NAME_BYTES};
 
-use crate::db_handler::DictionarySnapshotService;
+use crate::db_handler::{
+    DictionarySnapshotService, DICTIONARY_FRAME_BUDGET, GRANT_ENVELOPE_RESERVE_BYTES,
+};
 
 /// Generous per-call bound (hang detector; slow Windows runner).
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -62,7 +73,8 @@ async fn fixture() -> Arc<ShamirDb> {
 }
 
 /// In-memory `ShamirDb` with db `app` owned by alice and repo `main`,
-/// published directly with an explicit interner quota.
+/// published directly with an explicit interner quota. Its table has no store
+/// id: an engine-registered repo without any is closed as half-created.
 async fn fixture_with_quota(quota: InternerQuota) -> Arc<ShamirDb> {
     let shamir = tokio::time::timeout(CALL_TIMEOUT, ShamirDb::init_memory())
         .await
@@ -77,7 +89,7 @@ async fn fixture_with_quota(quota: InternerQuota) -> Arc<ShamirDb> {
         RepoInstance::from_factory_with_interner_quota_for_test(
             "main".to_string(),
             BoxRepoFactory::in_memory(),
-            Vec::new(),
+            vec![TableConfig::new("t")],
             quota,
         ),
     )
@@ -97,10 +109,15 @@ async fn fixture_with_quota(quota: InternerQuota) -> Arc<ShamirDb> {
 /// Intern `names` into `app.main`'s live interner (idempotent admin path);
 /// returns the admission-bound dictionary fence's incarnation.
 async fn intern(shamir: &ShamirDb, names: &[&str]) -> [u8; 16] {
+    intern_into(shamir, "main", names).await
+}
+
+/// [`intern`] for any repo of `app`.
+async fn intern_into(shamir: &ShamirDb, repo_name: &str, names: &[&str]) -> [u8; 16] {
     let repo = shamir
         .get_db("app")
         .expect("db exists")
-        .get_repo("main")
+        .get_repo(repo_name)
         .expect("repo exists");
     let permit = repo.write_domain().admit().await.expect("admit");
     let fence = repo
@@ -126,6 +143,11 @@ async fn snapshots(
     tokio::time::timeout(CALL_TIMEOUT, service.snapshots_for(actor, budget))
         .await
         .expect("snapshots_for must complete within the 120s bound")
+}
+
+/// Exact wire bytes of one snapshot.
+fn wire_len(snapshot: &RepoDictionarySnapshot) -> usize {
+    rmp_serde::to_vec(snapshot).expect("encode snapshot").len()
 }
 
 /// #2333 / §5: an authorized repo produces exactly one snapshot whose
@@ -200,13 +222,21 @@ async fn empty_dictionary_is_complete_true_with_zero_watermark() {
 /// §1 budget rule: when the reply budget cannot hold the entry list the
 /// snapshot degrades to `complete=false, entries=[]` while `Inc` and `W`
 /// stay ACCURATE (never truncate-and-claim completeness); with the real
-/// frame budget the same repo is `complete=true`.
+/// frame budget the same repo is `complete=true`. A budget below the header
+/// sends nothing.
 #[tokio::test]
 async fn budget_overflow_sets_complete_false_and_keeps_inc_accurate() {
     let shamir = fixture().await;
     let inc = intern(&shamir, &["alpha", "beta"]).await;
 
-    let tiny = snapshots(&shamir, &alice(), 8).await;
+    let large = snapshots(&shamir, &alice(), LARGE_BUDGET).await;
+    assert_eq!(large.len(), 1);
+    assert!(large[0].complete, "real budget carries the full entry list");
+    assert_eq!(large[0].entries.len(), 2);
+
+    assert!(snapshots(&shamir, &alice(), 8).await.is_empty());
+
+    let tiny = snapshots(&shamir, &alice(), wire_len(&large[0]) - 1).await;
     assert_eq!(tiny.len(), 1);
     assert!(
         !tiny[0].complete,
@@ -218,11 +248,70 @@ async fn budget_overflow_sets_complete_false_and_keeps_inc_accurate() {
     );
     assert_eq!(tiny[0].incarnation, inc, "Inc stays accurate");
     assert_eq!(tiny[0].watermark, 2, "W stays accurate");
+}
 
-    let large = snapshots(&shamir, &alice(), LARGE_BUDGET).await;
-    assert_eq!(large.len(), 1);
-    assert!(large[0].complete, "real budget carries the full entry list");
-    assert_eq!(large[0].entries.len(), 2);
+/// The snapshots of one reply never exceed the budget: every repo's header is
+/// reserved before an entry list is fitted, so a `complete=false` snapshot
+/// never lands on a frame an earlier repo has already filled.
+#[tokio::test]
+async fn budget_bounds_the_total_with_the_incomplete_headers() {
+    let shamir = fixture().await;
+    let cfg = RepoConfig::new("side", BoxRepoFactory::in_memory());
+    tokio::time::timeout(CALL_TIMEOUT, shamir.add_repo_as("app", cfg, alice()))
+        .await
+        .expect("add repo must complete within the 120s bound")
+        .expect("add side repo");
+    let _ = intern(&shamir, &["alpha", "beta"]).await;
+    let _ = intern_into(&shamir, "side", &["alpha", "beta"]).await;
+
+    let both = snapshots(&shamir, &alice(), LARGE_BUDGET).await;
+    assert_eq!(both.len(), 2);
+    let full: usize = both.iter().map(wire_len).sum();
+    for budget in 0..=full {
+        let out = snapshots(&shamir, &alice(), budget).await;
+        let total: usize = out.iter().map(wire_len).sum();
+        assert!(total <= budget, "budget {budget}: {total} snapshot bytes");
+    }
+
+    let exact = snapshots(&shamir, &alice(), full).await;
+    assert_eq!(exact.iter().filter(|s| s.complete).count(), 2);
+    let short = snapshots(&shamir, &alice(), full - 1).await;
+    assert_eq!(short.len(), 2, "both repos are still announced");
+    assert_eq!(short.iter().filter(|s| s.complete).count(), 1);
+}
+
+/// The budget leaves room for the widest grant envelope: a key-login grant
+/// echoing a hello as large as the pre-login frame allows.
+#[test]
+fn budgeted_dictionaries_fit_the_largest_grant_envelope() {
+    const KID_MAX_BYTES: usize = 64;
+    let frame = KeyLoginGrantFrame {
+        username: "u".repeat(USERNAME_MAX_BYTES),
+        kid: "k".repeat(KID_MAX_BYTES),
+        session_signing_key: UserPublicKey::from_bytes([1; 32]),
+        audience: "a".repeat(MAX_PRE_AUTH_FRAME - USERNAME_MAX_BYTES - KID_MAX_BYTES),
+        server_identity_key: [2; 32],
+        server_identity_version: u64::MAX,
+        challenge_transcript_hash: [3; 32],
+        receipt_sig: [4; 64],
+        session: SessionGrant {
+            internal_identity: SessionIdentity::from_bytes([5; 32]),
+            handle: SessionHandle::from_bytes([6; 32]),
+            generation: Generation::from_u64(u64::MAX),
+            generation_nonce: GenerationNonce::from_bytes([7; 32]),
+            connection_nonce: ConnectionNonce::from_bytes([8; 32]),
+            expires_at_ns: u64::MAX,
+            server_query_version: u8::MAX,
+            dictionaries: Vec::new(),
+        },
+    };
+    let envelope = frame.encode().expect("encode grant").len();
+    // The empty dictionaries array takes one byte, a full one up to five.
+    assert!(envelope - 1 + 5 <= GRANT_ENVELOPE_RESERVE_BYTES);
+    assert_eq!(
+        DICTIONARY_FRAME_BUDGET + GRANT_ENVELOPE_RESERVE_BYTES,
+        MAX_FRAME_SIZE_DEFAULT
+    );
 }
 
 /// §5 statelessness: a mid-session chmod grant on the store is NOT pushed

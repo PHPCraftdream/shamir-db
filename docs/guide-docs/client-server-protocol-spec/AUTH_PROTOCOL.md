@@ -86,8 +86,8 @@ bytes; the server sends no typed error.
     "identity_sig": bytes(64),           // см. §6 — signed by current Ed25519 priv
     "session_id": bytes(32),             // CSPRNG
     "expires_at_ns": u64,                // unix nanos (унифицировано с tickets_invalid_before_ns)
-    "resumption_ticket": Optional<bytes>,    // см. SESSION_RESUMPTION.md
-    "resumption_expires_at_ns": Optional<u64>,
+    "resumption_ticket": bytes(0),           // всегда пусто: билеты не выдаются
+    "resumption_expires_at_ns": 0,
     "kdf_upgrade_required": Optional<bool>,  // см. §13
     "rotation_in_progress": Optional<{       // Только когда server identity в overlap window
        "previous_pub": bytes(32),            // старый Ed25519 pub
@@ -405,7 +405,7 @@ typed server error.
 - (b) `~/.shamir/known_hosts` запись от предыдущего подключения (TOFU, native клиенты)
 - (c) **Embedded constant в JS bundle** (только browser-клиент — см. CLIENT_BROWSER §4.2; известные limitations browser path docs там же + SECURITY_MODEL §4.9)
 
-Для (a) и (b): если ни тот, ни другой not set И `--accept-new-host` не задан → клиент refuses подключение.
+Для (a) и (b): если ни тот, ни другой not set И `--accept-new-host` не задан → клиент refuses подключение. Отказ происходит после проверки подписи challenge и до отправки чего-либо, производного от пароля, и называет предъявленный `SHA256(server_pub_key)` (`ClientError::UnknownServer`, `UnknownServerError`; административная оболочка печатает его в stderr), чтобы его можно было сверить и указать как pin.
 
 `known_hosts` сопровождается integrity tag — см. IMPLEMENTATION_GUIDE §7.
 
@@ -437,7 +437,9 @@ planned key change through an independent trusted channel.
 
 ## 7. Session
 
-7.1. `session_id = random(32)` выдаётся при `auth_ok`.
+7.1. `session_id = random(32)` выдаётся при `auth_ok` и действует только для
+обязательной активации (SESSION_RESUMPTION.md §2). Рабочая сессия открывается
+кадром activation grant; ключ строки сессии — её `internal_identity`.
 
 7.2. Server in-memory state:
 ```
@@ -449,7 +451,7 @@ struct Session {
     last_activity: AtomicU64,
     transport_kind: u8,                     // tcp=0x01, ws=0x02
     binding_mode: u8,                       // см. §4.2
-    channel_binding_at_auth: bytes(32),     // снят с auth — для resumption check
+    channel_binding_at_auth: bytes(32),     // снят с auth
 }
 ```
 
@@ -463,20 +465,22 @@ struct SessionPermissions {
     // имплементация может добавлять precomputed bitmasks
 }
 ```
-Изменение ролей админом (`updateUser`, §12.5) автоматически invalidates все existing sessions И tickets для затронутого юзера.
+Изменение ролей админом (`updateUser`, §12.5) автоматически invalidates все existing sessions затронутого юзера.
 
 7.4. Лимиты:
 | Параметр | Значение |
 |---|---|
-| `SESSION_MAX_AGE` | 24 часа |
-| `SESSION_IDLE_TTL` | 30 минут |
+| Абсолютный срок сессии | 8 часов |
+| Простой | 15 минут |
 | `MAX_SESSIONS_PER_USER` | 16 |
 | `PER_SESSION_MEM` | 64 MB |
 
 **Overflow behavior** для `MAX_SESSIONS_PER_USER`:
 - При попытке 17-й сессии: oldest idle session evicted (LRU по `last_activity`).
-- Если **все 16 active** (last_activity < 1 минуты назад) → reject новый login с `authentication_failed` (generic, anti-enumeration).
+- Если **все 16 active** (last_activity < 1 минуты назад) → reject: соединение закрывается без activation grant, сессия не открывается. Проверка идёт после подтверждённого пароля и активации.
 - Audit event `session_evicted{reason="max_sessions_lru"}` или `auth_failed{reason="max_sessions"}` (только во внутренний log, наружу generic).
+
+**Вытесненная и истёкшая сессия** завершается сразу: сервер закрывает её соединение, не дожидаясь следующего запроса, подписки, курсоры и интерактивная транзакция пропадают. Простой считается от последнего принятого запроса; `Ping` — тоже запрос.
 
 7.5. **Per-request session validity check** [NORMATIVE]:
 
@@ -489,18 +493,19 @@ if session.created_at_ns <= user.tickets_invalid_before_ns:
     return
 ```
 
-Это закрывает race между `updateUser`/`kickSession` и in-flight requests/resumes:
-- Resume создаёт новую Session с `created_at_ns = now_ns`
+Если отзыв уже успел удалить сессию, опоздавший запрос получает `session_expired`; для клиента оба кода значат одно: войти заново.
+
+Это закрывает race между `updateUser` и in-flight requests. Переподключение сохраняет `created_at_ns` первичного входа, поэтому отозванную сессию оно не оживляет:
 - Если updateUser обновил `tickets_invalid_before_ns = now_ns_later` после создания этой сессии — следующий request от неё detected как invalid → kicked
 - Без этой проверки сессия escape'нула updateUser snapshot и жила до idle TTL
 
 Cost: один `u64 <=` compare per request — тривиально.
 
-7.6. После auth_ok все запросы несут `session_id` (transport-specific framing — см. TRANSPORT_*.md).
+7.6. После активации каждый запрос подписан держательским ключом сессии и несёт порядковый номер (SESSION_RESUMPTION.md §4).
 
-7.7. Session не персистентна. Restart сервера → re-auth (или resume через ticket).
+7.7. Session не персистентна. Restart сервера → re-auth.
 
-7.8. Disconnect transport → session evict через 5 секунд (window для transport switch via resumption).
+7.8. После disconnect сессию можно продолжить переподключением, пока не истёк простой или абсолютный срок (SESSION_RESUMPTION.md §5).
 
 ---
 
@@ -606,12 +611,21 @@ TTL фиксирован. Поля `bootstrap_token_ttl` в конфигурац
 
 Air-gapped deployments форму max задают только значением константы при сборке. По записи `server_meta` login отклоняет просроченный токен (§11.2.3), а следующий boot подметает файл (best-effort, §11.2.3).
 
-11.2.3. **Token output**. Запущенный сервер (`shamir-server`): если не задан `--skip-bootstrap`, нет ни `--bootstrap-password`, ни `--bootstrap-password-stdin`, а пользователя ровно с настроенным именем (`--bootstrap-user`, по умолчанию `admin`) ещё нет — проверяется только это имя, наличие суперпользователя под другим именем issuance не подавляет, — сервер генерирует 32 случайных байта и пишет в файл их base64url **без padding и без префикса** (`crates/server/shamir-server/src/boot/bootstrap.rs:132-136,158-165`) — по умолчанию `data_dir/bootstrap_token.txt`, путь меняет `--bootstrap-token-path <path>` (`main.rs:72-77`); на Unix права 0o600 выставляются best-effort (`bootstrap.rs:166-172`). Один раз на уровне WARN печатаются **username** (`user`) и **путь** к файлу (`token_path`), но не токен и не fingerprint (`crates/server/shamir-server/src/engine/server/server_launcher/support/helpers.rs:269-280`). Файл удаляется best-effort после успешного входа под bootstrap-пользователем, пока строка токена активна (`shamir-sync/src/sync/connection/handshake.rs:580-617`); предикат здесь — незакрытая запись метаданных плюс совпадение username, отдельного wire-режима «token login» нет (`handshake.rs:580-581`). «Ротирует только первый вход» не гарантируется: два одновременных успешных входа могут оба войти в ротацию, гарантия — токен перестаёт работать после завершения ротации (`crates/server/shamir-server/src/boot/bootstrap.rs:222-228`). Неиспользованный файл подметает **следующий boot** после истечения срока: подметание выполняется при любом режиме bootstrap, включая `--skip-bootstrap`, но удаляет файл только после успешной ротации credential и само best-effort (`durable_stores.rs:188-250`); фонового GC по таймеру нет. Просроченный токен login отклоняет сам, до засчитывания успеха, с аудит-причиной `bootstrap_token_expired` (`handshake.rs:446-465`). Токен не генерируется и файл не пишется, если существует пользователь ровно с **настроенным именем** (`ensure_superuser` проверяет только `lookup_by_name(name)`, `crates/server/shamir-server/src/boot/bootstrap.rs:117-119`) или задан `--skip-bootstrap` (`durable_stores.rs:295-297`); проверки «в каталоге вообще нет суперпользователя» или «это чистый первый запуск» нет, поэтому «нет password-флага ⇒ будет токен» верно и тогда, когда суперпользователь существует под другим именем. `--bootstrap-password-stdin` разбирает foreground CLI (`main.rs:568-576`), а не парсер Windows-службы: тот понимает только `--skip-bootstrap`, `--bootstrap-user`, `--bootstrap-password` и `--bootstrap-token-path` (`boot/policy/windows_service.rs:73-87`). Флагов `--bootstrap-token-tty` и `--bootstrap-token-file` нет ни у запущенного сервера, ни у библиотеки: библиотека (§11.3) возвращает байты токена и оставляет вывод вызывающему коду (`shamir-connect/src/server/auth/bootstrap.rs:115-131`). Описание ниже — спецификационный контракт вывода, в коде не реализованный ни в одном из двух режимов:
+11.2.3. **Token output**. Запущенный сервер (`shamir-server`): если не задан `--skip-bootstrap`, нет ни `--bootstrap-password`, ни `--bootstrap-password-stdin`, а пользователя с настроенным именем (`--bootstrap-user`, по умолчанию `admin`) ещё нет и в каталоге нет ни одного суперпользователя, сервер генерирует 32 случайных байта и пишет в файл их base64url **без padding и без префикса** (`crates/server/shamir-server/src/boot/bootstrap.rs:132-136,158-165`) — по умолчанию `data_dir/bootstrap_token.txt`, путь меняет `--bootstrap-token-path <path>` (`main.rs:72-77`); на Unix права 0o600 выставляются best-effort (`bootstrap.rs:166-172`). Один раз на уровне WARN печатаются **username** (`user`) и **путь** к файлу (`token_path`), но не токен и не fingerprint (`crates/server/shamir-server/src/engine/server/server_launcher/support/helpers.rs:269-280`). Файл удаляется best-effort после успешного входа под bootstrap-пользователем, пока строка токена активна (`shamir-sync/src/sync/connection/handshake.rs:580-617`); предикат здесь — незакрытая запись метаданных плюс совпадение username, отдельного wire-режима «token login» нет (`handshake.rs:580-581`). Ротация меняет только verifier: ни credential epoch, ни граница недействительности сессий не двигаются, поэтому сессия, открытая токеном, продолжает работать: через неё заводят постоянного администратора или регистрируют ключ. Эта сессия может один раз задать пароль самой bootstrap-записи (§11.2.5). «Ротирует только первый вход» не гарантируется: два одновременных успешных входа могут оба войти в ротацию, гарантия — токен перестаёт работать после завершения ротации (`crates/server/shamir-server/src/boot/bootstrap.rs:222-228`). Неиспользованный файл подметает **следующий boot** после истечения срока: подметание выполняется при любом режиме bootstrap, включая `--skip-bootstrap`, но удаляет файл только после успешной ротации credential и само best-effort (`durable_stores.rs:188-250`); фонового GC по таймеру нет. Просроченный токен login отклоняет сам, до засчитывания успеха, с аудит-причиной `bootstrap_token_expired` (`handshake.rs:446-465`). Токен не генерируется и файл не пишется, если существует пользователь с настроенным именем или любой суперпользователь (тогда сервер пишет в WARN их имена и ничего не создаёт — это относится и к explicit-password boot), или задан `--skip-bootstrap`. `--bootstrap-password-stdin` разбирает foreground CLI (`main.rs:568-576`), а не парсер Windows-службы: тот понимает только `--skip-bootstrap`, `--bootstrap-user`, `--bootstrap-password` и `--bootstrap-token-path` (`boot/policy/windows_service.rs:73-87`). Флагов `--bootstrap-token-tty` и `--bootstrap-token-file` нет ни у запущенного сервера, ни у библиотеки: библиотека (§11.3) возвращает байты токена и оставляет вывод вызывающему коду (`shamir-connect/src/server/auth/bootstrap.rs:115-131`). Описание ниже — спецификационный контракт вывода, в коде не реализованный ни в одном из двух режимов:
 - `--bootstrap-token-tty` (default): печать в stdout **только** если `isatty(stdout)`. Иначе server fails с инструкцией.
 - `--bootstrap-token-file <path>`: атомарно создать `chmod 600` файл, записать токен. Server **MUST** удалять файл (a) при `bootstrap_used` event AND (b) фоновым GC при `now_ns > bootstrap_token_expires_at_ns`. На startup server проверяет file existence vs `bootstrap_token_hash IS NULL` и удаляет orphan файл (audit event `bootstrap_token_file_orphan_cleaned`).
 - **Запрещено** логирование через `tracing!` / `log!` (требование spec-режима; запущенный сервер печатает на уровне WARN username и путь к файлу токена, но не токен и не fingerprint, см. выше).
 
 11.2.4. Fingerprint рядом с bootstrap token не печатается. Для обычного full SCRAM клиент вычисляет `base64url(SHA256(server_pub_key))` из подписанного server key в v2 challenge, сверяет configured pin (или проверяет допустимую цепочку от него) ДО Argon2id и proof; затем проверяет непрерывность ключа и финальную подпись в `auth_ok`. На mismatch клиент закрывает handshake без `client_proof`; pin не меняется автоматически. TOFU pin, если используется, публикуется только после успешной финальной проверки идентичности. См. §5.1, §5.3 и §6.5.
+
+11.2.5. **Первый пароль администратора.** Отдельной wire-операции нет: в сессии, открытой bootstrap-токеном, `ChangePasswordChallenge` возвращает salt и KDF-параметры verifier-а, против которого прошёл этот вход, а `ChangePasswordVerify` проверяет `client_proof_old` по нему, то есть «старый пароль» — сам токен (сервер держит этот verifier только в памяти сессии; в каталоге он уже заменён случайным). Условия:
+
+- только сессия, созданная входом по токену: reconnect по family, key login и любая другая сессия проверяют действующий пароль;
+- только пока учётной записи не задавали пароль (ни разу или после `recover-superuser`, §11.4): признак `password_chosen` в записи пользователя проверяется и ставится под write lock в одной атомарной записи с новым verifier-ом, поэтому из конкурентных попыток проходит одна, в том числе после перезапуска; отказ — `auth_failed`;
+- `active_keys` обязателен, все сессии учётной записи завершаются (как §12.5);
+- аудит ключей: `set_initial_password_kept_keys` / `set_initial_password_revoked_keys`; аудит сервера: событие `bootstrap_password_set`.
+
+Заданный пароль ротация токена (на login и на boot) не заменяет, а оставшаяся после неудачной ротации строка токена не блокирует вход по этому паролю.
 
 ### 11.3. Bootstrap connection
 
@@ -682,12 +696,14 @@ identity_sig_bootstrap = Ed25519::sign(priv,
 
 ### 11.4. Recovery
 
-Lost admin → `shamir-server --regen-bootstrap --confirm` (требует stop сервера + физический/SSH доступ + флаг `--confirm`):
-- Server reads stdin для confirmation phrase
-- Generate новый `bootstrap_token`, `superuser_ever_existed` остаётся `true`
-- Output token per `--bootstrap-token-*` config
-- Audit event `bootstrap_regen` записан
-- Старые admin'ы НЕ удаляются автоматически — operator делает manual cleanup после re-bootstrap
+Lost admin password: пока есть хоть один superuser, перезапуск не создаёт новых
+учётных записей, и запущенный сервер нового bootstrap-токена не выпускает. Офлайн
+это делает `recover-superuser`: только root / повышенный Administrator и только
+при остановленном сервере. Названный superuser получает новый одноразовый токен
+(24 часа, печатается один раз), его ключи входа и сессии отзываются, признак
+`password_chosen` сбрасывается (§11.2.5 снова действует), остальные учётные
+записи не меняются. Действие пишется в аудит ключей и в аудит сервера
+(`recover_superuser`). Условия и ограничения — IMPLEMENTATION_GUIDE.md §5.6.
 
 ---
 
@@ -751,7 +767,7 @@ where signed_by_old = Ed25519::sign(old_priv,
 
 **Emergency rotation (без grace окна):** server config `--identity-revoked` flag (см. IMPLEMENTATION_GUIDE §5.2). Active sessions terminate, new sessions reject пока operator не выполнит rotation properly.
 
-**Resumption во время rotation окна:** см. SESSION_RESUMPTION §5.
+**Переподключение:** challenge подписан текущим ключом сервера. Если он не совпадает с pin сессии, клиент отказывается и нужен обычный вход.
 
 ### 12.3. `unlockUser`
 
@@ -761,17 +777,39 @@ Response: { "ok": {} }
 ```
 Сбрасывает **И** `lockout_state` **И** `auth_failures` для всех subnet ключей данного user. Иначе пользователь застревает в высоком backoff после unlock.
 
-### 12.4. `kickSession`
+### 12.4. Завершение сессии
+
+Две операции завершают сессию по запросу. Сессия здесь — всё семейство: handle и все его поколения, соединение, подписки, курсоры и интерактивная транзакция.
 
 ```
-Request:  { "kickSession": {
-              "user": Option<String>,
-              "session_id_prefix": Option<bytes>     // hex prefix ≥4 bytes
-           }}
-Response: { "ok": { "killed_count": u32 } }
+DbRequest::Logout       { other_sessions: bool }
+DbRequest::KickSessions { user: String, session: Option<u64>, hmac: Option<String> }
+Response: DbResponse::SessionsEnded { count: u32 }
 ```
 
-**Атомарно (single transaction):** kill matching sessions + update `user.tickets_invalid_before_ns = now_ns` для затронутых юзеров (защита от resumption через украденный ticket с устаревшими ролями).
+- `Logout` завершает собственную сессию, а с `other_sessions: true` — и все остальные сессии того же пользователя. Прав не требует. Ответ приходит до закрытия соединения сервером.
+- `KickSessions` — только superuser, HMAC-тег обязателен (tag `0x0024`; канонические поля: `user`, затем `session` как `0` или `1 || u64`). `session` — `session_handle` из `ListActivity` (`kind: sessions`); без него завершаются все сессии пользователя, включая потерявшие соединение (в списке их не видно). Неизвестный пользователь или `session` — `not_found`.
+- Уже принятые запросы завершаемой сессии получают до 5 секунд на ответ, новые не принимаются. Зафиксированная запись не отменяется: начавшаяся фиксация идёт до конца, открытая транзакция откатывается.
+- Переподключение завершённой сессии отклоняется, в том числе уже начатое.
+- Оба события пишутся в audit log (`logout`, `kick_sessions`).
+- Через REST-слушатель обе операции запрещены; выданные семейству REST nonce перестают действовать вместе с ним.
+
+Закрытие соединения без `Logout` закрывает только соединение: сессию можно продолжить переподключением (SESSION_RESUMPTION.md). Помимо этих двух операций сессия заканчивается:
+
+- при смене пароля пользователя (все его сессии, при любом `active_keys`);
+- при отзыве ключа входа (только сессии, открытые этим ключом);
+- при изменении флага superuser или replicator;
+- при выдаче или отзыве роли (`grant_role`/`revoke_role`);
+- при удалении пользователя;
+- при перезапуске сервера (в том числе после восстановления, которое помещает все учётные данные в карантин);
+- после 15 минут без запросов (idle) и через 8 часов после первичного входа (absolute);
+- при вытеснении простаивающей сессии по лимиту сессий пользователя.
+
+Права доступа к данным (`chmod`, `chown`, `chgrp`, исключение из группы, удаление группы) сессию не завершают: каждый запрос проверяет их заново. Живая подписка перепроверяет их перед доставкой, если с прошлой проверки каталог менялся; потерявшая право на чтение хотя бы одного источника получает `closed` и заканчивается, не доставив ни одного события, записанного после изменения. Остальные подписки и сама сессия продолжаются. Пакет реактивной доставки с административными операциями от не-superuser отклоняется (`permission_denied`), как и в `Execute`.
+
+Отзыв действует так же, как `Logout`: соединение перестаёт читать, подписки, курсоры и открытая транзакция отменяются, переподключение отклоняется, а уже принятые запросы получают до 5 секунд на ответ. Запрос, сделавший изменение, получает свой ответ, даже если вместе с ним кончается и его сессия. Изменение, которое ничего не меняет (повторная установка флага, отзыв отсутствующей роли), сессий не трогает.
+
+Ответив на принятые запросы завершённой сессии, сервер ждёт до 1 секунды, чтобы клиент закрыл соединение первым; всё, что клиент присылает в это время, отбрасывается.
 
 ### 12.5. `updateUser` (admin)
 
@@ -797,11 +835,26 @@ Response: { "ok": { "changes_applied": bool } }
 ```
 
 **Race protection — двухуровневая:**
-- (a) **In-flight resumption:** новый resume after step 2 fails check `original_auth_at_ns > tickets_invalid_before_ns` (SESSION_RESUMPTION §5.4 step 9, strict `>`)
-- (b) **Sessions созданные между step 2 и step 4** (resume concurrent): покрываются **per-request session validity check** (§7.5) — на следующем request session detected as invalidated и kicked
+- (a) **Переподключение** перечитывает пользователя из каталога и сохраняет время первичного входа, поэтому после step 2 сессия отвергается
+- (b) **Sessions созданные между step 2 и step 4** (concurrent login): покрываются **per-request session validity check** (§7.5) — на следующем request session detected as invalidated и kicked
 - Step 4 = best-effort eager eviction для immediate kill TCP connection. Без §7.5 step 4 был бы insufficient race window.
 
 Self-service password change uses `ChangePasswordChallenge` / `ChangePasswordVerify` arms. The client derives keys from the old and new passwords; the server checks the old proof and stores the new keys. Details: §13.4.
+
+`ChangePasswordVerify` carries a **mandatory** member `active_keys` that says what happens to the user's login keys (the enrolled authentication keys). There is no default and no compatibility form:
+
+| Value | Numeric id | Effect |
+|---|---|---|
+| `keep_active` | `0` | Every active key stays usable: it moves to the new credential epoch. |
+| `revoke_all` | `1` | Every active key is revoked. A revoked key never comes back; a new one has to be enrolled. |
+
+On the numeric wire it is member `4` of the `ChangePasswordVerify` payload (`DbRequest` id `10`), after the four byte members. A request without it, or with another value, is refused as malformed (`invalid_request`) and changes nothing.
+
+The new password, the key choice and its audit record are one atomic write: a failure leaves the old password and the keys as they were. With either value every session of the user ends, the one that asked included, whether it logged in with the password or with a key. The key audit records the choice and, for `revoke_all`, the number of keys revoked.
+
+Every client sends this choice as a mandatory argument: `change_password` (Rust SDK), `changePassword` (TypeScript and Node), `password change --active-keys` (admin shell). After `ChangePasswordOk` each of them reports that the session has ended.
+
+Advice: after a suspected break-in choose `revoke_all`, because a key that was added with a stolen session would otherwise survive the new password. For a routine change choose `keep_active` and look at the key list (`ListAuthKeys`, `key list` in the admin shell) for keys you do not recognise.
 
 ### 12.5.1. `setSuperuser` (admin)
 
@@ -1035,6 +1088,7 @@ v1 transcript vectors are not an active handshake compatibility path.
 | `"SHAMIR-ROTATE-PROOF-v1"` | Challenge rotation-chain proof (§6.5); `auth_ok.rotation_in_progress` remains post-proof recovery data |
 | `"EXPORTER-ShamirDB-AUTH-v1"` | TLS exporter label |
 | `"SHAMIR-TICKET-v1"` | См. SESSION_RESUMPTION.md |
+| `"SHAMIR-AUTH-KEY-ENROLL-v1"` | Транскрипт регистрации ключа (SESSION_RESUMPTION.md §3.1) |
 
 ---
 
@@ -1054,7 +1108,7 @@ v1 transcript vectors are not an active handshake compatibility path.
 
 - **SECURITY_MODEL.md** — adversary model, threat coverage, non-guarantees, recovery overview
 - **IMPLEMENTATION_GUIDE.md** — operational details (storage, observability, audit log, log redaction, dependencies, recovery runbooks, admin command schemas)
-- **SESSION_RESUMPTION.md** — fast reconnect через ticket
+- **SESSION_RESUMPTION.md** — активация, вход по ключу, подписанные запросы, переподключение
 - **TRANSPORT_TCP.md, TRANSPORT_WS.md** — конкретные transport bindings
 - **ADMIN_UI_HOSTING.md** — removal notice (no HTTP admin UI)
 - **CLIENT_BROWSER.md** — browser SDK guidelines

@@ -57,6 +57,7 @@ fn deep_batch_op(depth: usize) -> BatchOp {
                 batch,
             }),
             _ => BatchOp::Subscribe(SubscribeOp {
+                incarnations: false,
                 subscribe: vec![SubscriptionSource {
                     table: TableRef::new("users"),
                     filter: None,
@@ -540,6 +541,7 @@ fn enum_identifier_forms_accepted_by_the_wire_decoder_stay_accepted() {
         );
     }
     let typed = BatchOp::Subscribe(crate::subscribe::SubscribeOp {
+        incarnations: false,
         subscribe: Vec::new(),
         deliver: DeliverMode::Records,
         initial: false,

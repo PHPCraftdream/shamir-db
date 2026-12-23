@@ -19,10 +19,14 @@
 //!   `ScalarError("bad_pattern")`.
 //! - All functions are pure + deterministic but remain unvouched for indexing.
 
+use crate::compare::compare;
 use crate::functions::text::regex_cache;
-use crate::registry::{arg_i64, arg_str, v_bool, FnEntry, ScalarError, ScalarRegistry};
+use crate::registry::{
+    arg_dec, arg_i64, arg_str, v_bool, v_dec, FnEntry, ScalarError, ScalarRegistry,
+};
 use regex::Regex;
 use shamir_types::types::value::QueryValue;
+use std::cmp::Ordering;
 use std::sync::LazyLock;
 
 static EMAIL_RE: LazyLock<Regex> =
@@ -45,6 +49,16 @@ static IPV4_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 // Loose E.164: optional leading '+', then 7..=15 digits.
 static PHONE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\+?[1-9][0-9]{6,14}$").unwrap());
+
+/// One argument of `in_range` in the form [`compare`] takes exactly: a float
+/// stays a float, any other number becomes a `Dec`.
+fn bound_value(args: &[QueryValue], i: usize) -> Result<QueryValue, ScalarError> {
+    let decimal = arg_dec(args, i)?;
+    Ok(match args.get(i) {
+        Some(float @ QueryValue::F64(_)) => float.clone(),
+        _ => v_dec(decimal),
+    })
+}
 
 /// Validate an IPv6 textual address (covers `::` compression and the
 /// IPv4-mapped tail form) by deferring to the std-library parser.
@@ -390,13 +404,15 @@ pub fn register(reg: &mut ScalarRegistry) {
         "in_range",
         FnEntry::pure(
             |a| {
-                let x = crate::registry::arg_dec(a, 0)?;
-                let lo = crate::registry::arg_dec(a, 1)?;
-                let hi = crate::registry::arg_dec(a, 2)?;
-                if lo > hi {
+                let x = bound_value(a, 0)?;
+                let lo = bound_value(a, 1)?;
+                let hi = bound_value(a, 2)?;
+                if compare(&lo, &hi) == Ordering::Greater {
                     return Err(ScalarError::builtin("bad_bounds"));
                 }
-                Ok(v_bool(x >= lo && x <= hi))
+                Ok(v_bool(
+                    compare(&x, &lo) != Ordering::Less && compare(&x, &hi) != Ordering::Greater,
+                ))
             },
             3,
             Some(3),

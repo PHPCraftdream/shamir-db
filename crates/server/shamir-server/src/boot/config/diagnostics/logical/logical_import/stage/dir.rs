@@ -11,6 +11,8 @@
 use std::fs::File;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -52,7 +54,11 @@ impl ImportStage {
         let prefix = target_stage_prefix(target);
         let marker_content = target_marker_content(target);
         remove_stale(parent, &prefix, &marker_content)?;
-        let directory = Builder::new()
+        let mut builder = Builder::new();
+        // The stage becomes the data directory: its owner's alone.
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        let directory = builder
             .prefix(&prefix)
             .rand_bytes(STAGE_RANDOM_LENGTH)
             .tempdir_in(parent)

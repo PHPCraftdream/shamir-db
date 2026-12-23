@@ -31,6 +31,11 @@ import re
 import sys
 from typing import Any
 
+# ``-I`` keeps the script directory off sys.path.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "compiled"))
+
+from semver_check import PUBLIC_API_CRATES  # noqa: E402
+
 REQUIRED_JOBS = [
     "plan",
     "affected",
@@ -51,8 +56,20 @@ REQUIRED_JOBS = [
     "engine-features",
     "test-discovery",
     "node-binding",
+    "semver",
+    "ts-e2e",
+    "node-e2e",
+    "recursion-release",
     "matrix-self-check",
 ]
+
+# Checks a job reports by an output: its success alone does not show they ran.
+REQUIRED_OUTPUTS = {"ts-e2e": ("offline_account_switch", "passed")}
+
+# Jobs of the weekly and manual runs only: skipped by design on every other
+# event, and never excused on these, not even by the matrix.
+SCHEDULED_ONLY_JOBS = frozenset({"recursion-release"})
+SCHEDULED_EVENTS = frozenset(("schedule", "workflow_dispatch"))
 
 # Only these explicitly named jobs may be skipped for push-tree equality.
 # Keep this aligned with workflow-level `if:` guards; source-integrity,
@@ -67,11 +84,13 @@ TREE_SKIP_JOBS = frozenset(
         "test-discovery",
         "rust-guard-selftest",
         "node-binding",
+        "ts-e2e",
+        "node-e2e",
     }
 )
 
 MATRIX_FLAGS = frozenset(
-    {"engine", "ts", "node", "wasm32", "deny", "pipeline", "docs_only"}
+    {"engine", "ts", "node", "live", "wasm32", "deny", "pipeline", "docs_only"}
 )
 CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 VALID_RESULTS = frozenset(("success", "failure", "cancelled", "skipped"))
@@ -94,6 +113,9 @@ FULL_TIER_ONLY_JOBS = frozenset(
         "rustdoc",
         "engine-features",
         "node-binding",
+        "semver",
+        "ts-e2e",
+        "node-e2e",
     }
 )
 
@@ -215,6 +237,8 @@ def _matrix_skip_reason(job: str, matrix: dict[str, Any]) -> str | None:
         return None
     if job == "clippy":
         return "matrix selected no crate rows" if not crates else None
+    if job == "semver" and not any(row["name"] in PUBLIC_API_CRATES for row in crates):
+        return "matrix selected no public API crate"
     has_lib = any(row["lib"] for row in crates)
     if job == "wasm32-guest-check" and not flags["wasm32"]:
         return "matrix wasm32 flag is false"
@@ -232,6 +256,8 @@ def _matrix_skip_reason(job: str, matrix: dict[str, Any]) -> str | None:
         return "matrix ts flag is false"
     if job == "node-binding" and not flags["node"]:
         return "matrix node flag is false"
+    if job in {"ts-e2e", "node-e2e"} and not flags["live"]:
+        return "matrix live flag is false"
     if job == "deny" and not flags["deny"]:
         return "matrix deny flag is false"
     return None
@@ -282,12 +308,22 @@ def evaluate(
         elif result in ("failure", "cancelled"):
             # Failed/cancelled jobs are never excused by tier, matrix, or tree.
             reasons.append("job %s: %s" % (job, result))
+        elif result == "success" and job in REQUIRED_OUTPUTS:
+            name, expected = REQUIRED_OUTPUTS[job]
+            outputs = info.get("outputs")
+            if not isinstance(outputs, dict) or outputs.get(name) != expected:
+                reasons.append("job %s: %s did not run" % (job, name))
         elif result == "skipped":
             if job == "matrix-self-check" and event != "pull_request":
                 if notices is not None:
                     notices.append(
                         "matrix-self-check skipped: event %s is not pull_request" % event
                     )
+                continue
+
+            if job in SCHEDULED_ONLY_JOBS:
+                if event in SCHEDULED_EVENTS:
+                    reasons.append("job %s unexpectedly skipped" % job)
                 continue
 
             # The fast tier is explicitly not merge-ready. Only full-tier jobs

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use shamir_db::engine::repo::SeedFollower;
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::{ReplRepoInfo, ReplResponse};
@@ -53,7 +54,7 @@ async fn pause_before_retry_page() {
     }
 }
 
-use super::source::ReplSource;
+use super::source::{PullClaim, ReplSource};
 use crate::replication::{error::ReplError, LeaderStreamMetrics};
 pub const MAX_PULL_EVENTS: u32 = 1024;
 pub const PULL_MIN_PARK_DWELL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -112,6 +113,33 @@ impl InProcessReplSource {
 
 #[async_trait]
 impl ReplSource for InProcessReplSource {
+    async fn pull_as(
+        &self,
+        db: &str,
+        repo: &str,
+        from_version: u64,
+        limit: u32,
+        wait_ms: Option<u32>,
+        claim: PullClaim<'_>,
+    ) -> Result<ReplResponse, ReplError> {
+        if let Some(instance) = self.leader.get_db(db).and_then(|db| db.get_repo(repo)) {
+            // No session here: every in-process follower shares one account.
+            let follower = SeedFollower {
+                user_id: [0; 16],
+                user: "in-process".to_owned(),
+                follower_id: claim.follower_id.to_owned(),
+                node_id: claim.node_id.to_owned(),
+            };
+            let tracked = instance
+                .track_journal_hold(&follower, claim.seed_hold, from_version)
+                .await;
+            if let Err(error) = tracked {
+                tracing::warn!("replication: journal hold for {db}/{repo} failed: {error}");
+            }
+        }
+        self.pull(db, repo, from_version, limit, wait_ms).await
+    }
+
     async fn hello(&self, _node_id: &str) -> Result<ReplResponse, ReplError> {
         let mut repos = Vec::new();
         for db in self.leader.list_dbs() {
@@ -141,7 +169,10 @@ impl ReplSource for InProcessReplSource {
                     .certified_gap_interval()
                     .await
                     .map_err(|e| ReplError::Transport(e.to_string()))?;
+                // Before `current_version`: see `ReplRepoInfo::tables`.
+                let tables = super::source::advertised_tables(&instance);
                 repos.push(ReplRepoInfo {
+                    tables,
                     schema_digest: Some(
                         super::source::seed::fence::live_schema(&self.leader, &db, &repo).await?,
                     ),
@@ -315,6 +346,22 @@ impl ReplSource for InProcessReplSource {
             }
         }
 
+        // Mirrors `handle_pull`: the events belong to this instance's dictionary.
+        let still_served = self
+            .leader
+            .get_db(db)
+            .and_then(|db| db.get_repo(repo))
+            .is_some_and(|live| Arc::ptr_eq(live.write_domain(), instance.write_domain()));
+        let dictionary = match instance.dictionary_incarnation().await {
+            Ok(dictionary) if still_served => Some(dictionary),
+            _ => {
+                return Ok(ReplResponse::Error {
+                    leader_epoch: self.epoch(),
+                    fault_code: WireFaultCode::Internal,
+                });
+            }
+        };
+
         let wire_events: Vec<WireReplicatedEvent> =
             jr.0.iter()
                 .map(|event| WireReplicatedEvent {
@@ -335,9 +382,11 @@ impl ReplSource for InProcessReplSource {
                                 shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
                             },
                             value: change.value.as_ref().map(|value| value.to_vec()),
+                            incarnation: event.event.incarnation_of(&change.table),
                         })
                         .collect(),
                     field_bindings: event.field_bindings.clone(),
+                    dictionary,
                 })
                 .collect();
         let events_bytes = wire_encode(&wire_events)

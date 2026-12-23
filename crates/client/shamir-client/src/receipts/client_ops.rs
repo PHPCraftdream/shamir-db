@@ -4,6 +4,7 @@
 //! one attempt, and response decoding are identical to production).
 
 use std::future::Future;
+use std::sync::OnceLock;
 
 use shamir_query_types::admin::ChangesSinceResponse;
 use shamir_query_types::batch::{BatchRequest, BatchResponse, VisibilityState, VisibilityWait};
@@ -33,7 +34,10 @@ impl Client {
         visibility_wait: Option<VisibilityWait>,
     ) -> Result<(BatchResponse, Vec<AliasReceipt>), ClientError> {
         execute_with_receipts_via(
-            |req| async move { self.roundtrip(&req).await },
+            |mut req| async move {
+                let reply = self.roundtrip_declaring(&mut req).await;
+                reply.map(|(response, _)| response)
+            },
             None,
             db,
             batch,
@@ -52,15 +56,76 @@ impl Client {
         cursor: u64,
         limit: Option<u64>,
     ) -> Result<ChangesSinceResponse, ClientError> {
-        changes_since_via(
-            |req| async move { self.roundtrip(&req).await },
+        self.changes_since_with_dictionary(db, repo, cursor, limit)
+            .await
+            .map(|(response, _)| response)
+    }
+
+    /// [`Client::changes_since`] with the dictionary incarnation the events'
+    /// values were written under, for [`Client::name_record`]. `None` when
+    /// the request declared none.
+    pub async fn changes_since_with_dictionary(
+        &self,
+        db: &str,
+        repo: &str,
+        cursor: u64,
+        limit: Option<u64>,
+    ) -> Result<(ChangesSinceResponse, Option<[u8; 16]>), ClientError> {
+        self.changes_since_read(db, repo, cursor, limit, false)
+            .await
+    }
+
+    /// [`Client::changes_since_with_dictionary`] where every change also
+    /// names the incarnation of its table, so a table dropped and created
+    /// again under its name shows. Older servers refuse the request.
+    pub async fn changes_since_with_incarnations(
+        &self,
+        db: &str,
+        repo: &str,
+        cursor: u64,
+        limit: Option<u64>,
+    ) -> Result<(ChangesSinceResponse, Option<[u8; 16]>), ClientError> {
+        self.changes_since_read(db, repo, cursor, limit, true).await
+    }
+
+    async fn changes_since_read(
+        &self,
+        db: &str,
+        repo: &str,
+        cursor: u64,
+        limit: Option<u64>,
+        incarnations: bool,
+    ) -> Result<(ChangesSinceResponse, Option<[u8; 16]>), ClientError> {
+        let declared = OnceLock::new();
+        let slot = &declared;
+        let response = changes_since_via(
+            |mut req| async move {
+                let reply = self.roundtrip_declaring(&mut req).await;
+                if let Some(dictionary) = declared_dictionary(&req, repo) {
+                    // Set once: `send` runs once.
+                    let _ = slot.set(dictionary);
+                }
+                reply.map(|(response, _)| response)
+            },
             db,
             repo,
             cursor,
             limit,
+            incarnations,
         )
-        .await
+        .await?;
+        Ok((response, declared.into_inner()))
     }
+}
+
+/// The dictionary incarnation `request` declares for `repo`: the one the
+/// server accepted, or it would have refused the request.
+fn declared_dictionary(request: &DbRequest, repo: &str) -> Option<[u8; 16]> {
+    let DbRequest::Execute { batch, .. } = request else {
+        return None;
+    };
+    let scope = batch.scopes.iter().find(|scope| scope.repo == repo)?;
+    <[u8; 16]>::try_from(scope.incarnation.as_slice()).ok()
 }
 
 /// Production core for [`Client::execute_with_receipts`]: the WHOLE entry
@@ -112,6 +177,7 @@ pub(crate) async fn changes_since_via<F, Fut>(
     repo: &str,
     cursor: u64,
     limit: Option<u64>,
+    incarnations: bool,
 ) -> Result<ChangesSinceResponse, ClientError>
 where
     F: FnOnce(DbRequest) -> Fut,
@@ -122,6 +188,7 @@ where
         Some(limit) => op.limit(limit),
         None => op,
     };
+    let op = if incarnations { op.incarnations() } else { op };
     let mut batch = crate::builder::batch::Batch::new();
     let handle = batch.changes_since(CHANGES_SINCE_ALIAS, op);
     // FK1 row 7: aliases never travel; results are keyed by the builder's

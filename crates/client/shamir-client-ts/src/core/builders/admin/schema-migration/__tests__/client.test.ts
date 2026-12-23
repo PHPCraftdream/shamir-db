@@ -638,7 +638,15 @@ describe('application-schema migration client (deterministic fixture)', () => {
       expect(mapped.retryable).toBe(false);
     }
 
-    // The deferred admission, in BOTH observed shapes.
+    // The deferred admission by its own wire code.
+    const coded = mapMigrationServerError(
+      'schema_migration_operation_deferred',
+      'local prose',
+    );
+    expect(coded.code).toBe('deferred_operation');
+    expect(coded.serverCode).toBe('schema_migration_operation_deferred');
+
+    // The deferred admission, in BOTH observed prose shapes.
     const rawDeferred = mapMigrationServerError(
       'internal',
       'schema_migration_operation_deferred: journal busy',

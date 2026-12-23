@@ -296,6 +296,16 @@ class DeclaredEdgeAndPathRuleTest(unittest.TestCase):
         self.assertEqual(prose["crates"], [])
         self.assertFalse(prose["flags"]["ts"])
 
+    def test_browser_guide_alone_runs_the_ts_suite_that_pins_its_example(self):
+        guide = "docs/guide-docs/client-server-protocol-spec/CLIENT_BROWSER.md"
+        packages = [pkg("shamir-query-types", directory="crates/query/shamir-query-types")]
+        result = select([guide], packages, real_edges())
+        self.assertTrue(result["flags"]["ts"])
+        self.assertFalse(result["flags"]["live"])
+        self.assertEqual(result["crates"], [])
+        trimmed = without_edges(real_edges(), "CLIENT_BROWSER.md")
+        self.assertFalse(select([guide], packages, trimmed)["flags"]["ts"])
+
     def test_numeric_vectors_alone_set_ts_flag_and_stay_bounded(self):
         # A vectors-only change must run ts-unit (the TS wire-dictionary
         # suites read the file) and the Node binding's error_wire target (it
@@ -514,6 +524,57 @@ DICTIONARY = "docs/guide-docs/client-server-protocol-spec/wire-dictionary.json"
 GENERATED_IDS = "crates/client/shamir-client-ts/src/core/support/wire-dict/ids/generated/ids.gen.ts"
 REGISTER = "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/register/refusal_register.json"
 BUILDER = "crates/client/shamir-client-ts/src/core/builders/write/batch.ts"
+
+
+class LiveClientGateSelectionTest(unittest.TestCase):
+    """`live` follows what is compiled into the server or the binding."""
+
+    def setUp(self):
+        self.config = real_edges()
+        self.packages = numeric_packages() + [
+            pkg("shamir-test-diag", directory="crates/devtools/shamir-test-diag"),
+        ]
+        server = next(p for p in self.packages if p["name"] == "shamir-server")
+        server["dependencies"].append({"name": "shamir-test-diag", "kind": "dev"})
+
+    def live(self, *paths):
+        return select(list(paths), self.packages, self.config)["flags"]["live"]
+
+    def test_server_binding_and_client_changes_run_the_live_lanes(self):
+        for path in (
+            "crates/server/shamir-server/src/lib.rs",
+            "crates/server/shamir-server-security/src/lib.rs",
+            "crates/engine/shamir-engine/src/lib.rs",
+            "crates/query/shamir-query-types/src/lib.rs",
+            "crates/net/shamir-connect/src/lib.rs",
+            "crates/client/shamir-client/src/lib.rs",
+            "crates/client/shamir-client-node/js/wrapper.js",
+            "crates/client/shamir-client-ts/src/core/client/client.ts",
+            "docs/guide-docs/client-server-protocol-spec/wire-dictionary.json",
+            "tests/e2e/e2e.test.js",
+            "rust-toolchain.toml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(self.live(path))
+
+    def test_changes_that_reach_neither_build_do_not_pay(self):
+        for path in (
+            "docs/guide-docs/KNOWN_LIMITATIONS.md",
+            "crates/client/shamir-client-ts/README.md",
+            "crates/server/shamir-server/tests/it.rs",
+            "crates/engine/shamir-engine/src/table/tests/a_tests.rs",
+            "crates/engine/shamir-engine/benches/b.rs",
+            "crates/devtools/shamir-test-diag/src/lib.rs",
+            "crates/devtools/shamir-e2e/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(self.live(path))
+
+    def test_dictionary_edge_alone_carries_its_live_flag(self):
+        trimmed = without_edges(self.config, "wire-dictionary.json")
+        result = select(["docs/guide-docs/client-server-protocol-spec/wire-dictionary.json"],
+                        self.packages, trimmed)
+        self.assertFalse(result["flags"]["live"])
 
 
 class NumericWireLiveReaderTest(unittest.TestCase):

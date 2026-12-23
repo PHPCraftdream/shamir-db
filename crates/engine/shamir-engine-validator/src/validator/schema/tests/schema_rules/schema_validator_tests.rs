@@ -70,7 +70,7 @@ async fn required_field_missing() {
     let v = run_schema(rules, Some(&qv)).await;
     assert!(!v.is_ok());
     assert_eq!(v.errors.len(), 1);
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::MissingRequired);
     assert_eq!(v.errors[0].0.path.as_ref().unwrap(), &fid_path(&["email"]));
 }
 
@@ -88,7 +88,7 @@ async fn null_field_rejected_when_not_nullable() {
     let qv = fields_from(vec![("email", QueryValue::Null)]);
     let v = run_schema(rules, Some(&qv)).await;
     assert!(!v.is_ok());
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::NullNotAllowed);
     assert_eq!(v.errors[0].0.path.as_ref().unwrap(), &fid_path(&["email"]));
 }
 
@@ -129,7 +129,7 @@ async fn multiple_errors_accumulated() {
     assert!(v
         .errors
         .iter()
-        .all(|e| { e.0.code == WireFaultCode::Validation && e.0.path.is_some() }));
+        .all(|e| { e.0.code == WireFaultCode::MissingRequired && e.0.path.is_some() }));
 }
 
 #[tokio::test]
@@ -143,11 +143,14 @@ async fn mixed_errors() {
     assert_eq!(v.errors.len(), 2);
 
     // The missing required field and the out-of-range field are reported
-    // at their own typed paths (both are Validation-category faults — the
-    // lane-1 code namespace has no per-rule-category codes).
-    let paths: Vec<_> = v.errors.iter().map(|e| e.0.path.clone()).collect();
-    assert!(paths.contains(&Some(fid_path(&["email"]))));
-    assert!(paths.contains(&Some(fid_path(&["age"]))));
+    // at their own typed paths, each under its own code.
+    let faults: Vec<_> = v
+        .errors
+        .iter()
+        .map(|e| (e.0.code, e.0.path.clone()))
+        .collect();
+    assert!(faults.contains(&(WireFaultCode::MissingRequired, Some(fid_path(&["email"])))));
+    assert!(faults.contains(&(WireFaultCode::OutOfRange, Some(fid_path(&["age"])))));
 }
 
 // ── Type + constraint combos ────────────────────────────────────────────────
@@ -157,7 +160,7 @@ async fn int_unsigned_via_builder() {
     let rules = vec![rule(segs(&["count"])).int().unsigned().build()];
     let qv = fields_from(vec![("count", QueryValue::Int(-1))]);
     let v = run_schema(rules, Some(&qv)).await;
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::OutOfRange);
 }
 
 #[tokio::test]
@@ -165,7 +168,7 @@ async fn string_max_len_via_builder() {
     let rules = vec![rule(segs(&["name"])).string().max_len(5).build()];
     let qv = fields_from(vec![("name", QueryValue::Str("toolongname".into()))]);
     let v = run_schema(rules, Some(&qv)).await;
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::TooLong);
 }
 
 #[tokio::test]
@@ -179,7 +182,7 @@ async fn nested_path_check() {
     addr.insert("zip".to_string(), QueryValue::Str("123".into()));
     let qv = fields_from(vec![("address", QueryValue::Map(addr))]);
     let v = run_schema(rules, Some(&qv)).await;
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::WrongLength);
 }
 
 #[tokio::test]
@@ -198,7 +201,7 @@ async fn one_of_via_schema() {
     }];
     let qv = fields_from(vec![("status", QueryValue::Str("deleted".into()))]);
     let v = run_schema(rules, Some(&qv)).await;
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::NotInEnum);
 }
 
 // ── Audit group 25 / defect 2: precomputed `one_of` set ──────────────────
@@ -249,7 +252,7 @@ async fn one_of_large_list_rejects_absent_value() {
     let rules = vec![one_of_rule("status", large_status_list())];
     let qv = fields_from(vec![("status", QueryValue::Str("status_9999".into()))]);
     let v = run_schema(rules, Some(&qv)).await;
-    assert_eq!(v.errors[0].0.code, WireFaultCode::Validation);
+    assert_eq!(v.errors[0].0.code, WireFaultCode::NotInEnum);
 }
 
 #[tokio::test]

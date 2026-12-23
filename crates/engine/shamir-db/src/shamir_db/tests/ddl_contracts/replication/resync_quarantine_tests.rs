@@ -20,7 +20,7 @@ use crate::engine::repo::RepoConfig;
 use crate::shamir_db::dict_scope;
 use crate::shamir_db::dict_scope::field_scope;
 use crate::types::value::QueryValue;
-use crate::{AdminExecOptions, AdminReplyCodec};
+use crate::AdminExecOptions;
 
 use super::helpers::{list_reply_typed, setup, sub_field};
 
@@ -78,9 +78,8 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
     assert_eq!(subscriptions[0].state, "resync_required");
 
     // `ReplicationStatus` carries a TYPED reply row
-    // (`TypedReplyDto::SeedRepositoryStatusLive`) under
-    // `AdminReplyCodec::Numeric` — it still succeeds and echoes the row
-    // verbatim. The fixture has no `app` db, so the profile resolves no
+    // (`TypedReplyDto::SeedRepositoryStatusLive`) — it still succeeds and
+    // echoes the row verbatim. The fixture has no `app` db, so the profile resolves no
     // stream and the row is the catalogue fallback variant.
     let mut b = Batch::new();
     b.id(3);
@@ -94,7 +93,6 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
                 policy: shamir_query_types::batch::ExecPolicy::EMBEDDED,
                 repo_admin_observer: None,
                 cancel: None,
-                admin_codec: AdminReplyCodec::Numeric,
             },
         )
         .await
@@ -335,7 +333,6 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
                 policy: shamir_query_types::batch::ExecPolicy::EMBEDDED,
                 repo_admin_observer: None,
                 cancel: None,
-                admin_codec: AdminReplyCodec::Numeric,
             },
         )
         .await

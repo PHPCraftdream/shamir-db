@@ -539,7 +539,7 @@ async fn drop_table_without_cascade_still_works() {
 /// When another table references this one via foreign key, the drop
 /// is refused even with cascade=true.
 ///
-/// NOTE: Phase D.3 `drop_refused_fk` guard is verified by
+/// NOTE: Phase D.3 `still_referenced` guard is verified by
 /// `declarative_schema_e2e::drop_table_refused_when_fk_exists`.
 /// Reproducing the full FK scenario here is expensive (requires schema
 /// with foreign_key rule on a second table + system-store persistence).
@@ -549,7 +549,7 @@ async fn drop_table_without_cascade_still_works() {
 async fn drop_table_cascade_does_not_bypass_fk_guard_comment() {
     // This test exists as a contract marker.  The actual guard is
     // tested in declarative_schema_e2e.  In the handler, the
-    // `drop_refused_fk` check is positioned BEFORE the cascade
+    // `still_referenced` check is positioned BEFORE the cascade
     // cleanup block, so even with cascade=true, a foreign-key
     // reference from another table will cause the drop to fail.
     //

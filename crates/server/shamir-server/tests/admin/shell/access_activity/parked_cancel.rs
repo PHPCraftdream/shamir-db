@@ -293,12 +293,14 @@ fn renew_holder_and_check_victim(
     fixture: &ShellFixture,
     holder: &RawSession,
     tx_handle: u64,
+    scope: &super::seed_wasm::SeedScope,
     victim: &tokio::task::JoinHandle<DbResponse>,
     deadline: Instant,
     context: &str,
 ) {
     assert!(!victim.is_finished(), "victim finished {context}");
     let mut batch = Batch::new();
+    batch.scopes(scope.tables.clone());
     batch
         .try_query(
             "keeper",
@@ -334,6 +336,7 @@ fn await_parked_row(
     deadline: Instant,
     holder: RawSession,
     tx_handle: u64,
+    scope: &super::seed_wasm::SeedScope,
     victim: &mut tokio::task::JoinHandle<DbResponse>,
 ) -> Value {
     loop {
@@ -345,6 +348,7 @@ fn await_parked_row(
         assert!(!cap.is_zero(), "active deadline expired while polling");
         // Read-only TxExecute renews the transaction lease.
         let mut batch = Batch::new();
+        batch.scopes(scope.tables.clone());
         batch
             .try_query(
                 "keeper",
@@ -377,6 +381,7 @@ fn await_parked_row(
                 tx_handle,
                 batch: {
                     let mut batch = Batch::new();
+                    batch.scopes(scope.tables.clone());
                     batch
                         .try_query(
                             "keeper_after",
@@ -609,7 +614,7 @@ fn parked_request_is_cancelled_through_the_shell() {
                 .expect("victim session-id read deadline")
         }
     });
-    let session_hex = hex::encode(sid);
+    let session_hex = hex::encode(*sid);
     let key_hex = Zeroizing::new(hex::encode(*signing_key));
     let tag_hex = confirmation_tag.as_str();
     let needles = [
@@ -644,6 +649,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         deadline,
         conn1.clone(),
         tx_handle,
+        &scope,
         parked,
     );
     // ── Assertion 1: the parked row's shape, identity and isolation ──
@@ -665,6 +671,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "before shell handle probe",
@@ -674,6 +681,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "after shell handle probe",
@@ -686,6 +694,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "before own requests probe",
@@ -695,6 +704,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "after own requests probe",
@@ -731,6 +741,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "before foreign own requests probe",
@@ -752,6 +763,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "after foreign own requests probe",
@@ -822,6 +834,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "before foreign cancel",
@@ -843,6 +856,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "after foreign cancel",
@@ -856,6 +870,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         deadline,
         conn1.clone(),
         tx_handle,
+        &scope,
         parked,
     );
     assert_eq!(
@@ -868,6 +883,7 @@ fn parked_request_is_cancelled_through_the_shell() {
         fixture,
         &conn1,
         tx_handle,
+        &scope,
         parked,
         deadline,
         "before authorized cancel",

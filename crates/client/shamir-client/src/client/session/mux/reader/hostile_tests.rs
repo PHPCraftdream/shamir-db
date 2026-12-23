@@ -13,6 +13,7 @@ use shamir_connect::common::envelope::ResponseEnvelope;
 
 use super::super::hostile_input::reader_tests::{hex, Rng};
 use super::{decode_frame, DemuxResult};
+use crate::tests::auth::allocation_oracle_tests::allocated_bytes;
 
 /// Runs `check` on a worker thread bounded by a 2 s watchdog. On expiry the
 /// worker is abandoned (not killed): CPU loops cannot be preempted.
@@ -116,4 +117,17 @@ fn producer_control_and_full_matrix() {
     bomb.push(0xc0);
     let result = watched("mux/nesting-bomb", &bomb, decode_frame);
     refused("mux/nesting-bomb", usize::MAX, None, &bomb, result);
+}
+
+/// A frame full of nils is refused without a value per element.
+#[test]
+fn hostile_element_count_costs_no_memory() {
+    const NILS: u32 = 1 << 20;
+    // [1 (response), 7, [nil; NILS]]
+    let mut frame = vec![0x93, 0x01, 0x07, 0xdd];
+    frame.extend_from_slice(&NILS.to_be_bytes());
+    frame.resize(frame.len() + NILS as usize, 0xc0);
+    let (result, bytes) = allocated_bytes(|| decode_frame(&frame));
+    assert!(result.is_none(), "a nil array is not a payload");
+    assert!(bytes < 4096, "decode allocated {bytes} bytes");
 }

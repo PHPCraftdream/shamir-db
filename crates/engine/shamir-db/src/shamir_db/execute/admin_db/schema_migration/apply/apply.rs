@@ -15,7 +15,9 @@
 //! Admission order (nothing executes before ALL of it holds):
 //! 1. `Manage` on the database (dispatcher, normal `authorize_access` path);
 //! 2. primary-only engine-side check (`node_read_only` flag lowered by the
-//!    server; the server's own follower gate stays the first refusal);
+//!    server; the server's own follower gate stays the first refusal), then
+//!    superuser for function and validator operations, when a network server
+//!    asks;
 //! 3. serving identity == request target;
 //! 4. server-recomputed canonical checksum of the submitted body;
 //! 5. already-applied ordinal: identical id/ordinal/checksum → the stored
@@ -36,6 +38,9 @@
 //!    authorization of every underlying DDL target through the
 //!    normal access path, plus read-only function checks before either fence;
 //!    authorization that depends on ordered effects is done by the runner;
+//!    refusals the catalogue already decides are judged under the step-10
+//!    reservation, before the fence CAS, and the run takes its hold against
+//!    online backups there (`tx_conflict` while one starts or runs);
 //!    acquire the server-wide function-family gate before resolving declared
 //!    dependencies and before the durable CAS;
 //! 10. the durable fence CAS with `expected_fence_generation` (recovery
@@ -57,14 +62,15 @@
 
 use shamir_collections::TFxSet;
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum_with, SchemaMigrationApplyRequest, SchemaMigrationOp,
-    SchemaMigrationPredecessor,
+    canonical_body_checksum_with, journaled_body_checksum_with, SchemaMigrationApplyRequest,
+    SchemaMigrationOp, SchemaMigrationPredecessor,
 };
+use shamir_types::core::own_frame::on_heap;
 
 use std::collections::BTreeSet;
 
 use crate::access::{Action, ResourcePath};
-use crate::query::batch::{BatchError, BatchOp};
+use crate::query::batch::BatchError;
 use crate::query::read::QueryResult;
 use crate::shamir_db::system_store::{
     DatabaseIdentity, FormatEpoch, JournalEventKind, SchemaMigrationContext,
@@ -74,16 +80,17 @@ use super::super::super::admin_dispatch::ShamirAdminExecutor;
 use super::super::dictionaries::body_dictionaries;
 use super::super::fence::SchemaMigrationGateGuard;
 use super::super::function_family::admission::{
-    authorize_family_operation, defer_bind, family_batch_op, is_function_family, preflight_checks,
-    preflight_dependencies, validate_binding_scope,
+    authorize_family_operation, authorize_superuser_operations, defer_bind, is_function_family,
+    preflight_checks, preflight_dependencies, validate_binding_scope,
 };
 use super::super::function_family::gate::FunctionFamilyGate;
 use super::super::plan::{
-    applied_head, coded, map_store_error, operation_kind_and_target, operation_kind_name,
-    submission_body,
+    admission_refusal, applied_head, authorize_schema_rule_operations, coded, map_store_error,
+    preflight_new_table_schemas, refuse_hmac_gated, submission_body,
 };
 use super::apply_journal::{applied_value, map_fence_error, plain};
 use super::apply_operations::{run_operations, FencedRun};
+use super::catalogue_preflight::preflight_catalogue;
 
 /// Test-only finding-1 rendezvous: a test scopes this task-local around the
 /// retry task; apply parks the task after its identity read and before the
@@ -125,9 +132,8 @@ tokio::task_local! {
     pub(in crate::shamir_db) static APPLIED_RETRY_PAUSE: std::sync::Arc<AppliedRetryPause>;
 }
 
-/// The apply entry point. Called from the dispatcher arm (already `Manage`-
-/// authorized) through `Box::pin` so the many DDL-handler awaits live on the
-/// heap, not in the dispatcher's own future (Windows debug-build overflow).
+/// The apply entry point, called from the dispatcher arm (already `Manage`-
+/// authorized).
 pub(in crate::shamir_db::execute) async fn apply_application_schema(
     executor: &ShamirAdminExecutor,
     request: &SchemaMigrationApplyRequest,
@@ -145,9 +151,11 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         ));
     }
 
+    // (2a) Fresh apply, resume and applied retry alike, before any store access.
+    on_heap(|| authorize_superuser_operations(executor, &request.migration.operations)).await?;
+
     let store = executor.shamir.system_store();
-    let serving = store
-        .schema_migration_identity(&db)
+    let serving = on_heap(|| store.schema_migration_identity(&db))
         .await
         .map_err(map_store_error)?;
 
@@ -172,8 +180,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         ));
     }
 
-    let history = store
-        .read_schema_migration_history(serving)
+    let history = on_heap(|| store.read_schema_migration_history(serving))
         .await
         .map_err(map_store_error)?;
     let submission = &request.migration;
@@ -182,10 +189,20 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     // (4) Server-recomputed canonical checksum over the operations' pinned
     // LIVE repository dictionaries (field-id wire §11); `validate` mirrors
     // plan's typed-admission re-check.
-    body.validate().map_err(|error| plain(error.to_string()))?;
-    let dictionaries = body_dictionaries(&executor.shamir, &db, &body).await;
-    let recomputed = canonical_body_checksum_with(&body, &dictionaries)
-        .map_err(|error| plain(error.to_string()))?;
+    body.validate().map_err(admission_refusal)?;
+    let dictionaries = on_heap(|| body_dictionaries(&executor.shamir, &db, &body)).await;
+    // A journaled migration may predate the current canonical form.
+    let journaled = history
+        .applied
+        .iter()
+        .chain(&history.unresolved)
+        .any(|event| event.migration.ordinal == submission.metadata.ordinal);
+    let recomputed = if journaled {
+        journaled_body_checksum_with(&body, &dictionaries)
+    } else {
+        canonical_body_checksum_with(&body, &dictionaries)
+    }
+    .map_err(|error| plain(error.to_string()))?;
     if recomputed != submission.checksum {
         return Err(coded(
             "schema_migration_checksum_mismatch",
@@ -233,13 +250,15 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                 // identity revalidation, the pinning snapshot, and (Applied
                 // tails only) the atomic release reservation. The durable
                 // release and the tail run outside the lock.
-                let (pinned, gate) = Box::pin(classify_applied_tail(
-                    executor,
-                    &db,
-                    serving,
-                    applied.fence_generation,
-                    tail_kind == JournalEventKind::Applied,
-                ))
+                let (pinned, gate) = on_heap(|| {
+                    classify_applied_tail(
+                        executor,
+                        &db,
+                        serving,
+                        applied.fence_generation,
+                        tail_kind == JournalEventKind::Applied,
+                    )
+                })
                 .await?;
                 if pinned {
                     // The gate leaves `Live(generation)` only after the
@@ -259,13 +278,15 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                     gate.hold(applied.fence_generation);
                     let context =
                         SchemaMigrationContext::new(executor.actor.clone(), FormatEpoch::Unknown);
-                    Box::pin(store.release_schema_migration_fence(
-                        serving,
-                        applied.fence_generation,
-                        applied.migration.clone(),
-                        applied.checksum,
-                        &context,
-                    ))
+                    on_heap(|| {
+                        store.release_schema_migration_fence(
+                            serving,
+                            applied.fence_generation,
+                            applied.migration.clone(),
+                            applied.checksum,
+                            &context,
+                        )
+                    })
                     .await
                     .map_err(|error| super::apply_journal::durability_error(error, true))?;
                     gate.mark_succeeded();
@@ -273,7 +294,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                     // No release route ran: perform the journal partition's
                     // explicit durable tail before acknowledging. A retained
                     // in-doubt marker stays; reopen reconciles it.
-                    Box::pin(store.sync_schema_migration_journal_tail())
+                    on_heap(|| store.sync_schema_migration_journal_tail())
                         .await
                         .map_err(|error| super::apply_journal::durability_error(error, true))?;
                 }
@@ -390,24 +411,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         validate_binding_scope(&db, operation)?;
     }
     // HMAC-required operations cannot be verified engine-side.
-    for operation in &body.operations {
-        if let Some(op) = fence_batch_op(operation) {
-            if shamir_query_types::hmac::hmac_policy(&op)
-                == shamir_query_types::hmac::HmacPolicy::Required
-            {
-                return Err(coded(
-                    "hmac_required",
-                    format!(
-                        "operation '{}' of migration {} is HMAC-gated; migration bodies \
-                         cannot carry verifiable session-HMAC tags in this step, so the \
-                         migration is stopped before any intent is written",
-                        operation_kind_name(operation_kind_and_target(operation).0),
-                        submission.metadata.id
-                    ),
-                ));
-            }
-        }
-    }
+    refuse_hmac_gated(&body.operations, &submission.metadata.id)?;
 
     // (9) A body naming a repository the serving database instance does not
     // have is knowable at admission: refuse it here (the handlers' own
@@ -446,20 +450,22 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                 last_intent.is_some_and(|last| index <= last) || introduced.contains(name)
             });
             if !defer_source {
-                Box::pin(authorize_family_operation(executor, operation)).await?;
+                on_heap(|| authorize_family_operation(executor, operation)).await?;
             } else if matches!(operation, SchemaMigrationOp::RenameFunction(_)) {
-                Box::pin(executor.shamir.authorize_access(
-                    &executor.actor,
-                    &ResourcePath::FunctionNamespace,
-                    Action::Create,
-                ))
+                on_heap(|| {
+                    executor.shamir.authorize_access(
+                        &executor.actor,
+                        &ResourcePath::FunctionNamespace,
+                        Action::Create,
+                    )
+                })
                 .await
                 .map_err(|error| coded("access_denied", error.to_string()))?;
             }
             defer_bind(operation)?;
         }
         preflight_repo_exists(executor, &db, operation, migration_id)?;
-        Box::pin(preflight_authorized(executor, operation)).await?;
+        on_heap(|| preflight_authorized(executor, operation)).await?;
         match operation {
             SchemaMigrationOp::CreateFunction(op) => {
                 introduced.insert(&op.create_function);
@@ -471,7 +477,23 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
             _ => {}
         }
     }
-    Box::pin(preflight_checks(executor, &body.operations)).await?;
+    // Completed operations are not run again and their renames are in place.
+    let completed = history
+        .events
+        .iter()
+        .filter(|event| {
+            resume
+                && event.migration == submission.metadata
+                && event.kind == JournalEventKind::OperationComplete
+        })
+        .filter_map(|event| event.operation_index)
+        .map(|index| index as usize + 1)
+        .max()
+        .unwrap_or(0);
+    let pending = body.operations.get(completed..).unwrap_or_default();
+    on_heap(|| authorize_schema_rule_operations(executor, pending)).await?;
+    on_heap(|| preflight_new_table_schemas(executor, pending)).await?;
+    on_heap(|| preflight_checks(executor, &body.operations)).await?;
 
     // Even without a function-family operation, another migration could rename
     // a declared endpoint. Hold the gate from lookup through the runner.
@@ -479,12 +501,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         || body.operations.iter().any(is_function_family))
     .then(|| FunctionFamilyGate::acquire(&executor.shamir.function_family_migration_gate))
     .transpose()?;
-    Box::pin(preflight_dependencies(
-        executor,
-        &body.function_dependencies,
-        true,
-    ))
-    .await?;
+    on_heap(|| preflight_dependencies(executor, &body.function_dependencies, true)).await?;
 
     // Status/plan/fresh-apply classification is observational before atomic
     // reservation. Resume and applied-tail retry preserve their special paths.
@@ -547,11 +564,13 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
                 .into_iter()
                 .collect();
             Some(
-                Box::pin(executor.shamir.begin_validator_rename_migration(
-                    &sources,
-                    Some(serving),
-                    &_control,
-                ))
+                on_heap(|| {
+                    executor.shamir.begin_validator_rename_migration(
+                        &sources,
+                        Some(serving),
+                        &_control,
+                    )
+                })
                 .await
                 .map_err(|error| error.into_batch_error(|e| plain(e.to_string())))?,
             )
@@ -560,35 +579,58 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
         };
         (gate, rename_migration)
     };
+    // Under the reservation no other migration moves the catalogue; one that
+    // already did advanced the journal, and the fence CAS answers that. A
+    // resume has effects in place already, which the runner reconciles.
+    if !resume {
+        let current = on_heap(|| store.read_schema_migration_history(serving))
+            .await
+            .map_err(map_store_error)?;
+        if current.last_sequence == history.last_sequence {
+            on_heap(|| preflight_catalogue(executor, &body.operations)).await?;
+        }
+    }
+    // Every run, fresh or resumed, from before its first journal write to its
+    // end. A backup waits for it: a step the backup refuses would leave the
+    // database fenced, and a copy could hold the journal without the effects.
+    let _backup_hold = executor
+        .shamir
+        .hold_off_backup_for_migration()
+        .map_err(|error| coded("tx_conflict", error.to_string()))?;
     let context = SchemaMigrationContext::new(executor.actor.clone(), FormatEpoch::Unknown);
-    let generation = Box::pin(store.acquire_schema_migration_fence_tracked(
-        (serving, expected_generation),
-        submission.metadata.clone(),
-        body.clone(),
-        recomputed,
-        resume,
-        &context,
-        &mut |generation| gate.observe_acquire_commit(generation),
-    ))
+    let mut observe_commit = |generation: Option<u64>| gate.observe_acquire_commit(generation);
+    let generation = on_heap(|| {
+        store.acquire_schema_migration_fence_tracked(
+            (serving, expected_generation),
+            submission.metadata.clone(),
+            body.clone(),
+            recomputed,
+            resume,
+            &context,
+            &mut observe_commit,
+        )
+    })
     .await
     .map_err(map_fence_error)?;
 
     // Fence owned durably: the runner promotes the reservation before its first await.
-    Box::pin(run_operations(
-        FencedRun {
-            executor,
-            serving,
-            db: &db,
-            submission,
-            body: &body,
-            protocol_version: request.protocol_version,
-            generation,
-            resume,
-            context: &context,
-            rename: rename_migration,
-        },
-        gate,
-    ))
+    on_heap(|| {
+        run_operations(
+            FencedRun {
+                executor,
+                serving,
+                db: &db,
+                submission,
+                body: &body,
+                protocol_version: request.protocol_version,
+                generation,
+                resume,
+                context: &context,
+                rename: rename_migration,
+            },
+            gate,
+        )
+    })
     .await
 }
 
@@ -632,23 +674,6 @@ fn validate_serving_identity(
             "schema_migration_identity_mismatch",
             format!("apply targets database identity {serving} but the serving database changed"),
         ))
-    }
-}
-
-/// Convert an admitted migration operation to its `BatchOp` shape for the
-/// HMAC-policy preflight, delegating function and validator shapes.
-fn fence_batch_op(operation: &SchemaMigrationOp) -> Option<BatchOp> {
-    match operation {
-        SchemaMigrationOp::CreateTable(op) => Some(BatchOp::CreateTable((**op).clone())),
-        SchemaMigrationOp::DropTable(op) => Some(BatchOp::DropTable((**op).clone())),
-        SchemaMigrationOp::RenameTable(op) => Some(BatchOp::RenameTable((**op).clone())),
-        SchemaMigrationOp::CreateIndex(op) => Some(BatchOp::CreateIndex((**op).clone())),
-        SchemaMigrationOp::DropIndex(op) => Some(BatchOp::DropIndex((**op).clone())),
-        SchemaMigrationOp::RenameIndex(op) => Some(BatchOp::RenameIndex((**op).clone())),
-        SchemaMigrationOp::SetTableSchema(op) => Some(BatchOp::SetTableSchema((**op).clone())),
-        SchemaMigrationOp::AddSchemaRule(op) => Some(BatchOp::AddSchemaRule((**op).clone())),
-        SchemaMigrationOp::RemoveSchemaRule(op) => Some(BatchOp::RemoveSchemaRule((**op).clone())),
-        _ => family_batch_op(operation),
     }
 }
 
@@ -701,9 +726,10 @@ fn preflight_repo_exists(
 
 /// §5.2 authorization preflight mirroring each DDL handler's own check
 /// (Create on the store for create-table; Delete on the table for drop-table;
-/// Write on the table for every other admitted op). The handlers re-run the
-/// same checks unchanged — this preflight only moves a denial BEFORE the
-/// operation intent is written.
+/// Write on the table for rename-table and index ops; schema rules go through
+/// `authorize_schema_rule_operations`). The handlers re-run the same checks
+/// unchanged — this preflight only moves a denial BEFORE the operation intent
+/// is written.
 async fn preflight_authorized(
     executor: &ShamirAdminExecutor,
     operation: &SchemaMigrationOp,
@@ -734,19 +760,7 @@ async fn preflight_authorized(
             ResourcePath::table(db.clone(), op.repo.clone(), op.table.clone()),
             Action::Write,
         ),
-        SchemaMigrationOp::SetTableSchema(op) => (
-            ResourcePath::table(db.clone(), op.repo.clone(), op.set_table_schema.clone()),
-            Action::Write,
-        ),
-        SchemaMigrationOp::AddSchemaRule(op) => (
-            ResourcePath::table(db.clone(), op.repo.clone(), op.add_schema_rule.clone()),
-            Action::Write,
-        ),
-        SchemaMigrationOp::RemoveSchemaRule(op) => (
-            ResourcePath::table(db.clone(), op.repo.clone(), op.remove_schema_rule.clone()),
-            Action::Write,
-        ),
-        _ => return Ok(()), // function-family authorization is handled separately
+        _ => return Ok(()), // schema rules and function family are handled separately
     };
     executor
         .shamir

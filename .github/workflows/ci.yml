@@ -103,6 +103,7 @@ jobs:
       engine: ${{ steps.select.outputs.engine }}
       ts: ${{ steps.select.outputs.ts }}
       node: ${{ steps.select.outputs.node }}
+      live: ${{ steps.select.outputs.live }}
       wasm32: ${{ steps.select.outputs.wasm32 }}
       deny: ${{ steps.select.outputs.deny }}
       pipeline: ${{ steps.select.outputs.pipeline }}
@@ -118,8 +119,10 @@ jobs:
       run_engine: ${{ steps.select.outputs.run_engine }}
       run_ts: ${{ steps.select.outputs.run_ts }}
       run_node: ${{ steps.select.outputs.run_node }}
+      run_live: ${{ steps.select.outputs.run_live }}
       run_wasm32: ${{ steps.select.outputs.run_wasm32 }}
       run_deny: ${{ steps.select.outputs.run_deny }}
+      run_semver: ${{ steps.select.outputs.run_semver }}
       run_pipeline: ${{ steps.select.outputs.run_pipeline }}
       manual_partial: ${{ steps.manual.outputs.manual_partial }}
       tree_green: ${{ steps.tree.outputs.tree_green }}
@@ -205,6 +208,8 @@ jobs:
         run: python3 -I -m unittest discover -s packaging/clients -p test_client_packages.py
       - name: layout check
         run: python3 -I scripts/ci/check_layout.py
+      - name: private paths check
+        run: python3 -I scripts/ci/gates/compiled/private_paths_check.py
       # Prometheus rules (deploy/alerts): `promtool check rules` from a
       # digest-pinned image, only when deploy/alerts changed since the base
       # (manual dispatch and the weekly schedule always run it).
@@ -259,6 +264,9 @@ jobs:
           cargo doc -p shamir-engine-repo --no-deps --document-private-items --locked --features test-util
           cargo doc -p shamir-engine-table --no-deps --document-private-items --locked
           cargo doc -p shamir-engine-table --no-deps --document-private-items --locked --features test-util
+          cargo doc -p shamir-engine-tx --no-deps --document-private-items --locked
+          cargo doc -p shamir-engine-tx --no-deps --document-private-items --locked --no-default-features
+          cargo doc -p shamir-engine-tx --no-deps --document-private-items --locked --features test-util
 
   fmt:
     name: cargo fmt
@@ -287,6 +295,8 @@ jobs:
       # cover every PR and every master push).
       - name: layout check
         run: python3 -I scripts/ci/check_layout.py
+      - name: private paths check
+        run: python3 -I scripts/ci/gates/compiled/private_paths_check.py
       # Prometheus rules (deploy/alerts): `promtool check rules` from a
       # digest-pinned image, only when deploy/alerts changed since the base
       # (manual dispatch and the weekly schedule always run it).
@@ -431,6 +441,18 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links"
         run: cargo doc -p shamir-engine-table --no-deps --document-private-items --locked --features test-util
+      - if: needs.affected.outputs.run_engine == 'true'
+        env:
+          RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links"
+        run: cargo doc -p shamir-engine-tx --no-deps --document-private-items --locked
+      - if: needs.affected.outputs.run_engine == 'true'
+        env:
+          RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links"
+        run: cargo doc -p shamir-engine-tx --no-deps --document-private-items --locked --no-default-features
+      - if: needs.affected.outputs.run_engine == 'true'
+        env:
+          RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links"
+        run: cargo doc -p shamir-engine-tx --no-deps --document-private-items --locked --features test-util
       - name: engine scope notice
         if: needs.affected.outputs.run_engine != 'true'
         shell: bash
@@ -507,6 +529,12 @@ jobs:
         if: matrix.cell.id == 'no-default' && needs.affected.outputs.run_engine == 'true'
       - run: cargo clippy -p shamir-engine-table --lib --locked --features test-util -- -D warnings
         if: matrix.cell.id == 'test-util' && needs.affected.outputs.run_engine == 'true'
+      - run: cargo clippy -p shamir-engine-tx --lib --locked -- -D warnings
+        if: matrix.cell.id == 'no-default' && needs.affected.outputs.run_engine == 'true'
+      - run: cargo clippy -p shamir-engine-tx --lib --locked --no-default-features -- -D warnings
+        if: matrix.cell.id == 'no-default' && needs.affected.outputs.run_engine == 'true'
+      - run: cargo clippy -p shamir-engine-tx --lib --locked --features test-util -- -D warnings
+        if: matrix.cell.id == 'test-util' && needs.affected.outputs.run_engine == 'true'
       # --all-targets ONLY here: under dev-dependency/workspace unification
       # it would falsely enable features in the reduced cells (see CI
       # evidence above); in default-plus the resolution equals the label.
@@ -560,6 +588,8 @@ jobs:
           cargo clippy -p shamir-engine --all-targets --locked --features test-util,fts_indexed_long -- -D warnings
           cargo clippy -p shamir-engine-table --lib --locked -- -D warnings
           cargo clippy -p shamir-engine-table --lib --locked --features test-util -- -D warnings
+          cargo clippy -p shamir-engine-tx --lib --locked -- -D warnings
+          cargo clippy -p shamir-engine-tx --lib --locked --features test-util -- -D warnings
 
   # Windows cold-cache 30-min timeout fix (owner decision 2026-10-30): the
   # workspace compile/link was the dominant, OS-dependent cost inside `test`'s
@@ -596,10 +626,10 @@ jobs:
   # Windows / macOS regressions (path handling, file locking, fsync) are
   # caught.
   test:
-    name: cargo test lib (${{ matrix.os }})
+    name: cargo test lib (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
-    # Windows runs the Fjall-heavy suites about 15x slower; the honest suite
-    # measured 24-29 min of test time there, so 30 min is not a budget.
+    # Windows runs the Fjall-heavy suites many times slower (10 min on Ubuntu,
+    # about 50 there), so its tests are split over two machines.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 30 }}
     needs: [plan, affected, test-build]
     if: ${{ !cancelled() && needs.plan.outputs.full == 'true' && (needs.affected.outputs.run_lib == 'true' || needs.affected.outputs.run_engine == 'true') && needs.affected.outputs.tree_green != 'true' }}
@@ -607,6 +637,12 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        part: [1, 2]
+        exclude:
+          - os: ubuntu-latest
+            part: 2
+          - os: macos-latest
+            part: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
@@ -649,7 +685,13 @@ jobs:
         run: |
           set -euo pipefail
           start=$(date +%s)
-          ./scripts/test.sh --from-archive "$RUNNER_TEMP/test-archive.tar.zst"
+          split=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # A small selection may leave one half empty; Ubuntu still fails
+            # when no test ran at all.
+            split=(--partition "hash:${{ matrix.part }}/2" --no-tests=pass)
+          fi
+          ./scripts/test.sh --from-archive "$RUNNER_TEMP/test-archive.tar.zst" ${split[@]+"${split[@]}"}
           end=$(date +%s)
           echo "lib tests ran in $((end - start))s" >> "$GITHUB_STEP_SUMMARY"
       # Per-test durations from the archived lib run (CI-TIMINGS): same
@@ -659,7 +701,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: junit-lib-${{ matrix.os }}
+          name: junit-lib-${{ matrix.os }}-${{ matrix.part }}
           path: |
             target/nextest/ci/junit-cargo-tests.xml
             junit-cargo-tests.xml
@@ -707,16 +749,9 @@ jobs:
   # `serial_test::#[serial]` (already a dev-dependency) rather than
   # forcing `--test-threads=1` on the whole suite.
   #
-  # NOTE: the Node.js napi e2e suite under `tests/e2e/` AND the TS client
-  # e2e suite (`crates/client/shamir-client-ts/src/__tests__/**/e2e-*.test.ts`) are
-  # intentionally NOT wired into this per-PR gate — both require a release
-  # `shamir-server` build (and the napi one needs the MSVC-built
-  # `shamir-client-node` binding, a regular workspace member), too heavy
-  # for every PR. They now run on the scheduled nightly workflow
-  # `.github/workflows/ts-e2e-nightly.yml` (cron + `workflow_dispatch`).
-  # The pure-TS unit tests for `shamir-client-ts` ARE gated per-PR — see the
-  # `ts-unit` job below (the e2e-* suites self-skip there because no server
-  # binary is built in that job).
+  # NOTE: the live client suites (`tests/e2e/` and the TS `e2e-*.test.ts`)
+  # need a release `shamir-server`; they are the `ts-e2e` / `node-e2e` jobs
+  # below, not part of this one.
   # Matrixed across OSes — this is the suite that actually exercises sockets,
   # TLS+SCRAM, fsync-durability-across-restart, and the storage backends'
   # on-disk file locking, where OS differences bite hardest.
@@ -852,7 +887,7 @@ jobs:
   # `$CARGO_TARGET_DIR/release/<exe>` → `<repo>/target/release/<exe>`).
   # This job sets NONE of those and runs no `cargo build`, so
   # `SERVER_AVAILABLE` is false and ONLY the pure unit tests execute — the
-  # e2e-* suites run for real in `ts-e2e-nightly.yml` instead.
+  # e2e-* suites run for real in the `ts-e2e` job below (and nightly).
   #
   # ubuntu-only: pure TS, no OS-specific behaviour (these tests assert wire
   # shapes and builder output, not filesystem or socket semantics).
@@ -1054,11 +1089,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo nextest list -p shamir-engine-table --features loom --lib -E 'test(loom_model)' --message-format json > loom_list.json
-          python3 -I scripts/ci/gates/loom_preflight_check.py --list-file loom_list.json --name-filter loom_model
+          python3 -I scripts/ci/gates/compiled/loom_preflight_check.py --list-file loom_list.json --name-filter loom_model
           rm -f loom_list.json
           # shamir-metrics: the two-counter seqlock snapshot model (LOOM-METRICS-GATE).
           cargo nextest list -p shamir-metrics --features loom --lib -E 'test(loom_model)' --message-format json > loom_metrics_list.json
-          python3 -I scripts/ci/gates/loom_preflight_check.py --list-file loom_metrics_list.json --name-filter loom_model
+          python3 -I scripts/ci/gates/compiled/loom_preflight_check.py --list-file loom_metrics_list.json --name-filter loom_model
           rm -f loom_metrics_list.json
       - name: loom model (affected crates)
         env:
@@ -1294,7 +1329,7 @@ jobs:
           else
             echo "empty list correctly rejected"
           fi
-          python3 -I scripts/ci/gates/loom_preflight_check.py --list-file .scratch/smoke.json
+          python3 -I scripts/ci/gates/compiled/loom_preflight_check.py --list-file .scratch/smoke.json
           rm -rf .scratch
       # Same selection as source-integrity; discovery supports one campaign.
       - name: campaign selection
@@ -1461,8 +1496,8 @@ jobs:
   # windows-first (x86_64-pc-windows-msvc is the primary napi target) and
   # the clippy matrix already covers the Rust side cross-platform. Full
   # tier only (same `if` shape as the other gating jobs). The e2e suites
-  # that EXERCISE the binding against a live server live in
-  # `.github/workflows/ts-e2e-nightly.yml` (cron + `workflow_dispatch`).
+  # that EXERCISE the binding against a live server are the `node-e2e` job
+  # below.
   node-binding:
     name: node binding (shamir-client)
     runs-on: windows-latest
@@ -1493,9 +1528,9 @@ jobs:
         if: needs.affected.outputs.run_node == 'true'
         shell: bash
         run: git hash-object Cargo.lock > "$RUNNER_TEMP/cargo-lock-before"
-      # The binding's `prebuild:debug` typechecks sources of the TypeScript
-      # client (`--rootDir ..`), whose protocol code imports `@noble/*`:
-      # they resolve only from that package's own node_modules.
+      # The binding's `prebuild:debug` builds the TypeScript client, its `file:`
+      # dev dependency and optional peer (`@shamir/client`): that package's
+      # dependencies resolve only from its own node_modules.
       - name: npm ci (typescript client sources)
         if: needs.affected.outputs.run_node == 'true'
         working-directory: crates/client/shamir-client-ts
@@ -1503,12 +1538,6 @@ jobs:
       - name: napi build (debug)
         if: needs.affected.outputs.run_node == 'true'
         working-directory: crates/client/shamir-client-node
-        # `prebuild:debug` runs the wrapper test on the compiled TypeScript
-        # client sources: their `@noble/*` imports resolve at run time from the
-        # client package's node_modules (test-only; the shipped package files
-        # are the wrapper and the native module).
-        env:
-          NODE_PATH: ${{ github.workspace }}/crates/client/shamir-client-ts/node_modules
         run: npm run build:debug
       - name: require Cargo lock unchanged
         if: needs.affected.outputs.run_node == 'true'
@@ -1559,6 +1588,19 @@ jobs:
           cd "$RUNNER_TEMP/consumer"
           npm install "$RUNNER_TEMP/shamir-client-0.1.0.tgz" typescript@7.0.2 @types/node@22.20.4
           node -e "const m = require('shamir-client'); if (typeof m.ShamirClient !== 'function') { throw new Error('ShamirClient is not a function'); } if (typeof m.ShamirDbError !== 'function') { throw new Error('ShamirDbError is not a function'); } console.log('consumer smoke OK');"
+          cp "$GITHUB_WORKSPACE/tests/e2e/packaging/execute-smoke.js" .
+          node execute-smoke.js without-peer
+      # `execute` needs the optional peer: add its tarball to the same consumer.
+      - name: add the TypeScript tarball + execute smoke
+        if: needs.affected.outputs.run_node == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/client-ts"
+          (cd crates/client/shamir-client-ts && npm pack --pack-destination "$RUNNER_TEMP/client-ts")
+          cd "$RUNNER_TEMP/consumer"
+          npm install "$RUNNER_TEMP/client-ts/shamir-client-0.1.0-alpha.1.tgz"
+          node execute-smoke.js with-peer
       # Copy the consumer source + tsconfig next to the consumer's
       # node_modules so Node16 module resolution finds the installed
       # 'shamir-client' — then typecheck with `tsc --noEmit`.
@@ -1575,6 +1617,107 @@ jobs:
         if: needs.affected.outputs.run_node != 'true'
         shell: bash
         run: 'echo "::notice::matrix selected no Node binding checks"'
+
+  # Public Rust API compatibility for the public crates the matrix selected.
+  # Baseline, report/strict policy and the crate list:
+  # scripts/ci/gates/compiled/semver_check.py. Full tier only.
+  semver:
+    name: public API (cargo-semver-checks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [plan, affected]
+    if: needs.plan.outputs.full == 'true' && needs.affected.outputs.run_semver == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # release tags, the merge base and the baseline tree
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+      - name: enable sccache
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
+        with:
+          tool: cargo-semver-checks@0.51.0
+      - name: public API against the git baseline
+        env:
+          CHECK_ARGS: ${{ needs.affected.outputs.check_args }}
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/gates/compiled/semver_check.py --event "$GITHUB_EVENT_NAME" --before "$BEFORE" --packages="$CHECK_ARGS"
+
+  # LIVE CLIENT GATE: the TypeScript client and the Node binding against a
+  # real shamir-server, part of the required merge gate. `run_live`
+  # (scripts/ci/matrix/selection.py) is true when the change reaches the
+  # server or binding build (their normal/build dependency closure), the
+  # TypeScript client, a declared `live` edge, the whole workspace or the CI
+  # pipeline itself. Steps and the fail-closed evidence checks are the
+  # composite actions shared with ts-e2e-nightly.yml and release.yml; each
+  # lane builds the server once, for its own OS. Unlike those two, the gate
+  # turns fat LTO off: same release profile, opt-level and target directory,
+  # a fraction of the link time. The shipping profile runs nightly.
+  # The lane also runs the offline commands as root against another account's
+  # data, with the server binary it built: the one Linux job that has a
+  # release binary and runs whenever the server can have changed.
+  ts-e2e:
+    name: live ts client e2e (shamir-client-ts)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [plan, affected]
+    if: needs.plan.outputs.full == 'true' && needs.affected.outputs.run_live == 'true' && needs.affected.outputs.tree_green != 'true'
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    outputs:
+      offline_account_switch: ${{ steps.account.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/live-ts
+      # The merge gate fails a successful job without this step's output.
+      - id: account
+        uses: ./.github/actions/offline-account-switch
+
+  node-e2e:
+    name: live node binding e2e (tests/e2e)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    needs: [plan, affected]
+    if: needs.plan.outputs.full == 'true' && needs.affected.outputs.run_live == 'true' && needs.affected.outputs.tree_green != 'true'
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/live-node
+
+  # Evidence that admitted `shamir` recursion and call chains fit the Wasm
+  # stack in the release profile (fat LTO, as shipped) on all three OSes.
+  # Weekly and manual runs only, never the pull request matrix. A leg that gets
+  # no runner is cancelled or fails, never skipped, and the merge gate of such a
+  # run fails on it.
+  recursion-release:
+    name: shamir stack, release (${{ matrix.os }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
+      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
+        with:
+          tool: nextest@0.9.137
+      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - name: recursion and stack tests
+        shell: bash
+        run: ./scripts/test.sh -p shamir-wasm-host --release --locked -E 'test(/recurs|stack/)' --no-tests=fail
 
   matrix-self-check:
     name: matrix self-check
@@ -1675,7 +1818,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [plan, affected, fast, fmt, clippy, wasm32-guest-check, test-build, test, integration, ts-unit, cooldown, deny, loom-model, source-integrity, rust-guard-selftest, rustdoc, engine-features, test-discovery, node-binding, matrix-self-check]
+    needs: [plan, affected, fast, fmt, clippy, wasm32-guest-check, test-build, test, integration, ts-unit, cooldown, deny, loom-model, source-integrity, rust-guard-selftest, rustdoc, engine-features, test-discovery, node-binding, semver, ts-e2e, node-e2e, recursion-release, matrix-self-check]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - env:

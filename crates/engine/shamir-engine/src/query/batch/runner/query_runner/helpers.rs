@@ -2,9 +2,10 @@ use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::batch::{
     BatchLimits, LimitKind, TransactionAbortReason, TransactionInfo, TransactionStatus,
 };
-use shamir_query_types::read::OpSlot;
-use shamir_query_types::wire::WireFault;
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::wire::{nesting_limit_in, WireFault, WireFaultCode};
 use shamir_storage::error::DbError;
+use shamir_storage::rejected_fault::RejectedFault;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -255,6 +256,19 @@ pub(in crate::query::batch) fn skip_or_abort(
     Ok(skipped)
 }
 
+/// [`plan_abort_reason`] as a fault; a nesting refusal also names its bound,
+/// a validator refusal travels whole.
+pub(in crate::query::batch) fn plan_abort_fault(error: &BatchError) -> WireFault {
+    if let BatchError::Rejected { fault, .. } = error {
+        return (**fault).clone();
+    }
+    let mut fault = plan_abort_reason(error).fault();
+    if fault.code == WireFaultCode::NestingTooDeep {
+        fault.numeric_limit = nesting_limit_in(&error.to_string());
+    }
+    fault
+}
+
 /// Closed numeric classification of a plan-stage abort: every stable
 /// batch-error code keeps its one-to-one abort reason (FK1 §15); only an
 /// unregistered private failure falls back to the fixed safe `Internal`.
@@ -264,6 +278,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
         BatchError::WalOutcomeUnknown { .. } => TransactionAbortReason::WalOutcomeUnknown,
         BatchError::AsOfVisibilityTimeout { .. } => TransactionAbortReason::AsOfVisibilityTimeout,
         BatchError::ResyncRequired { .. } => TransactionAbortReason::ResyncRequired,
+        BatchError::Rejected { fault, .. } => TransactionAbortReason::from_code(fault.code),
         BatchError::CrossRepoNotSupported { .. } => TransactionAbortReason::UnsupportedOperation,
         BatchError::CursorExpired { .. } => TransactionAbortReason::CursorExpired,
         BatchError::CursorLimitExceeded { .. } => TransactionAbortReason::CursorLimitExceeded,
@@ -280,19 +295,24 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
             kind: LimitKind::ResultBytes,
             ..
         } => TransactionAbortReason::ResultTooLarge,
+        BatchError::NestingTooDeep { .. }
+        | BatchError::LimitExceeded {
+            kind: LimitKind::Depth,
+            ..
+        } => TransactionAbortReason::NestingTooDeep,
         BatchError::LimitExceeded { .. }
         | BatchError::TooManyQueries { .. }
         | BatchError::CircularDependency { .. }
         | BatchError::TooDeep { .. }
         | BatchError::UnknownAlias { .. }
-        | BatchError::Timeout { .. }
-        | BatchError::LockTimeout { .. }
-        | BatchError::NestingTooDeep { .. }
         | BatchError::TooManyIterations { .. }
         | BatchError::InvalidWhenFilter { .. }
         | BatchError::InvalidCondCondition { .. }
-        | BatchError::ExecutionTimedOut { .. }
         | BatchError::InvalidPageSize { .. } => TransactionAbortReason::Validation,
+        BatchError::Timeout { .. } | BatchError::ExecutionTimedOut { .. } => {
+            TransactionAbortReason::Timeout
+        }
+        BatchError::LockTimeout { .. } => TransactionAbortReason::LockTimeout,
         BatchError::QueryError { code, .. } => {
             let Some(code) = code.as_deref() else {
                 log::warn!(
@@ -344,9 +364,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                     Some(TransactionAbortReason::AsOfVisibilityTimeout)
                 }
                 "invalid_request" => Some(TransactionAbortReason::InvalidRequest),
-                "unknown_repo_scope" | "batch_table_ref" => {
-                    Some(TransactionAbortReason::InvalidRequest)
-                }
+                "batch_table_ref" => Some(TransactionAbortReason::InvalidRequest),
                 "unknown_field_id" => Some(TransactionAbortReason::UnknownFieldId),
                 "dictionary_mismatch" => Some(TransactionAbortReason::DictionaryMismatch),
                 "interner_quota_exceeded" => Some(TransactionAbortReason::InternerQuotaExceeded),
@@ -382,6 +400,18 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 "not_found" => Some(TransactionAbortReason::NotFound),
                 "exists" | "already_exists" => Some(TransactionAbortReason::AlreadyExists),
                 "still_referenced" => Some(TransactionAbortReason::StillReferenced),
+                "missing_required" => Some(TransactionAbortReason::MissingRequired),
+                "type_mismatch" => Some(TransactionAbortReason::TypeMismatch),
+                "out_of_range" => Some(TransactionAbortReason::OutOfRange),
+                "not_in_enum" => Some(TransactionAbortReason::NotInEnum),
+                "wrong_length" => Some(TransactionAbortReason::WrongLength),
+                "too_short" => Some(TransactionAbortReason::TooShort),
+                "too_long" => Some(TransactionAbortReason::TooLong),
+                "null_not_allowed" => Some(TransactionAbortReason::NullNotAllowed),
+                "bad_format" => Some(TransactionAbortReason::BadFormat),
+                "compare_violation" => Some(TransactionAbortReason::CompareViolation),
+                "fk_requires_index" => Some(TransactionAbortReason::FkRequiresIndex),
+                "unique_requires_index" => Some(TransactionAbortReason::UniqueRequiresIndex),
                 "online_export_not_found" => Some(TransactionAbortReason::OnlineExportNotFound),
                 "online_export_unavailable" => {
                     Some(TransactionAbortReason::OnlineExportUnavailable)
@@ -407,27 +437,17 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 }
                 "pending_creation_barrier" => Some(TransactionAbortReason::PendingCreationBarrier),
                 "index_drain_in_progress" => Some(TransactionAbortReason::IndexDrainInProgress),
-                "permission_denied"
-                | "auth_failed"
-                | "denied_repo"
-                | "hmac_required"
-                | "hmac_mismatch"
-                | "tx_forbidden"
-                | "read_only_replica"
-                | "export_scope_denied" => Some(TransactionAbortReason::AccessDenied),
+                "auth_failed" | "denied_repo" | "tx_forbidden" | "export_scope_denied" => {
+                    Some(TransactionAbortReason::AccessDenied)
+                }
                 "bad_schema"
-                | "fk_requires_index"
                 | "pagination_too_large"
                 | "work_budget_exceeded"
-                | "nesting_too_deep"
                 | "too_many_iterations"
                 | "limits"
-                | "timeout"
-                | "lock_timeout"
                 | "invalid_page_size"
                 | "online_export_invalid_scope"
                 | "online_export_invalid_form"
-                | "backup_invalid_destination"
                 | "binding_destination_mismatch"
                 | "seed_ordinary_repository"
                 | "seed_wrong_scope"
@@ -438,16 +458,32 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 | "seed_wrong_schema"
                 | "seed_horizon_above_bookmark"
                 | "seed_bookmark_overflow" => Some(TransactionAbortReason::Validation),
-                "schema_migration_in_progress"
-                | "schema_migration_in_doubt"
-                | "schema_migration_checksum_mismatch"
-                | "schema_migration_gap"
-                | "schema_migration_predecessor_mismatch"
-                | "schema_migration_follower_read_only"
-                | "schema_migration_durability_unavailable"
-                | "schema_migration_postcondition_failed"
-                | "schema_migration_identity_mismatch" => {
-                    Some(TransactionAbortReason::MigrationFrozen)
+                "nesting_too_deep" => Some(TransactionAbortReason::NestingTooDeep),
+                "schema_migration_in_progress" => {
+                    Some(TransactionAbortReason::SchemaMigrationInProgress)
+                }
+                "schema_migration_in_doubt" => Some(TransactionAbortReason::SchemaMigrationInDoubt),
+                "schema_migration_checksum_mismatch" => {
+                    Some(TransactionAbortReason::SchemaMigrationChecksumMismatch)
+                }
+                "schema_migration_gap" => Some(TransactionAbortReason::SchemaMigrationGap),
+                "schema_migration_predecessor_mismatch" => {
+                    Some(TransactionAbortReason::SchemaMigrationPredecessorMismatch)
+                }
+                "schema_migration_follower_read_only" => {
+                    Some(TransactionAbortReason::SchemaMigrationFollowerReadOnly)
+                }
+                "schema_migration_durability_unavailable" => {
+                    Some(TransactionAbortReason::SchemaMigrationDurabilityUnavailable)
+                }
+                "schema_migration_postcondition_failed" => {
+                    Some(TransactionAbortReason::SchemaMigrationPostconditionFailed)
+                }
+                "schema_migration_identity_mismatch" => {
+                    Some(TransactionAbortReason::SchemaMigrationIdentityMismatch)
+                }
+                "schema_migration_operation_deferred" => {
+                    Some(TransactionAbortReason::SchemaMigrationOperationDeferred)
                 }
                 "not_supported"
                 | "online_export_not_configured"
@@ -463,11 +499,30 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 | "seed_upstream_unavailable"
                 | "migration_start_error"
                 | "migration_cutover_error"
-                | "subscription_catalogue_invalid"
-                | "backup_io_error" => Some(TransactionAbortReason::Internal),
+                | "subscription_catalogue_invalid" => Some(TransactionAbortReason::Internal),
                 "server_shutting_down" => Some(TransactionAbortReason::ServerShuttingDown),
+                "server_busy" => Some(TransactionAbortReason::ServerBusy),
+                "user_exists" => Some(TransactionAbortReason::UserExists),
+                "tx_not_found" => Some(TransactionAbortReason::TxNotFound),
+                "tx_too_large" => Some(TransactionAbortReason::TxTooLarge),
+                "tx_handle_conflict" => Some(TransactionAbortReason::TxHandleConflict),
+                "timeout" => Some(TransactionAbortReason::Timeout),
+                "lock_timeout" => Some(TransactionAbortReason::LockTimeout),
+                "read_only_replica" => Some(TransactionAbortReason::ReadOnlyReplica),
+                "online_backup_follower_read_only" => {
+                    Some(TransactionAbortReason::OnlineBackupFollowerReadOnly)
+                }
+                "permission_denied" => Some(TransactionAbortReason::PermissionDenied),
+                "hmac_required" => Some(TransactionAbortReason::HmacRequired),
+                "hmac_mismatch" => Some(TransactionAbortReason::HmacMismatch),
+                "invalid_owner" => Some(TransactionAbortReason::InvalidOwner),
+                "backup_invalid_destination" => {
+                    Some(TransactionAbortReason::BackupInvalidDestination)
+                }
+                "backup_io_error" => Some(TransactionAbortReason::BackupIoError),
                 "result_too_large" => Some(TransactionAbortReason::ResultTooLarge),
-                _ => None,
+                // Any other label of a code of its own.
+                label => WireFaultCode::from_label(label).map(TransactionAbortReason::from_code),
             };
             match mapped {
                 Some(reason) => reason,
@@ -521,17 +576,82 @@ fn db_error_abort_reason(error: &shamir_storage::error::DbError) -> Option<Trans
             Some(TransactionAbortReason::ReplicationDestinationQuarantined)
         }
         DbError::AtomicBatchUnsupported(_) => Some(TransactionAbortReason::UnsupportedOperation),
+        DbError::NestingTooDeep { .. } => Some(TransactionAbortReason::NestingTooDeep),
         _ => None,
     }
 }
 
 /// Stable wire code string for a `DbError` mapped at a write/commit boundary.
-pub(in crate::query::batch) fn db_error_code(
-    error: &shamir_storage::error::DbError,
-) -> Option<String> {
+fn db_error_code(error: &DbError) -> Option<String> {
     match db_error_abort_reason(error) {
         Some(reason) => Some(reason.code().label().to_owned()),
         None => error.code().map(str::to_owned),
+    }
+}
+
+/// The batch error of a failed write stage: a validator refusal keeps its
+/// faults, any other failure its code.
+pub(in crate::query::batch) fn write_error(alias: &str, error: &DbError) -> BatchError {
+    match error {
+        DbError::ValidatorRejected(refusals) => BatchError::Rejected {
+            alias: alias.to_string(),
+            message: error.to_string(),
+            fault: Box::new(validator_fault(refusals)),
+        },
+        _ => BatchError::QueryError {
+            alias: alias.to_string(),
+            message: error.to_string(),
+            code: db_error_code(error),
+        },
+    }
+}
+
+/// One refusal as it is; several as nested faults under their common code,
+/// else `validation`.
+fn validator_fault(refusals: &[RejectedFault]) -> WireFault {
+    let mut leaves: Vec<WireFault> = refusals.iter().map(refusal_leaf).collect();
+    if leaves.len() == 1 {
+        return leaves.remove(0);
+    }
+    let code = match leaves.split_first() {
+        Some((first, rest)) if rest.iter().all(|leaf| leaf.code == first.code) => first.code,
+        _ => WireFaultCode::Validation,
+    };
+    WireFault::nested(code, leaves)
+}
+
+/// A WASM validator names any code, so only rule refusals surface: none of them
+/// can claim a failure that a client retries.
+fn refusal_leaf(refusal: &RejectedFault) -> WireFault {
+    let code = match WireFaultCode::from_number(refusal.code) {
+        Some(
+            code @ (WireFaultCode::UniqueViolation
+            | WireFaultCode::FkViolation
+            | WireFaultCode::MissingRequired
+            | WireFaultCode::TypeMismatch
+            | WireFaultCode::OutOfRange
+            | WireFaultCode::NotInEnum
+            | WireFaultCode::WrongLength
+            | WireFaultCode::TooShort
+            | WireFaultCode::TooLong
+            | WireFaultCode::NullNotAllowed
+            | WireFaultCode::BadFormat
+            | WireFaultCode::CompareViolation),
+        ) => code,
+        _ => WireFaultCode::Validation,
+    };
+    let path = IdPath::new(
+        refusal
+            .path
+            .iter()
+            .copied()
+            .filter_map(FieldId::new)
+            .collect(),
+    );
+    WireFault {
+        repo: refusal.repo,
+        path: path.filter(|_| refusal.repo.is_some()),
+        ..WireFault::code(code)
     }
 }
 

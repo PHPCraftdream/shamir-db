@@ -61,7 +61,6 @@ mod admin_retention;
 #[path = "admin_db/admin_replication.rs"]
 mod admin_replication;
 
-pub use admin_replication::AdminReplyCodec;
 pub use db_execute::AdminExecOptions;
 pub use db_tx::TxExecOptions;
 
@@ -74,9 +73,6 @@ pub(in crate::shamir_db) mod admin_db_schema_migration;
 
 #[path = "admin_db/visibility_sample/mod.rs"]
 mod visibility_sample;
-
-#[path = "admin_db/reply_carrier/mod.rs"]
-mod reply_carrier;
 
 // ── admin_meta/ — buffer config, list, describe, access ────────────────────
 
@@ -106,6 +102,9 @@ mod helpers;
 #[path = "core/table_resolver.rs"]
 mod table_resolver;
 
+#[path = "core/scope_pin/mod.rs"]
+mod scope_pin;
+
 #[path = "core/function_invoker.rs"]
 mod function_invoker;
 
@@ -127,6 +126,9 @@ pub(crate) mod quarantine_cache;
 
 pub(crate) mod replication_seed;
 
+#[cfg(test)]
+#[path = "admin_db/tests/mod.rs"]
+mod admin_db_tests;
 #[cfg(test)]
 #[path = "core/tests/mod.rs"]
 mod tests;

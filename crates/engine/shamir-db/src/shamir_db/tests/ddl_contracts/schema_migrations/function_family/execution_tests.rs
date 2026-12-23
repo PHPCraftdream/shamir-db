@@ -103,8 +103,7 @@ fn alters_only_optimization_and_renames_both_registrations() {
         .unwrap();
         let validator_id = db.validators().id_for_name("row_guard").unwrap();
 
-        // End-state verification rechecks each operation, so alter and rename
-        // the same function in successive migrations.
+        // Alter and rename the same function in successive migrations.
         let alter = body(
             "alter-greeter",
             1,
@@ -244,5 +243,79 @@ fn unbind_removes_an_existing_binding_but_keeps_the_validator() {
         .unwrap()
         .unwrap();
         assert_eq!(row["bound_in"], QueryValue::List(vec![]));
+    });
+}
+
+/// Functions and validators are checked under the names and the optimize mode
+/// the later operations left, and a freed name may be taken again.
+#[test]
+fn the_final_check_follows_renamed_and_altered_registrations() {
+    on_big_stack(|| async {
+        let (_dir, db) = persistent_owner_db().await;
+        let target = identity(&db).await;
+        let migration = body(
+            "rename-what-it-creates",
+            1,
+            [
+                create_function("greeter"),
+                ddl::rename_function("greeter", "hello"),
+                ddl::alter_function("hello", "never"),
+                ddl::rename_function("hello", "salutation"),
+                create_function("greeter"),
+                create_validator("row_guard"),
+                ddl::rename_validator("row_guard", "table_guard"),
+                create_validator("row_guard"),
+            ],
+        );
+        let applied = run_apply(&db, apply_request(target, None, 0, &migration))
+            .await
+            .expect("every registration is where the body left it");
+        assert_eq!(applied["status"].as_str(), Some("applied"));
+        for name in ["greeter", "salutation"] {
+            assert!(db.functions().contains(name), "{name}");
+        }
+        assert!(!db.functions().contains("hello"));
+        for name in ["row_guard", "table_guard"] {
+            assert!(db.validators().id_for_name(name).is_some(), "{name}");
+        }
+    });
+}
+
+/// An unbind is checked on the table and validator names the later operations
+/// left.
+#[test]
+fn the_final_check_follows_renames_after_an_unbind() {
+    on_big_stack(|| async {
+        let (_dir, db) = persistent_owner_db().await;
+        let target = identity(&db).await;
+        run_op(&db, ddl::create_table("items").repo(REPO).build())
+            .await
+            .unwrap();
+        run_op(&db, create_validator("row_guard")).await.unwrap();
+        run_op(
+            &db,
+            ddl::bind_validator("row_guard", "items")
+                .db(DB)
+                .ops([WriteOp::Insert])
+                .build(),
+        )
+        .await
+        .unwrap();
+        let migration = body(
+            "unbind-and-rename",
+            1,
+            [
+                ddl::unbind_validator("row_guard", "items")
+                    .db(DB)
+                    .repo(REPO)
+                    .build(),
+                ddl::rename_validator("row_guard", "old_guard"),
+                ddl::rename_table("items", "things").repo(REPO).build(),
+            ],
+        );
+        let applied = run_apply(&db, apply_request(target, None, 0, &migration))
+            .await
+            .expect("the unbind still holds");
+        assert_eq!(applied["status"].as_str(), Some("applied"));
     });
 }

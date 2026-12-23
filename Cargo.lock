@@ -3480,6 +3480,7 @@ dependencies = [
 name = "shamir-e2e"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "base64",
  "futures",
  "rustls",
  "shamir-client",
@@ -3490,12 +3491,15 @@ dependencies = [
  "shamir-query-types",
  "shamir-scram-test-support",
  "shamir-server",
+ "shamir-server-security",
  "shamir-test-diag",
  "shamir-transport-tcp",
  "shamir-types",
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
+ "wat",
  "zeroize",
 ]
 
@@ -3530,6 +3534,7 @@ dependencies = [
  "shamir-engine-query",
  "shamir-engine-repo",
  "shamir-engine-table",
+ "shamir-engine-tx",
  "shamir-engine-validator",
  "shamir-funclib",
  "shamir-index",
@@ -3636,6 +3641,34 @@ dependencies = [
  "shamir-wasm-host",
  "smallvec",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "shamir-engine-tx"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "arc-swap",
+ "async-trait",
+ "bytes",
+ "futures",
+ "log",
+ "rmp-serde",
+ "scc",
+ "serde",
+ "serde_bytes",
+ "shamir-collections",
+ "shamir-engine-query",
+ "shamir-engine-repo",
+ "shamir-engine-table",
+ "shamir-index",
+ "shamir-query-types",
+ "shamir-storage",
+ "shamir-tunables",
+ "shamir-tx",
+ "shamir-types",
+ "shamir-wal",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -3861,6 +3894,7 @@ dependencies = [
  "serde_bytes",
  "shamir-connect",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -3903,6 +3937,7 @@ dependencies = [
  "hex",
  "indexmap",
  "ktav",
+ "libc",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-process",
@@ -3931,6 +3966,7 @@ dependencies = [
  "shamir-server-security",
  "shamir-sync",
  "shamir-test-diag",
+ "shamir-transport-http",
  "shamir-transport-ipc",
  "shamir-transport-tcp",
  "shamir-transport-ws",
@@ -4037,6 +4073,7 @@ dependencies = [
  "futures-util",
  "hex",
  "ktav",
+ "libc",
  "metrics",
  "metrics-exporter-prometheus",
  "parking_lot 0.13.0",
@@ -4069,6 +4106,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -4079,6 +4117,19 @@ dependencies = [
  "log",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "shamir-transport-http"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "rustls",
+ "shamir-connect",
+ "shamir-transport-tcp",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
 ]
 
 [[package]]

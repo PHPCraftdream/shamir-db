@@ -545,6 +545,7 @@ fn rejects_unix_listener_with_empty_addr() {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
+        authority: None,
     }];
     let err = cfg.validate().expect_err("must reject empty unix addr");
     assert!(matches!(err, ConfigError::Validation(_)), "got {err:?}");

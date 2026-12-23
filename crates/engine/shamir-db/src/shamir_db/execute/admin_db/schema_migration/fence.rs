@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 
 use dashmap::mapref::entry::Entry;
 use shamir_query_types::batch::tree_visitor::BatchTreeVisitor;
+use shamir_types::core::own_frame::on_heap;
 
 use crate::query::batch::{BatchError, BatchOp, BatchRequest};
 use crate::shamir_db::shamir_db::ShamirDb;
@@ -95,6 +96,18 @@ impl ShamirDb {
     /// Engine-side primary-only admission check for apply/plan callers.
     pub(in crate::shamir_db) fn node_read_only(&self) -> bool {
         self.node_read_only.load(Ordering::Relaxed)
+    }
+
+    /// Network servers call this: a session without superuser rights runs no
+    /// function or validator DDL beyond what `admitted_by_rights` passes, so a
+    /// migration must not let it either. One-way. Embedded use keeps the ACLs.
+    pub fn require_admin_for_migration_functions(&self) {
+        self.migration_functions_admin_only
+            .store(true, Ordering::Relaxed);
+    }
+
+    pub(in crate::shamir_db) fn migration_functions_require_admin(&self) -> bool {
+        self.migration_functions_admin_only.load(Ordering::Relaxed)
     }
 
     pub(in crate::shamir_db) fn database_identity_for_fence(
@@ -343,14 +356,14 @@ impl ShamirDb {
         if !store.schema_migration_journal_durable() {
             return Ok(());
         }
-        let routed = Box::pin(store.schema_migration_journal_routed_identities()).await?;
+        let routed = on_heap(|| store.schema_migration_journal_routed_identities()).await?;
         let loaded: shamir_collections::TFxSet<_> = self
             .database_identities
             .iter()
             .map(|entry| *entry.value())
             .collect();
         for id in routed {
-            if let Some(generation) = Box::pin(store.owned_schema_migration_fence(id)).await? {
+            if let Some(generation) = on_heap(|| store.owned_schema_migration_fence(id)).await? {
                 if loaded.contains(&id) {
                     self.insert_fence_if_vacant(id, FenceState::InDoubt(generation));
                 }

@@ -81,23 +81,11 @@ The parent directory of a Unix socket endpoint must already exist. The
 operator owns and must restrict that directory; the server neither creates
 nor chmods it. The socket itself is restricted to owner-only permissions.
 
-## 6. Session resumption through IPC
+## 6. Reconnect through IPC
 
-Ticket-based resume (SESSION_RESUMPTION.md) работает над `unix`
-транспортом без изменений: `binding_mode_at_auth = 0x00` — та же
-strength-0 категория, что и `tcp+plain`. Cross-transport матрица
-(SESSION_RESUMPTION.md §6.4) расширяется на `unix` идентично строке
-`plain`:
-
-| at_auth | now | Allowed? |
-|---|---|---|
-| unix | unix | ✓ same tier |
-| unix | tcp+tls / ws | ✓ upgrade |
-| plain (tcp) | unix | ✓ same tier (strength 0 → strength 0) |
-| tcp+tls / ws | unix | ✗ DOWNGRADE — reject |
-
-`disable_plain_ticket_upgrade` (SESSION_RESUMPTION.md §6.4) applies to `unix`
-the same way as `tcp+plain`; both have `binding_strength = 0`.
+A session opened over `unix` (`binding_mode = 0x00`) reconnects over `unix` or
+plain loopback TCP. TLS listeners have another binding mode, so moving to or
+from them requires a full login (SESSION_RESUMPTION.md §5).
 
 ## 7. Full SCRAM handshake (version 2 only)
 
@@ -126,7 +114,7 @@ auth_ok (frame 4): verify server_signature, key continuity, and final identity_s
   ▼
 [active session — {sid, req} ↔ {rid, res}]
   ▼
-close / logout / idle timeout
+close / idle timeout
 ```
 
 One channel carries one active session. A repeated `auth_init` closes the
@@ -199,9 +187,7 @@ no new provisioning code was needed for this transport.
 - Socket file создаётся с правами `0600` (Unix); DACL ограничен SID
   текущего пользователя (Windows) — сторонний OS-принципал получает отказ
 - `PIPE_REJECT_REMOTE_CLIENTS` активен — pipe недостижим удалённо (Windows)
-- Ticket issue + resume через `unix` транспорт; `unix → unix`,
-  `unix → tcp+tls`, `plain → unix` разрешены; `tcp+tls → unix` отвергнут
-  (downgrade)
+- Reconnect через `unix`: `unix → unix` разрешён; `unix ↔ tcp+tls` отвергнут
 - Второй клиент обслуживается после отключения первого (проверяет
   instance-rotation у Named Pipe listener — у Unix socket не требуется,
   `accept()` тривиально повторно входит)

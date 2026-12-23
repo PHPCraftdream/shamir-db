@@ -33,6 +33,7 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use crate::db_handler::config::NodeMode;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -175,12 +176,11 @@ async fn start_backup_round_trips_to_registry_boundary() {
     let batch = single_op_batch("start", start_backup("backup-root".to_string()));
 
     let resp = handler
-        .execute(
-            &superuser_session(),
+        .execute_with_rid(
+            &ExecuteCtx::new(&superuser_session(), &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             batch,
-            &conn,
         )
         .await;
 
@@ -205,12 +205,11 @@ async fn backup_status_round_trips_to_registry_boundary() {
     let batch = single_op_batch("status", backup_status());
 
     let resp = handler
-        .execute(
-            &superuser_session(),
+        .execute_with_rid(
+            &ExecuteCtx::new(&superuser_session(), &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             batch,
-            &conn,
         )
         .await;
 
@@ -252,12 +251,11 @@ async fn cancel_backup_round_trips_to_registry_boundary() {
     let batch = single_op_batch("cancel", cancel_backup());
 
     let resp = handler
-        .execute(
-            &superuser_session(),
+        .execute_with_rid(
+            &ExecuteCtx::new(&superuser_session(), &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             batch,
-            &conn,
         )
         .await;
 
@@ -283,19 +281,18 @@ async fn non_superuser_is_refused_before_dispatch() {
     let batch = single_op_batch("status", backup_status());
 
     let resp = handler
-        .execute(
-            &plain_session(),
+        .execute_with_rid(
+            &ExecuteCtx::new(&plain_session(), &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             batch,
-            &conn,
         )
         .await;
 
     match resp {
         DbResponse::Error { fault } => {
             let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied")
+            assert_eq!(code, "permission_denied")
         }
         other => panic!("non-superuser must be refused, got: {other:?}"),
     }
@@ -312,12 +309,11 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
     let session = superuser_session();
 
     let status = follower
-        .execute(
-            &session,
+        .execute_with_rid(
+            &ExecuteCtx::new(&session, &conn, None),
             CURRENT_QUERY_LANG_VERSION,
             "app",
             single_op_batch("status", backup_status()),
-            &conn,
         )
         .await;
     assert!(
@@ -330,18 +326,20 @@ async fn follower_allows_status_but_refuses_start_and_cancel() {
         ("cancel", cancel_backup()),
     ] {
         let resp = follower
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 single_op_batch(alias, op),
-                &conn,
             )
             .await;
         match resp {
             DbResponse::Error { fault } => {
                 let (code, message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request", "message: {message}");
+                assert_eq!(
+                    code, "online_backup_follower_read_only",
+                    "message: {message}"
+                );
             }
             other => panic!("follower must refuse {alias}, got: {other:?}"),
         }

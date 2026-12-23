@@ -1,44 +1,23 @@
-use crate::read::{At, OrderDirection, Temporal};
+use crate::read::Temporal;
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum TemporalTwin {
-    Latest,
-    AsOf {
-        at: At,
-    },
-    History {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from: Option<At>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        to: Option<At>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        limit: Option<u64>,
-        #[serde(default)]
-        order: OrderDirection,
-    },
-}
 
 #[test]
-fn temporal_latest_has_exact_numeric_and_named_bytes() {
+fn temporal_latest_has_exact_numeric_bytes_and_refuses_the_named_frame() {
     let value = Temporal::Latest;
-    let twin = TemporalTwin::Latest;
     let numeric = [0x00];
-
-    let named = rmp_serde::to_vec_named(&value).unwrap();
-    assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-    assert_eq!(rmp_serde::from_slice::<Temporal>(&named).unwrap(), value);
     assert_eq!(wire_encode(&value).unwrap(), numeric);
     assert_eq!(wire_decode::<Temporal>(&numeric).unwrap(), value);
 
-    // Literal named string-key map: {"kind": "latest"}.
-    assert_eq!(
-        named,
-        [0x81, 0xa4, b'k', b'i', b'n', b'd', 0xa6, b'l', b'a', b't', b'e', b's', b't']
-    );
+    // {"kind": "latest"}
+    let named = [
+        0x81, 0xa4, b'k', b'i', b'n', b'd', 0xa6, b'l', b'a', b't', b'e', b's', b't',
+    ];
+    assert!(matches!(
+        wire_decode::<Temporal>(&named),
+        Err(StrictIdsError::InvalidIdentifier)
+    ));
+    assert!(rmp_serde::from_slice::<Temporal>(&named).is_err());
     assert_eq!(Temporal::default(), Temporal::Latest);
 }
 
@@ -65,5 +44,5 @@ fn temporal_rejects_unknown_and_positional_payloads() {
 }
 
 // AsOf is excluded because it contains unconverted At; History is excluded because it contains
-// Option<At> and unconverted OrderDirection. Neither variant has a successful named/numeric byte
+// Option<At> and unconverted OrderDirection. Neither variant has a successful numeric byte
 // or round-trip oracle in this test.

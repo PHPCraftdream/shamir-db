@@ -153,6 +153,7 @@ fn make_config(temp: &TempDir, export_root: PathBuf) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: temp.path().join("data").join("cert.pem"),
@@ -406,7 +407,9 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 /// text carries no path separator and no fixture secret.
 fn assert_folded_refusal<T>(result: Result<T, ClientError>, code: &str, context: &str) {
     match result {
-        Err(ClientError::Db { code: got, message }) => {
+        Err(ClientError::Db {
+            code: got, message, ..
+        }) => {
             assert_eq!(got, code, "{context}: wrong folded code");
             assert!(
                 !message.contains('/')

@@ -441,7 +441,7 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'SchemaMigrationOp',
   // Round C4l: `ReplRepoInfo` rides the exact `Option<[u8; 16]>` lineage-id member
   // (`repl_response_tests.rs` Hello goldens pin the byte-array form).
-  'ReplRepoInfo', 'InsertConflict', // Round numeric-fktsgen: InsertConflict.target is the Vec<IdPath> widening (insert_conflict.rs).
+  'ReplRepoInfo', 'ReplTableInfo', 'InsertConflict', // Round numeric-fktsgen: InsertConflict.target is the Vec<IdPath> widening (insert_conflict.rs).
 ]);
 
 /**

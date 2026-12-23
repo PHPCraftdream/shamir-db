@@ -1,7 +1,10 @@
+use std::collections::BTreeSet;
+
 use crate::api::Span;
 use crate::back::ir::ids::BlockId;
 use crate::back::ir::ids::InstId;
 use crate::back::ir::ops::BlockKind;
+use crate::back::ir::ops::GuestOp;
 use crate::back::ir::ops::InstKind;
 use crate::back::ir::ops::Terminator;
 use crate::back::ir::ops::ValueKind;
@@ -165,6 +168,23 @@ impl IrModule {
         found.sort();
         found
     }
+
+    /// Distinct guest helpers the module calls, in `GuestOp` order. Indexing a
+    /// string is a one-code-point slice, so it needs that helper too.
+    pub(crate) fn guest_ops(&self) -> Vec<GuestOp> {
+        let mut found = BTreeSet::new();
+        for function in &self.functions {
+            for inst in &function.insts {
+                if let InstKind::GuestOp { op, .. } = &inst.kind {
+                    found.insert(*op);
+                    if *op == GuestOp::CharAt {
+                        found.insert(GuestOp::Slice);
+                    }
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
 }
 
 /// Which typed-builder helpers a module needs; all false for modules without
@@ -173,6 +193,7 @@ impl IrModule {
 pub(crate) struct BatchUses {
     pub append: bool,
     pub checked_call: bool,
+    pub scalar_call: bool,
     pub execute: bool,
     pub response_rows: bool,
     pub response_affected: bool,
@@ -205,6 +226,7 @@ impl IrModule {
                     InstKind::ResponseGet { .. } => uses.response_rows = true,
                     InstKind::ResponseAffected { .. } => uses.response_affected = true,
                     InstKind::CallChecked { .. } => uses.checked_call = true,
+                    InstKind::ScalarCall { .. } => uses.scalar_call = true,
                     InstKind::FieldIdOf { .. } => uses.field_id = true,
                     InstKind::QuerySlot { .. } => uses.query_slot = true,
                     InstKind::BatchId { .. } => uses.batch_id = true,

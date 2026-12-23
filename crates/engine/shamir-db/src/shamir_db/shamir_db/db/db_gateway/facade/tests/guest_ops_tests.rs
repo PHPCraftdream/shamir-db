@@ -1,7 +1,7 @@
-use super::super::FacadeDbGateway;
+use super::super::{classify_batch_error, FacadeDbGateway};
 use crate::access::{Actor, ResourceMeta, ResourcePath};
 use crate::engine::function::{DbGateway, DbGatewayError};
-use crate::engine::query::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
+use crate::engine::query::batch::{BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
@@ -235,4 +235,18 @@ async fn guest_gateway_refuses_admin_for_privileged_actor() {
         to: "dst".into(),
     });
     assert_disallowed(&gateway, op, "StartBackup").await;
+}
+
+#[test]
+fn rv_b5_preserves_generic_server_batch_codes() {
+    for code in ["unknown_table", "server_busy"] {
+        let error = classify_batch_error(BatchError::query_coded("r", code, "server message"));
+        assert!(matches!(
+            error,
+            DbGatewayError::ExecutionSource {
+                code: Some(actual),
+                ..
+            } if actual == code
+        ));
+    }
 }

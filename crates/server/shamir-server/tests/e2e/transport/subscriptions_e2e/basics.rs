@@ -223,6 +223,8 @@ async fn filter_drops_unmatched_events() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_repo_subscribe_rejected() {
     let shamir = make_db_two_repos("app", "main", "messages", "other", "events").await;
+    let (_, main_scope) = repo_scope_dict(&shamir, "app", "main", &[]).await;
+    let (_, other_scope) = repo_scope_dict(&shamir, "app", "other", &[]).await;
     let handler = ShamirDbHandler::new(shamir);
     let s = user_session();
 
@@ -236,6 +238,7 @@ async fn multi_repo_subscribe_rejected() {
 
     let mut sb = Batch::new();
     sb.id(1);
+    sb.scopes([main_scope, other_scope]);
     sb.subscribe("m", op);
 
     let request = execute_built("app", sb.build());

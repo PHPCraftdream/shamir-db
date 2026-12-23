@@ -4,7 +4,8 @@
  *
  * Numeric wire rule: a one-entry map `{variant: payload}` —
  * 0 Records `{0 table:str, 1 op:Put=0/Delete=1, 2 key:DVal,
- * 3 value?:DVal, 4 commit_version:u64, 5 source_ordinal:u64}`
+ * 3 value?:DVal, 4 commit_version:u64, 5 source_ordinal:u64,
+ * 6 incarnation?:[u8;16]}` (Keys id 5)
  * (absent vs PRESENT nil user value preserved via member presence;
  * Put without value is legal), 1 Keys `{0,1,2` same, `3
  * commit_version:u64, 4 source_ordinal:u64}`, NO value field, 2
@@ -31,6 +32,7 @@ import { SLICE_DEPTH_BUDGET, StrictReader } from '../../../../primitives/reader.
 import { WireWriter } from '../../../../primitives/writer.js';
 import { readDVal, writeDVal } from '../../c4e/dval.js';
 import { BATCH_RESPONSE_ADAPTER } from '../../c4l/batch-response.js';
+import { readChecksum16 } from '../typed-reply-shared.js';
 import { readWireFault, writeWireFault, type GrantWireFault } from './grant.js';
 import { normalizeU64, type SubId } from './ids.js';
 
@@ -47,6 +49,8 @@ const FIELD_VALUE = 3;
 const FIELD_COMMIT_VERSION = 4;
 const FIELD_SOURCE_ORDINAL_RECORDS = 5;
 const FIELD_SOURCE_ORDINAL_KEYS = 4;
+const FIELD_INCARNATION_RECORDS = 6;
+const FIELD_INCARNATION_KEYS = 5;
 const FIELD_ERROR = 0;
 
 export type SubscriptionDataOp = 'put' | 'delete';
@@ -61,6 +65,8 @@ export interface SubscriptionRecord {
   readonly valuePresent: boolean;
   readonly commitVersion: SubId;
   readonly sourceOrdinal: SubId;
+  /** The table's incarnation; only when the subscription asked for it. */
+  readonly incarnation?: Uint8Array;
 }
 
 /** Decoded Keys variant (no value member, ever). */
@@ -71,6 +77,7 @@ export interface SubscriptionKeyRecord {
   readonly key: unknown;
   readonly commitVersion: SubId;
   readonly sourceOrdinal: SubId;
+  readonly incarnation?: Uint8Array;
 }
 
 /** Decoded ReactiveSuccess variant (the bare BatchResponse named form). */
@@ -107,10 +114,11 @@ function readRowBody(
   reader: StrictReader,
   withValue: boolean,
   what: string,
-): { table: string; op: SubscriptionDataOp; key: unknown; value?: unknown; valuePresent: boolean; commitVersion: SubId; sourceOrdinal: SubId } {
+): { table: string; op: SubscriptionDataOp; key: unknown; value?: unknown; valuePresent: boolean; commitVersion: SubId; sourceOrdinal: SubId; incarnation?: Uint8Array } {
   const versionField = withValue ? FIELD_COMMIT_VERSION : 3;
   const sourceField = withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS;
-  const maxField = withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS;
+  const incarnationField = withValue ? FIELD_INCARNATION_RECORDS : FIELD_INCARNATION_KEYS;
+  const maxField = incarnationField;
   const count = reader.readMapHeader();
   const seen = new Map<number, unknown>();
   for (let i = 0; i < count; i += 1) {
@@ -121,6 +129,8 @@ function readRowBody(
     if (seen.has(id)) throw decodeError(`duplicate ${what} field id ${id}`);
     if (id === FIELD_TABLE) {
       seen.set(id, reader.readStr());
+    } else if (id === incarnationField) {
+      seen.set(id, readChecksum16(reader, `${what} incarnation`));
     } else if (id === FIELD_OP) {
       seen.set(id, readOpField(reader));
     } else if (id === FIELD_KEY) {
@@ -140,6 +150,7 @@ function readRowBody(
   if (!seen.has(versionField)) throw decodeError(`${what} requires the commit_version field`);
   if (!seen.has(sourceField)) throw decodeError(`${what} requires the source_ordinal field`);
   const value = seen.get(FIELD_VALUE);
+  const incarnation = seen.get(incarnationField) as Uint8Array | undefined;
   return {
     table: seen.get(FIELD_TABLE) as string,
     op: seen.get(FIELD_OP) as SubscriptionDataOp,
@@ -148,6 +159,7 @@ function readRowBody(
     valuePresent: withValue && value !== undefined,
     commitVersion: normalizeU64(seen.get(versionField) as bigint),
     sourceOrdinal: normalizeU64(seen.get(sourceField) as bigint),
+    ...(incarnation === undefined ? {} : { incarnation }),
   };
 }
 
@@ -200,10 +212,12 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     const withValue = data.variant === 'records';
     writer.writeMapHeader(1);
     writer.writeUnsigned(withValue ? RECORDS_TAG : KEYS_TAG);
-    // Rust rows are ALWAYS 5-entry maps (0 table, 1 op, 2 key, 4|3
-    // commit_version, 5|4 source_ordinal); a present Records value adds id 3.
+    // Rust rows are 5-entry maps (0 table, 1 op, 2 key, 4|3 commit_version,
+    // 5|4 source_ordinal); a present Records value adds id 3, an
+    // incarnation id 6|5.
     let emitted = 5;
     if (withValue && data.valuePresent) emitted += 1;
+    if (data.incarnation !== undefined) emitted += 1;
     writer.writeMapHeader(emitted);
     writer.writeUnsigned(FIELD_TABLE);
     writer.writeStr(data.table);
@@ -219,6 +233,11 @@ export function encodeSubscriptionData(data: SubscriptionData): Uint8Array {
     writer.writeUnsigned(data.commitVersion);
     writer.writeUnsigned(withValue ? FIELD_SOURCE_ORDINAL_RECORDS : FIELD_SOURCE_ORDINAL_KEYS);
     writer.writeUnsigned(data.sourceOrdinal);
+    if (data.incarnation !== undefined) {
+      writer.writeUnsigned(withValue ? FIELD_INCARNATION_RECORDS : FIELD_INCARNATION_KEYS);
+      writer.writeArrayHeader(data.incarnation.length);
+      for (const byte of data.incarnation) writer.writeUnsigned(byte);
+    }
   } else if (data.variant === 'reactive-success') {
     writer.writeMapHeader(1);
     writer.writeUnsigned(REACTIVE_SUCCESS_TAG);

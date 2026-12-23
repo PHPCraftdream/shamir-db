@@ -15,7 +15,7 @@ use crate::back::emit::support::db::TxCheckPlan;
 use crate::back::emit::support::workspace::{
     compute_workspace, validate_caps, validate_cell_codec,
 };
-use crate::back::ir::DbOp;
+use crate::back::ir::{DbOp, GuestOp};
 use crate::back::runtime::{
     emit_allocator, emit_error_raiser, RuntimeCaps, RuntimeError, KEY_MODE_RECORD, STATIC_START,
 };
@@ -69,6 +69,8 @@ pub(crate) struct EmissionPlan {
     /// Type index per user function, in IR order.
     pub user_type_indices: Vec<u32>,
     pub checked_call_index: Option<u32>,
+    /// Qualified-builtin helper (`None` when no builtin is called).
+    pub scalar_call_index: Option<u32>,
     /// Stage-2 database operation helpers.
     pub db_helpers: Vec<(DbOp, u32)>,
 
@@ -101,6 +103,8 @@ pub(crate) struct EmissionPlan {
     pub filter_value_index: Option<u32>,
     pub query_slot_index: Option<u32>,
     pub batch_id_index: Option<u32>,
+    /// String and list helpers the module calls, in `GuestOp` order.
+    pub guest_ops: Vec<(GuestOp, u32)>,
     /// Static message/key addresses the builder helpers raise or look up
     /// (0 when the module has no builder instructions).
     pub msg_alias: u32,
@@ -123,6 +127,12 @@ impl EmissionPlan {
     }
     pub(crate) fn checked_call_index(&self) -> Option<u32> {
         self.checked_call_index
+    }
+    pub(crate) fn guest_op_index(&self, op: GuestOp) -> Option<u32> {
+        self.guest_ops
+            .iter()
+            .find(|(candidate, _)| *candidate == op)
+            .map(|(_, index)| *index)
     }
 }
 
@@ -241,6 +251,7 @@ pub(crate) fn emit_runtime_module_with_key_mode(
         db_projection_functions: Vec::new(),
         db_call_functions: Vec::new(),
         checked_call_functions: Vec::new(),
+        scalar_call_functions: Vec::new(),
     };
     let (bytes, code_len) = assemble(&image)?;
     if code_len > CODE_BUDGET_BYTES {

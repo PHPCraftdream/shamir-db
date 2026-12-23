@@ -21,11 +21,11 @@ stateDiagram-v2
     PreAuth --> [*]: authentication_failed<br/>(backoff incremented)
     PreAuth --> [*]: TLS layer disconnect
     
-    PreAuth --> ActiveSession: client_proof verified,<br/>auth_ok sent,<br/>session created<br/>(reset auth_failures)
+    PreAuth --> ActiveSession: client_proof verified,<br/>auth_ok sent,<br/>activation confirmed,<br/>session created<br/>(reset auth_failures)
     
     state ActiveSession {
         [*] --> Idle
-        Idle --> Processing: request {sid, req}
+        Idle --> Processing: signed request
         Processing --> Idle: response sent
         
         note right of Processing
@@ -36,16 +36,16 @@ stateDiagram-v2
         end note
     }
     
-    ActiveSession --> [*]: idle_ttl_expired (30 min)
-    ActiveSession --> [*]: max_age_expired (24h)
-    ActiveSession --> [*]: logout
-    ActiveSession --> [*]: kickSession admin
+    ActiveSession --> [*]: idle_ttl_expired (15 min)
+    ActiveSession --> [*]: max_age_expired (8h)
+    ActiveSession --> [*]: смена пароля, отзыв ключа, смена прав, удаление
+    ActiveSession --> [*]: Logout / KickSessions
     ActiveSession --> [*]: updateUser (если this user) → §7.5 kicks
     ActiveSession --> [*]: identity_rotation (если client refuses pin update)
     ActiveSession --> [*]: server shutdown
     
     ActiveSession --> Disconnected: TCP/WSS layer close
-    Disconnected --> ActiveSession: resume (within 5s grace)
+    Disconnected --> ActiveSession: reconnect (сессия ещё жива)
     Disconnected --> [*]: 5s grace expired<br/>session evicted
 ```
 
@@ -55,33 +55,20 @@ stateDiagram-v2
 |---|---|---|
 | `HANDSHAKE_TIMEOUT` | `auth_aborted{reason="timeout"}` | Client retry |
 | `authentication_failed` | `auth_failed` (rate-limited) | Client checks password |
-| `idle_ttl_expired` | `session_evicted{reason="idle"}` | Resume via ticket OR full auth |
+| `idle_ttl_expired` | `session_evicted{reason="idle"}` | Full auth |
 | `max_age_expired` | `session_evicted{reason="max_age"}` | Full auth (24h limit absolute) |
-| `logout` | `session_evicted{reason="logout"}` | Explicit user action |
-| `kickSession admin` | `kick_session` | Admin action, full re-auth required |
+| смена пароля, отзыв ключа, смена superuser/replicator или ролей, удаление пользователя (§12.4) | `session_evicted{reason="invalidated"}` | Full auth |
 | `updateUser` (per §7.5) | `session_evicted{reason="invalidated"}` | Full re-auth с updated permissions |
-| `disconnect (no resume)` | `session_evicted{reason="disconnect"}` | Resume или full auth |
+| `disconnect` | `session_evicted{reason="disconnect"}` | Reconnect, пока сессия жива, иначе full auth |
 | `max_sessions overflow` | `session_evicted{reason="max_sessions_lru"}` | Older session killed |
 
-## Concurrent state per (user_id, family_id)
+## Поколения одной сессии
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Active: full SCRAM auth<br/>family_id = random,<br/>counter = 1
-    
-    Active --> Active: refreshTicket<br/>same family_id,<br/>counter++
-    
-    Active --> Consumed: resume successful<br/>consumed_counters[(user, family)] = N
-    
-    Consumed --> Active: NEW issued ticket с counter = N+1
-    
-    Active --> [*]: tickets_invalid_before_ns updated<br/>(kickSession / updateUser /<br/>revokeUserTickets / revokeAllTickets)
-    
-    Active --> [*]: original_auth_at_ns + 24h expired<br/>RESUMPTION_MAX_CHAIN_AGE
-    
-    Active --> [*]: ticket_key rotated без overlap<br/>(emergency revokeAllTickets)
-    
-    Active --> [*]: GC (background, 60s):<br/>last_observed_at + 24h < now
+    [*] --> Live: activation / key login grant<br/>generation 1
+    Live --> Live: reconnect<br/>новые handle и nonce, generation + 1
+    Live --> [*]: простой, абсолютный срок,<br/>отзыв или вытеснение по лимиту
 ```
 
 ## Per-listener state machine (server-side)
@@ -106,11 +93,11 @@ stateDiagram-v2
     Listening --> ShutdownInProgress: SIGTERM/SIGINT
     
     state ShutdownInProgress {
-        [*] --> SyncFlush: synchronous flush<br/>lockout_state +<br/>consumed_counters<br/>(MUST per §1.3 IMPL)
+        [*] --> SyncFlush: synchronous flush<br/>lockout_state<br/>(MUST per §1.3 IMPL)
         SyncFlush --> [*]
     }
     
     ShutdownInProgress --> [*]: clean exit
     
-    Listening --> [*]: SIGKILL / crash<br/>(up to 5s lockout state lost,<br/>backup restore = mandatory revokeAllTickets)
+    Listening --> [*]: SIGKILL / crash<br/>(up to 5s lockout state lost,<br/>все сессии завершены)
 ```

@@ -126,7 +126,7 @@ async fn backup_then_restore_recovers_data() {
     assert_eq!(addr.port(), port, "second boot reuses same port");
 
     let (mut r, mut w, sid, dicts) = login(addr, password).await;
-    let res = roundtrip(&read_req("backup_items"), sid, 1, &mut w, &mut r).await;
+    let res = roundtrip(&read_req("backup_items", &dicts), sid, 1, &mut w, &mut r).await;
     match res {
         DbResponse::Batch { response } => {
             let rd = response

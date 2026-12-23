@@ -1,7 +1,7 @@
 use shamir_types::access::{trace_access, Action};
 
 use super::super::param_subst::resolve_insert_records;
-use super::helpers::db_error_code;
+use super::helpers::write_error;
 use super::nested::write_value_error_to_batch_error;
 use super::runner::{DataArm, QueryRunner};
 use crate::query::batch::param_subst::resolve_write_value;
@@ -102,11 +102,7 @@ impl<'a> QueryRunner<'a> {
                         // `DbError::code()` (e.g. "validation") so it reaches
                         // the wire as its coded kind instead of an uncoded
                         // generic error.
-                        BatchError::QueryError {
-                            alias: alias.to_string(),
-                            message: e.to_string(),
-                            code: db_error_code(&e),
-                        }
+                        write_error(alias, &e)
                     })?
             }
             // Non-tx INSERT publishes one implicit commit and retains its receipt.
@@ -190,11 +186,7 @@ impl<'a> QueryRunner<'a> {
                             let err = if crate::query::batch::exec_scope::is_request_cancelled(&e) {
                                 BatchError::Cancelled
                             } else {
-                                BatchError::QueryError {
-                                    alias: alias.to_string(),
-                                    message: e.to_string(),
-                                    code: db_error_code(&e),
-                                }
+                                write_error(alias, &e)
                             };
                             (err, None)
                         })?;
@@ -326,11 +318,7 @@ impl<'a> QueryRunner<'a> {
                         if crate::query::batch::exec_scope::is_request_cancelled(&e) {
                             return BatchError::Cancelled;
                         }
-                        BatchError::QueryError {
-                            alias: alias.to_string(),
-                            message: e.to_string(),
-                            code: db_error_code(&e),
-                        }
+                        write_error(alias, &e)
                     })?
             }
             // F4b-2: "everything is a transaction" — a non-tx update
@@ -427,11 +415,7 @@ impl<'a> QueryRunner<'a> {
                             if crate::query::batch::exec_scope::is_request_cancelled(&e) {
                                 return BatchError::Cancelled;
                             }
-                            BatchError::QueryError {
-                                alias: alias.to_string(),
-                                message: e.to_string(),
-                                code: db_error_code(&e),
-                            }
+                            write_error(alias, &e)
                         })?;
                     let receipt = crate::query::batch::receipts::commit_implicit_with_cancel(
                         &repo,
@@ -538,11 +522,7 @@ impl<'a> QueryRunner<'a> {
                         if crate::query::batch::exec_scope::is_request_cancelled(&e) {
                             return BatchError::Cancelled;
                         }
-                        BatchError::QueryError {
-                            alias: alias.to_string(),
-                            message: e.to_string(),
-                            code: db_error_code(&e),
-                        }
+                        write_error(alias, &e)
                     })?
             }
             // F4b-3: "everything is a transaction" — a non-tx delete
@@ -636,11 +616,7 @@ impl<'a> QueryRunner<'a> {
                             if crate::query::batch::exec_scope::is_request_cancelled(&e) {
                                 return BatchError::Cancelled;
                             }
-                            BatchError::QueryError {
-                                alias: alias.to_string(),
-                                message: e.to_string(),
-                                code: db_error_code(&e),
-                            }
+                            write_error(alias, &e)
                         })?;
                     let receipt = crate::query::batch::receipts::commit_implicit_with_cancel(
                         &repo,
@@ -732,11 +708,7 @@ impl<'a> QueryRunner<'a> {
                         // `DbError::code()` (e.g. "validation") so it reaches
                         // the wire as its coded kind instead of an uncoded
                         // generic error.
-                        BatchError::QueryError {
-                            alias: alias.to_string(),
-                            message: e.to_string(),
-                            code: db_error_code(&e),
-                        }
+                        write_error(alias, &e)
                     })?
             }
             // W3d-2: non-tx SET routes through the implicit single-op
@@ -861,11 +833,7 @@ impl<'a> QueryRunner<'a> {
                                     if crate::query::batch::exec_scope::is_request_cancelled(&e) {
                                         BatchError::Cancelled
                                     } else {
-                                        BatchError::QueryError {
-                                            alias: alias.to_string(),
-                                            message: e.to_string(),
-                                            code: db_error_code(&e),
-                                        }
+                                        write_error(alias, &e)
                                     };
                                 return Err((err, retry_cause));
                             }

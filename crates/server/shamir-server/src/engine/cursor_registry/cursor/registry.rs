@@ -378,9 +378,9 @@ impl CursorRegistry {
         Some(cursor)
     }
 
-    /// Remove all cursors owned by a disconnecting session. The O(N) scan is
-    /// deliberate and confined to teardown, keeping hot registration O(1).
-    #[cfg(test)]
+    /// Remove all cursors owned by an ending session. The O(N) scan is
+    /// deliberate, confined to teardown and skipped for a session without
+    /// cursors, keeping hot registration O(1).
     pub(crate) fn remove_all_for_session(&self, sid: &[u8; 32]) -> Vec<Arc<Cursor>> {
         self.remove_all_for_session_selected(sid, |_, _| {})
     }
@@ -394,12 +394,16 @@ impl CursorRegistry {
         self.remove_all_for_session_selected(sid, after_selection)
     }
 
-    #[cfg(test)]
     fn remove_all_for_session_selected(
         &self,
         sid: &[u8; 32],
         mut after_selection: impl FnMut(u64, &Arc<Cursor>),
     ) -> Vec<Arc<Cursor>> {
+        // No counted cursor, nothing to scan for: ending many sessions stays
+        // cheap.
+        if !self.by_session.contains_key(sid) {
+            return Vec::new();
+        }
         let ids: Vec<u64> = self
             .open
             .iter()

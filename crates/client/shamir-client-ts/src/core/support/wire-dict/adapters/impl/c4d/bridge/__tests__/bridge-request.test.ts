@@ -457,12 +457,12 @@ describe('numeric dial bridge: request lowering', () => {
     expect(request).toEqual(snapshot); // actual (after) vs expected (before) on failure
   });
 
-  it('the_discriminator_table_covers_all_93_batch_op_arms', () => {
+  it('the_discriminator_table_covers_all_95_batch_op_arms', () => {
     // The bridge derives its discriminator keys from the adapter's closed
     // variant table, which the public-path test pins against the Rust
     // `op_kind!` macro; here the COUNT and uniqueness are pinned, so a
     // silently dropped arm cannot pass.
-    expect(BATCH_OP_DISCRIMINATOR_KEYS.size).toBe(93);
+    expect(BATCH_OP_DISCRIMINATOR_KEYS.size).toBe(95);
     expect(BATCH_OP_DISCRIMINATOR_KEYS.size).toBe(BATCH_OP_VARIANTS.length);
   });
 

@@ -250,6 +250,37 @@ pub struct SecurityConfig {
     /// with a typed "not configured" error.
     #[serde(default)]
     pub export_root: Option<PathBuf>,
+    /// Optional session-authenticated HTTPS REST listener. Disabled by
+    /// default; TLS is mandatory (the listener always serves the shared
+    /// `tls` material over TLS 1.3 with no plaintext mode and no login route).
+    #[serde(default)]
+    pub rest_listener: Option<RestListenerConfig>,
+}
+
+/// Optional session-authenticated HTTPS REST listener. Disabled by
+/// default; TLS is mandatory (the listener always serves the shared
+/// `tls` material over TLS 1.3 with no plaintext mode and no login route).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RestListenerConfig {
+    /// Whether the REST listener is started. Default `false`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Bind socket address (`host:port`); required when `enabled`.
+    #[serde(default)]
+    pub addr: String,
+    /// Canonical lowercase external authority (`host[:port]`) bound into
+    /// the REST session audience `rest:<authority>`; required when `enabled`.
+    /// A port of `0` stands for the bound port.
+    #[serde(default)]
+    pub authority: String,
+    /// Lifetime of a one-use REST nonce, `1..=30000` ms. Default `30000`.
+    #[serde(default = "default_rest_nonce_ttl_ms")]
+    pub nonce_ttl_ms: u32,
+}
+
+fn default_rest_nonce_ttl_ms() -> u32 {
+    30_000
 }
 
 impl Default for SecurityConfig {
@@ -262,6 +293,7 @@ impl Default for SecurityConfig {
             auth_init_rate_per_second: default_auth_init_rate_per_second(),
             enable_experimental_migration_api: false,
             export_root: None,
+            rest_listener: None,
         }
     }
 }
@@ -353,6 +385,31 @@ pub struct ListenerConfig {
     /// `tls_no_export`); ignored otherwise.
     #[serde(default)]
     pub browser_origin_allowlist: Vec<String>,
+    /// Canonical lowercase `host:port` that clients dial, bound into key
+    /// login. Unset: a loopback listener answers to its address and to
+    /// `localhost` with the same port, local IPC to `addr`; elsewhere key
+    /// login is refused.
+    #[serde(default)]
+    pub authority: Option<String>,
+}
+
+impl ListenerConfig {
+    /// The authorities key login accepts on this listener; empty refuses it.
+    /// `bound` is the address the socket got (`None` for local IPC).
+    pub fn key_login_authorities(&self, bound: Option<SocketAddr>) -> Vec<String> {
+        if let Some(authority) = &self.authority {
+            return vec![authority.clone()];
+        }
+        if self.kind == ListenerKind::Unix {
+            return vec![self.addr.clone()];
+        }
+        match bound {
+            Some(addr) if addr.ip().to_canonical().is_loopback() => {
+                vec![addr.to_string(), format!("localhost:{}", addr.port())]
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// Listener wire protocol.
@@ -430,8 +487,8 @@ impl Config {
         ktav::from_file::<Self, _>(path).map_err(|e| ConfigError::Parse(e.to_string()))
     }
 
-    /// [`Self::validate`] plus the launch-time filesystem preflight of the
-    /// backup destination (privacy and lexical disjointness from `data_dir`,
+    /// [`Self::validate`] plus what only a server start refuses: the
+    /// launch-time filesystem preflight of the backup destination (privacy and lexical disjointness from `data_dir`,
     /// [`BackupScheduleConfig::check_launch`]). Only the server launch calls
     /// it, before it creates any directory, so an invalid schedule refuses the
     /// launch with the same error as before the preflight moved out of
@@ -440,7 +497,8 @@ impl Config {
         if let Some(backup) = &self.backup {
             backup.check_launch(&self.data_dir)?;
         }
-        self.validate()
+        self.validate()?;
+        Ok(())
     }
 
     /// Sanity-check a parsed [`Config`]. Returns
@@ -607,12 +665,24 @@ impl Config {
             }
         }
 
+        if let Some(rest) = &self.security.rest_listener {
+            validate_rest_listener(rest)?;
+        }
+
         Ok(())
     }
 }
 
 /// Validate a single [`ListenerConfig`] against its listener-kind invariants.
 fn validate_listener(idx: usize, l: &ListenerConfig) -> Result<(), ConfigError> {
+    // The same canonical form as the REST listener's authority.
+    if let Some(authority) = &l.authority {
+        if shamir_transport_http::RestServerConfig::new(authority.clone()).is_err() {
+            return Err(ConfigError::Validation(format!(
+                "listeners[{idx}].authority must be a canonical lowercase authority (no uppercase, no scheme or path)"
+            )));
+        }
+    }
     if l.kind == ListenerKind::Unix {
         if l.addr.trim().is_empty() {
             return Err(ConfigError::Validation(format!(
@@ -688,6 +758,38 @@ fn validate_listener(idx: usize, l: &ListenerConfig) -> Result<(), ConfigError> 
             l.browser_origin_allowlist.iter().cloned(),
         )
         .map_err(ConfigError::Validation)?;
+    }
+    Ok(())
+}
+
+/// Validate the optional REST listener section. A disabled section
+/// imposes nothing.
+fn validate_rest_listener(rest: &RestListenerConfig) -> Result<(), ConfigError> {
+    if !rest.enabled {
+        return Ok(());
+    }
+    if rest.addr.trim().is_empty() {
+        return Err(ConfigError::Validation(
+            "security.rest_listener.enabled requires a non-empty `addr`".into(),
+        ));
+    }
+    if let Err(e) = rest.addr.parse::<SocketAddr>() {
+        return Err(ConfigError::Validation(format!(
+            "security.rest_listener.addr `{}` is not a valid socket address: {e}",
+            rest.addr
+        )));
+    }
+    if shamir_transport_http::RestServerConfig::new(rest.authority.clone()).is_err() {
+        return Err(ConfigError::Validation(
+            "security.rest_listener.authority must be a canonical lowercase authority (no uppercase, no scheme or path)"
+                .into(),
+        ));
+    }
+    if !(1..=30_000).contains(&rest.nonce_ttl_ms) {
+        return Err(ConfigError::Validation(format!(
+            "security.rest_listener.nonce_ttl_ms must be in 1..=30000 (got {})",
+            rest.nonce_ttl_ms
+        )));
     }
     Ok(())
 }

@@ -55,6 +55,7 @@ const NEW_ACCEPT_NAMES = [
   'dbrequest-fetch-next-none',
   'dbrequest-cancel-cursor',
   'dbrequest-change-password-verify',
+  'dbrequest-change-password-verify-revoke-all',
   'dbresponse-cancel-outcome',
   'dbresponse-cursor-closed',
   'dbresponse-shape-stats-page',
@@ -63,6 +64,8 @@ const NEW_ACCEPT_NAMES = [
 const NEW_REJECT_NAMES = [
   'dbrequest-reject-tx-begin-enum-out-of-range',
   'dbrequest-reject-fetch-next-wrong-member-type',
+  'dbrequest-reject-change-password-verify-missing-active-keys',
+  'dbrequest-reject-change-password-verify-unknown-active-keys',
 ] as const;
 
 /** The decoded named-form payload of each new accept vector. */
@@ -87,6 +90,14 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
     new_salt: new Uint8Array([3]),
     new_stored_key: new Uint8Array([4]),
     new_server_key: new Uint8Array([5]),
+    active_keys: 'keep_active',
+  },
+  'dbrequest-change-password-verify-revoke-all': {
+    client_proof_old: new Uint8Array([2]),
+    new_salt: new Uint8Array([3]),
+    new_stored_key: new Uint8Array([4]),
+    new_server_key: new Uint8Array([5]),
+    active_keys: 'revoke_all',
   },
   'dbresponse-cancel-outcome': { outcome: 'not_cancellable' },
   'dbresponse-cursor-closed': { cursor_id: 5 },
@@ -153,8 +164,8 @@ describe('round C3 nested slice: shared root accept vectors', () => {
     }
     expect(failures, `${NEW_ACCEPT_NAMES.length} new vectors`).toEqual([]);
     // The six retired api-token vectors are now JSON rejects (tombstoned slots
-    // in the frozen manifest), so 17 → 11.
-    expect(NEW_ACCEPT_NAMES.length).toBe(11);
+    // in the frozen manifest), so 17 → 11; the second key choice makes 12.
+    expect(NEW_ACCEPT_NAMES.length).toBe(12);
   });
 
   it('the new reject vectors fail with the Rust decode class', () => {

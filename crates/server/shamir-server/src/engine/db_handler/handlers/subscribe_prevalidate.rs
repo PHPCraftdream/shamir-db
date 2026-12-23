@@ -21,9 +21,12 @@ use shamir_query_types::batch::{
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscribe::{SubscribeOp, UnsubscribeOp};
 use shamir_query_types::subscription_wire::{SubscribeGrant, SubscriptionResultValue};
 use shamir_query_types::wire::{DbResponse, WireFault, WireFaultCode};
+
+use super::admin::is_coarse_admin_gate_exempt;
 
 fn table_unavailable_response() -> Box<DbResponse> {
     Box::new(crate::db_handler::db_error_response(
@@ -88,6 +91,13 @@ async fn prevalidate_subscriptions(
             "access denied",
         )));
     }
+    // As for every other op: an absent database is not an absent table.
+    if db.get_db(db_name).is_none() {
+        return Some(Box::new(crate::db_handler::db_error_response(
+            "unknown_db",
+            "database not found",
+        )));
+    }
     if BatchTreeVisitor::new(&batch.queries)
         .any(|visit| visit.depth > 0 && matches!(&visit.entry.op, BatchOp::Subscribe(_)))
     {
@@ -97,6 +107,18 @@ async fn prevalidate_subscriptions(
         let BatchOp::Subscribe(op) = &visit.entry.op else {
             continue;
         };
+        if matches!(actor, Actor::User(_)) && delivers_admin_ops(&op.deliver) {
+            return Some(Box::new(crate::db_handler::db_error_response(
+                "permission_denied",
+                "a reactive delivery of admin ops requires superuser",
+            )));
+        }
+        if delivers_audited_ops(&op.deliver) {
+            return Some(Box::new(crate::db_handler::db_error_response(
+                "unsupported_operation",
+                "a reactive delivery may not run an audited operator action",
+            )));
+        }
         if let Err(refusal) = validate_subscribe(db, db_name, actor, op).await {
             return Some(refusal);
         }
@@ -135,6 +157,30 @@ pub(crate) fn fill_subscribe_placeholders(batch: &BatchRequest, response: &mut B
         }
         result.value = Some(subscribe_placeholder(op.subscribe.len()));
     }
+}
+
+/// The delivery batch runs as the subscriber, past the superuser gate of
+/// `Execute`, so the gate is applied to it here.
+fn delivers_admin_ops(deliver: &DeliverMode) -> bool {
+    let DeliverMode::Batch(sub) = deliver else {
+        return false;
+    };
+    BatchTreeVisitor::new(&sub.batch.queries)
+        .any(|visit| visit.entry.op.is_admin() && !is_coarse_admin_gate_exempt(&visit.entry.op))
+}
+
+/// A delivery batch runs outside the request, so no audit observer sees what
+/// it does: the operations audited through that observer are refused in it.
+fn delivers_audited_ops(deliver: &DeliverMode) -> bool {
+    let DeliverMode::Batch(sub) = deliver else {
+        return false;
+    };
+    BatchTreeVisitor::new(&sub.batch.queries).any(|visit| {
+        matches!(
+            visit.entry.op,
+            BatchOp::AlterRepo(_) | BatchOp::CancelJournalHold(_)
+        )
+    })
 }
 
 fn has_subscribe_ops(queries: &TMap<OpSlot, QueryEntry>) -> bool {
@@ -184,7 +230,8 @@ async fn validate_subscribe(
         if let Some(filter) = &source.filter {
             if let Err(message) = shamir_query_types::filter::check_filter_depth(filter) {
                 return Err(Box::new(crate::db_handler::db_error_response(
-                    "query", message,
+                    "nesting_too_deep",
+                    message,
                 )));
             }
             if let Err(message) = shamir_db::query::filter::check_filter_patterns(filter) {

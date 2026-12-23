@@ -36,6 +36,7 @@ impl ReplSource for Source {
         Ok(ReplResponse::Hello {
             leader_epoch: 1,
             repos: vec![ReplRepoInfo {
+                tables: Vec::new(),
                 db: r.source_db.clone(),
                 repo: r.source_repo.clone(),
                 current_version: 10,

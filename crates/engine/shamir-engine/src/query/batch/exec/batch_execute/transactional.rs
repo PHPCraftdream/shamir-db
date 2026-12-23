@@ -5,7 +5,7 @@ use crate::query::batch::execution_deadline::warn_if_op_slow;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 use crate::query::batch::op_watchdog::register_op_watchdog;
 use crate::query::batch::query_runner::{
-    build_resolved_refs, commit_error_transaction_info, plan_abort_reason, resolve_skip,
+    build_resolved_refs, commit_error_transaction_info, plan_abort_fault, resolve_skip,
     skip_or_abort, skipped_query_result, QueryRunner,
 };
 use crate::query::batch::result_size::ResultSize;
@@ -15,6 +15,7 @@ use shamir_query_types::batch::{IndexVisibility, IsolationLevel as WireIsolation
 use shamir_query_types::read::OpSlot;
 use shamir_tx::CommitVisibility;
 use shamir_types::access::Actor;
+use shamir_types::core::own_frame::on_heap;
 use shamir_types::types::common::{new_map, new_map_wc, TMap};
 use shamir_types::types::value::QueryValue;
 
@@ -41,19 +42,12 @@ pub(in crate::query::batch) async fn execute_plan_tx(
     tx: &mut shamir_tx::TxContext,
     scope: &ExecScope,
 ) -> Result<TMap<OpSlot, QueryResult>, BatchError> {
-    execute_plan_tx_impl(
-        plan,
-        queries,
-        resolver,
-        admin,
-        invoker,
-        actor,
-        db_name,
-        tx,
-        0,
-        &new_map(),
-        scope,
-    )
+    let params = new_map();
+    on_heap(|| {
+        execute_plan_tx_impl(
+            plan, queries, resolver, admin, invoker, actor, db_name, tx, 0, &params, scope,
+        )
+    })
     .await
 }
 
@@ -130,7 +124,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
             };
             let op_started = Instant::now();
             let _guard = register_op_watchdog(&alias_str);
-            let result = runner.run(&alias_str, entry, &resolved_refs).await?;
+            let result = on_heap(|| runner.run(&alias_str, entry, &resolved_refs)).await?;
             warn_if_op_slow(&alias_str, op_started.elapsed());
             if scope.enforce_result_size() {
                 // Reads finish their own per-read meter in QueryRunner;
@@ -210,14 +204,14 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
         Some(WireIsolationLevel::Snapshot) | None => shamir_tx::IsolationLevel::Snapshot,
     };
 
-    let (mut tx, _guard) = repo
-        .begin_tx(iso)
-        .await
-        .map_err(|e| BatchError::QueryError {
-            alias: String::new(),
-            message: format!("begin_tx: {}", e),
-            code: None,
-        })?;
+    let (mut tx, _guard) =
+        on_heap(|| repo.begin_tx(iso))
+            .await
+            .map_err(|e| BatchError::QueryError {
+                alias: String::new(),
+                message: format!("begin_tx: {}", e),
+                code: None,
+            })?;
     tx.set_cancel_handle(scope.cancel_handle().cloned());
     // Thread the actor into the tx for commit-time provenance (R2).
     tx.set_actor(actor.clone());
@@ -231,20 +225,24 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
     let snapshot_version = tx.snapshot_version;
     let tx_id = tx.tx_id.0;
 
-    // Execute plan in tx mode.
-    let plan_result = execute_plan_tx_impl(
-        plan,
-        &request.queries,
-        resolver,
-        admin,
-        invoker,
-        actor,
-        db_name,
-        &mut tx,
-        depth,
-        params,
-        scope,
-    )
+    // Execute plan in tx mode. The guard covers a caller dropping this future
+    // mid-plan (a disconnect): the statements' record locks are still released.
+    let mut locks = crate::tx::TxLockGuard::new(&mut tx, &repo);
+    let plan_result = on_heap(|| {
+        execute_plan_tx_impl(
+            plan,
+            &request.queries,
+            resolver,
+            admin,
+            invoker,
+            actor,
+            db_name,
+            &mut locks,
+            depth,
+            params,
+            scope,
+        )
+    })
     .await;
 
     // #666 checkpoint: the LAST consultation of the deadline, immediately
@@ -271,11 +269,11 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
             // locks live in the per-table MvccStore, not in TxContext, so
             // dropping TxContext alone does not free them). No-op for
             // Snapshot / Serializable (locked_keys is empty).
-            crate::tx::release_pessimistic_locks(&tx, &repo).await;
+            locks.release().await;
 
             // #666: a deadline-exceeded abort keeps its identity all the
             // way to the caller — `ExecutionTimedOut` is a top-level batch
-            // outcome (the server maps it to the `limits` error category),
+            // outcome (the server maps it to the `timeout` error code),
             // not a per-query failure to be folded into an
             // `aborted`-TransactionInfo `Ok` response. The lock release +
             // RAII rollback above have already run at this point, so the
@@ -292,20 +290,24 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
                 return Err(plan_err);
             }
 
-            let info = shamir_query_types::batch::TransactionInfo::aborted_reason(
+            let info = shamir_query_types::batch::TransactionInfo::aborted(
                 tx_id,
-                plan_abort_reason(&plan_err),
+                plan_abort_fault(&plan_err),
             );
             Ok((new_map(), Some(info)))
         }
         Ok(results) => {
+            // The commit pipeline arms its own guard.
+            locks.disarm();
             let commit_started = Instant::now();
-            let commit_result = crate::tx::ack::commit_tx_with_cancel(
-                tx,
-                &repo,
-                visibility_wait,
-                scope.cancel_handle().cloned(),
-            )
+            let commit_result = on_heap(|| {
+                crate::tx::ack::commit_tx_with_cancel(
+                    tx,
+                    &repo,
+                    visibility_wait,
+                    scope.cancel_handle().cloned(),
+                )
+            })
             .await;
             QueryRunner::observe_commit(
                 resolver,

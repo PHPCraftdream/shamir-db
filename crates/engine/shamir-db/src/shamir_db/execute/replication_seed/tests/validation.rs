@@ -1,5 +1,5 @@
 use crate::access::Actor;
-use crate::{validate_seed_hello, AdminExecOptions, AdminReplyCodec, SeedRefusal, ShamirDb};
+use crate::{validate_seed_hello, AdminExecOptions, SeedRefusal, ShamirDb};
 use shamir_engine::meta::repo_identity::RepoIdentity;
 use shamir_engine::repo::SeedReceipt;
 use shamir_query_builder::batch::Batch;
@@ -51,6 +51,7 @@ pub(super) fn hello() -> ReplResponse {
     ReplResponse::Hello {
         leader_epoch: 1,
         repos: vec![ReplRepoInfo {
+            tables: Vec::new(),
             db: "app".into(),
             repo: "main".into(),
             current_version: 10,
@@ -157,17 +158,16 @@ pub(super) fn to_hex(bytes: &[u8]) -> String {
     hex
 }
 
-/// Options for an EMBEDDED admin batch under the NUMERIC reply codec.
+/// Options for an EMBEDDED admin batch.
 pub(super) fn numeric_admin_options() -> AdminExecOptions {
     AdminExecOptions {
         policy: ExecPolicy::EMBEDDED,
         repo_admin_observer: None,
         cancel: None,
-        admin_codec: AdminReplyCodec::Numeric,
     }
 }
 
-/// Execute the read-only `ReplicationStatus` batch under the NUMERIC codec.
+/// Execute the read-only `ReplicationStatus` batch.
 pub(super) async fn numeric_status_response(
     shamir: &ShamirDb,
     database: &str,

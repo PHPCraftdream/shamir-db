@@ -6,6 +6,7 @@ use crate::engine::query::batch::BatchError;
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
+use crate::storage::storage_membuffer::MemBufferConfig;
 use crate::ShamirDb;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -226,13 +227,18 @@ async fn get_buffer_config_owner_sees_seeded_config() {
         flush_interval_ms: 456,
         flush_batch_size: 23,
     };
-    let mut seed = Batch::new();
-    seed.id(0);
-    seed.set_buffer_config("set", ddl::set_buffer_config(TABLE, cfg.clone()).repo(REPO));
-    let req = seed.try_build().unwrap();
-    tokio::time::timeout(Duration::from_secs(10), db.execute(DB, &req))
+    // Seeded through the engine: the DDL op refuses a table with no write
+    // buffer, and this test is about the read.
+    let table = db.get_table(DB, REPO, TABLE).await.unwrap();
+    table
+        .set_buffer_config(&MemBufferConfig {
+            max_bytes: cfg.max_bytes,
+            max_entries: cfg.max_entries,
+            ttl_ms: cfg.ttl_ms,
+            flush_interval_ms: cfg.flush_interval_ms,
+            flush_batch_size: cfg.flush_batch_size,
+        })
         .await
-        .unwrap()
         .unwrap();
     table_acl(&db, TABLE).await;
     // The authorized owner now reads the typed id-20 receipt built from the

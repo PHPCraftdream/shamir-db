@@ -274,6 +274,30 @@ fn a_future_version_is_an_unsupported_version_error_not_an_old_format_refusal() 
     );
 }
 
+/// Version 4 is the same body without table incarnations: an entry left by the
+/// previous release must still replay.
+#[test]
+fn a_version_4_frame_is_still_decoded_and_appendable() {
+    let entry = sample_entry();
+    let old = legacy_frame(4, &entry);
+    assert_eq!(WalEntryV2::decode(&old).expect("v4 frame"), entry);
+    assert!(WalEntryV2::validate_frame_header(&old).is_ok());
+}
+
+#[test]
+fn a_table_incarnation_round_trips_and_is_sized_exactly() {
+    let marker = WalOpV2::TableIncarnation {
+        table_id_interned: 7,
+        incarnation: rid(3),
+    };
+    assert_eq!(marker.table_token(), Some(7));
+    let entry = WalEntryV2::new(1, 2, vec![marker.clone()]);
+    let encoded = entry.encode().unwrap();
+    assert_eq!(WalEntryV2::decode(&encoded).unwrap(), entry);
+    let empty = WalEntryV2::new(1, 2, vec![]).encoded_len().unwrap();
+    assert_eq!(encoded.len() - empty, marker.encoded_len());
+}
+
 // ---------------------------------------------------------------------------
 // Round trips and canonical encoding
 // ---------------------------------------------------------------------------

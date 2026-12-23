@@ -1,11 +1,11 @@
 //! Lane A1 (task #2031): the removal-register and slot-manifest gates, plus
-//! the mutation controls that prove each rule of report §4 item 1 can fail.
+//! the mutation controls that prove each rule of the register can fail.
 //!
 //! One test is the CI oracle (the checked-in data files against the tree);
 //! every other test is a control that injects one mutation and requires the
 //! corresponding rule to refuse it — "define zero so it can fail".
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::wire::tests::wire_dictionary::ledger::wire_dictionary_ledger::removal_register::manifest::{self, SlotState};
 use crate::wire::tests::wire_dictionary::ledger::wire_dictionary_ledger::removal_register::register::{self, Class};
@@ -15,9 +15,8 @@ use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::corpu
 const REGISTER: &str = include_str!("named_surface.txt");
 const SLOTS: &str = include_str!("slot_manifest.txt");
 
-/// Assemble a synthetic register: the four counters, the identity rows and
-/// the mechanical baseline, in the file's own section order.
-fn register_text(counters: [usize; 4], rows: &[&str], tokens: &[&str]) -> String {
+/// Assemble a synthetic register: the four counters and the identity rows.
+fn register_text(counters: [usize; 4], rows: &[&str]) -> String {
     let mut text = String::from("# synthetic register\n[counters]\n");
     for (class, count) in ["acceptor", "emitter", "fixture", "selector"]
         .iter()
@@ -30,12 +29,13 @@ fn register_text(counters: [usize; 4], rows: &[&str], tokens: &[&str]) -> String
         text.push_str(row);
         text.push('\n');
     }
-    text.push_str("[tokens]\n");
-    for token in tokens {
-        text.push_str(token);
-        text.push('\n');
-    }
     text
+}
+
+/// A synthetic register of one retired row plus the given sections.
+fn register_with(sections: &str) -> String {
+    let row = "acceptor\tdb-body\tDbRequest\tc2s\t-\tdecode\t-\tserver\ta.rs\tsniff_root\tretired";
+    register_text([0, 0, 0, 0], &[row]) + sections
 }
 
 fn sources(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -50,37 +50,27 @@ fn register_data_file_passes_the_whole_ratchet() {
     let root = surface_scan::workspace_root().expect("workspace root");
     let summary = register::check(&root, REGISTER).expect("the named-surface register gate");
     eprintln!(
-        "named-surface register: counters {:?}, retired {}, mechanical hits {}{}",
-        summary.counts,
-        summary.retired,
-        summary.surface_hits,
-        if summary.hints.is_empty() {
-            String::new()
-        } else {
-            format!(", baseline hints {:?}", summary.hints)
-        }
+        "named-surface register: counters {:?}, retired {}, mechanical hits {}",
+        summary.counts, summary.retired, summary.surface_hits
     );
-    // Non-vacuity: all four counters still see their surface, so a later
-    // "all zero" claim is a real measurement and not an empty register.
     for (class, count) in &summary.counts {
-        assert!(
-            *count > 0,
-            "counter {} is already zero; retire the rows deliberately",
-            class.tag()
-        );
+        assert_eq!(*count, 0, "counter {} must be zero", class.tag());
     }
+    assert_eq!(summary.unclaimed_hits, 0);
+    // Non-vacuity: the scan still sees the exempted formats, so the zero is a
+    // measurement and not a blind detector.
     assert!(
         summary.surface_hits > 0,
         "the mechanical scan found no named writer at all — the detector is blind"
     );
-    // The register must list every identity it knows and record exactly the
-    // counts its own live rows derive.
+    // Retired rows are never dropped: they are the tombstones.
     let parsed = register::parse_register(REGISTER).expect("the register parses");
     assert_eq!(
         parsed.rows().len(),
         92,
         "the register must list every legacy identity plus the numeric event registration",
     );
+    assert_eq!(summary.retired, 92);
     for class in Class::ALL {
         assert_eq!(
             parsed.counts().get(&class),
@@ -89,14 +79,37 @@ fn register_data_file_passes_the_whole_ratchet() {
             class.tag()
         );
     }
-    // Hints are shrink reports, not failures: a wave that removes a named
-    // writer lowers the baseline in the same change.
+}
+
+#[test]
+fn every_tombstone_refuses_its_token() {
+    let root = surface_scan::workspace_root().expect("workspace root");
+    let parsed = register::parse_register(REGISTER).expect("parse");
+    let tree = surface_scan::read_sources(&root, &parsed.probe_paths()).expect("probe files");
+    parsed
+        .validate_probes(&tree)
+        .expect("every tombstone is clean");
+    for row in parsed.rows() {
+        let mut mutated = tree.clone();
+        mutated
+            .get_mut(&row.path)
+            .expect("probe source")
+            .push_str(&row.token);
+        let error = parsed
+            .validate_probes(&mutated)
+            .expect_err("a resurrected token must fail");
+        assert!(
+            error.contains("reappeared") && error.contains(&row.boundary),
+            "{}: {error}",
+            row.boundary
+        );
+    }
 }
 
 #[test]
 fn slot_manifest_freezes_every_root_slot_and_tombstone() {
     let slots = manifest::check(SLOTS, corpus()).expect("the slot-manifest gate");
-    assert_eq!(slots, 126, "the frozen slab must keep every slot");
+    assert_eq!(slots, 135, "the frozen slab must keep every slot");
     let parsed = manifest::parse_slot_manifest(SLOTS).expect("parse");
     manifest::validate_roots(&parsed).expect("closed root set");
     manifest::validate_closure(&parsed).expect("contiguous slab");
@@ -182,16 +195,23 @@ fn slot_manifest_freezes_every_root_slot_and_tombstone() {
             assert_eq!(slot.state, SlotState::Live, "{root} {id} must stay live");
         }
     }
-    // The new key-admin slots are Live with their exact role names.
+    // The key-admin and session-end slots are Live with their exact role names.
     for (root, id, name) in [
         ("DbRequest", 28, "ListAuthKeys"),
         ("DbRequest", 29, "BeginAuthKeyEnrollment"),
         ("DbRequest", 30, "AddAuthKey"),
         ("DbRequest", 31, "RevokeAuthKey"),
+        ("DbRequest", 32, "Logout"),
+        ("DbRequest", 33, "KickSessions"),
+        ("DbRequest", 34, "OpenRestSession"),
+        ("DbRequest", 35, "IssueRestNonces"),
         ("DbResponse", 28, "AuthKeysListed"),
         ("DbResponse", 29, "AuthKeyEnrollmentChallenge"),
         ("DbResponse", 30, "AuthKeyAdded"),
         ("DbResponse", 31, "AuthKeyRevoked"),
+        ("DbResponse", 32, "SessionsEnded"),
+        ("DbResponse", 33, "RestSessionOpened"),
+        ("DbResponse", 34, "RestNoncesIssued"),
     ] {
         assert!(
             parsed.iter().any(|slot| slot.root == root
@@ -214,33 +234,101 @@ fn slot_manifest_freezes_every_root_slot_and_tombstone() {
 }
 
 #[test]
-fn added_named_alias_fails_the_surface_ratchet() {
-    let parsed = register::parse_register(REGISTER).expect("parse");
-    let source = "fn f(request: &DbRequest) { let _ = rmp_serde::to_vec_named(request); }";
-    let observed = surface_scan::surface_tokens(&[(
-        "wasm/shamir-lang/src/emit/mod.rs".to_string(),
-        source.to_string(),
-    )]);
-    assert_eq!(surface_scan::total(&observed), 1);
-    let error = parsed
-        .validate_tokens(&observed)
-        .expect_err("a named alias outside the baseline must fail");
+fn a_named_writer_outside_the_manifest_fails_the_exemption_gate() {
+    const CALL: &str = "let _ = rmp_serde::to_vec_named(request);";
+    let file = |lines: &str| {
+        surface_scan::occurrences(&[(
+            "wasm/shamir-lang/src/emit/mod.rs".to_string(),
+            format!("fn encode() {{\n{lines}\n}}\n"),
+        )])
+    };
+    let claimed = register_with(&format!(
+        "[contracts]\nticket\towner\tQ7\ta.rs::works\tb.rs::refuses\n\
+         [exemptions]\ncrates/wasm/shamir-lang/src/emit/mod.rs\tencode\tto_vec_named\t1\tticket\t{CALL}\n"
+    ));
+    let parsed = register::parse_register(&claimed).expect("synthetic register parses");
+    assert_eq!(parsed.validate_exemptions(&file(CALL)), Ok(0));
+
+    let unclaimed = register::parse_register(&register_with("")).expect("parse");
+    let error = unclaimed
+        .validate_exemptions(&file(CALL))
+        .expect_err("a named writer nobody claims must fail");
     assert!(
-        error.contains("wasm/shamir-lang") && error.contains("to_vec_named"),
+        error.contains("wasm/shamir-lang") && error.contains("may not grow"),
         "{error}"
     );
-    // The same pair at a HIGHER count is growth as well, not just a new pair.
-    let mut grown = parsed.tokens().clone();
-    let key = (
-        "query/shamir-query-types".to_string(),
-        "to_vec_named".to_string(),
-    );
-    let recorded = *grown.get(&key).expect("recorded baseline pair");
-    grown.insert(key, recorded + 7);
     let error = parsed
-        .validate_tokens(&grown)
-        .expect_err("more hits of a recorded pair must fail");
-    assert!(error.contains("may not grow"), "{error}");
+        .validate_exemptions(&file(&format!("{CALL}\n{CALL}")))
+        .expect_err("a second copy of a claimed call must fail");
+    assert!(error.contains("1 claimed"), "{error}");
+    let error = parsed
+        .validate_exemptions(&file("let _ = 0;"))
+        .expect_err("a claim without its call is stale");
+    assert!(error.contains("stale exemption"), "{error}");
+    let moved = surface_scan::occurrences(&[(
+        "wasm/shamir-lang/src/emit/mod.rs".to_string(),
+        format!("fn another() {{\n{CALL}\n}}\n"),
+    )]);
+    parsed
+        .validate_exemptions(&moved)
+        .expect_err("the same call in another fn is another occurrence");
+
+    for token in ["BodyCodec::Named", "named_with"] {
+        let text = register_with(&format!(
+            "[contracts]\nticket\towner\tQ7\ta.rs::works\tb.rs::refuses\n\
+             [exemptions]\ncrates/a.rs\t-\t{token}\t1\tticket\t{token}\n"
+        ));
+        let error = register::parse_register(&text).expect_err("a selector cannot be claimed");
+        assert!(error.contains("cannot be exempted"), "{error}");
+    }
+}
+
+#[test]
+fn a_token_back_anywhere_fails_when_the_probe_file_is_gone() {
+    let parsed = register::parse_register(&register_with("")).expect("parse");
+    let removed = BTreeSet::from(["a.rs".to_string()]);
+    let product = |text: &str| vec![("net/x/src/lib.rs".to_string(), text.to_string())];
+    parsed
+        .validate_removed_probes(&removed, &product("fn f() {}"))
+        .expect("the token is nowhere");
+    let error = parsed
+        .validate_removed_probes(&removed, &product("fn f() { sniff_root(body) }"))
+        .expect_err("the token came back in another file");
+    assert!(
+        error.contains("reappeared") && error.contains("net/x/src/lib.rs"),
+        "{error}"
+    );
+}
+
+#[test]
+fn missing_evidence_or_a_vanished_test_fails() {
+    let bare = register::parse_register(&register_with("")).expect("parse");
+    let error = bare
+        .validate_oracles(&BTreeMap::new())
+        .expect_err("an identity without evidence must fail");
+    assert!(error.contains("has no evidence"), "{error}");
+
+    let proven = register::parse_register(&register_with(
+        "[evidence]\nacceptor\tdb-body\tt.rs::refuses_named\n",
+    ))
+    .expect("parse");
+    proven
+        .validate_oracles(&sources(&[("t.rs", "fn refuses_named() {}")]))
+        .expect("the test is declared");
+    let error = proven
+        .validate_oracles(&sources(&[("t.rs", "fn renamed() {}")]))
+        .expect_err("a vanished test must fail");
+    assert!(error.contains("t.rs::refuses_named"), "{error}");
+}
+
+#[test]
+fn a_live_identity_fails_the_release_state() {
+    let row = "acceptor\tdb-body\tDbRequest\tc2s\t-\tdecode\t-\tserver\ta.rs\tsniff_root\tlive";
+    let parsed = register::parse_register(&register_text([1, 0, 0, 0], &[row])).expect("parse");
+    let error = parsed
+        .validate_release_zero()
+        .expect_err("a live identity is not a release");
+    assert!(error.contains("db-body"), "{error}");
 }
 
 #[test]
@@ -249,11 +337,7 @@ fn restored_default_or_sniff_fallback_fails_the_probe_gate() {
         "acceptor\tdb-body\tDbRequest\tc2s\t-\tdecode_db_request_named\t-\tserver\ta.rs\tsniff_root\tlive",
         "selector\tbody-codec-enum\t-\t-\tBodyCodec\t-\t-\tevery-dial\tb.rs\tpub enum BodyCodec\tretired",
     ];
-    let text = register_text(
-        [1, 0, 0, 1],
-        &rows,
-        &["query/shamir-query-types\tto_vec_named\t1"],
-    );
+    let text = register_text([1, 0, 0, 1], &rows);
     let parsed = register::parse_register(&text).expect("synthetic register parses");
     // A live row whose evidence is gone is stale: the fallback was removed and
     // the row must be retired in the same change.
@@ -379,11 +463,7 @@ fn swapped_fixture_path_at_constant_count_fails() {
         "fixture\te2e-legacy-capture\tDbRequest.Ping\tc2s\told-named-client\t-\tcaptured_named_ping_body\te2e-matrix\tcrates/devtools/a.rs\tcaptured_named_ping_body\tlive",
         "fixture\tserver-benches\tBatchRequest\tc2s\tbench-senders\t-\tdb_handler_rps\tserver-benches\tcrates/server/benches/b.rs\tdb_handler_rps\tlive",
     ];
-    let text = register_text(
-        [0, 0, 2, 0],
-        &rows,
-        &["query/shamir-query-types\tto_vec_named\t1"],
-    );
+    let text = register_text([0, 0, 2, 0], &rows);
     let parsed = register::parse_register(&text).expect("synthetic register parses");
     let honest = sources(&[
         (
@@ -418,11 +498,7 @@ fn a_live_row_must_be_paid_for_by_the_counters() {
         "acceptor\tdb-body\tDbRequest\tc2s\t-\tdecode_db_request_named\t-\tserver\ta.rs\tsniff_root\tlive",
         "emitter\tdb-body\tDbResponse\ts2c\tencode_reply\t-\t-\tclient\tc.rs\tto_vec_named\tlive",
     ];
-    let text = register_text(
-        [1, 0, 0, 0],
-        &rows,
-        &["query/shamir-query-types\tto_vec_named\t1"],
-    );
+    let text = register_text([1, 0, 0, 0], &rows);
     let parsed = register::parse_register(&text).expect("synthetic register parses");
     let error = parsed
         .validate_counters()
@@ -439,11 +515,7 @@ fn retired_counters_at_zero_beside_a_live_scan_are_vacuous() {
         "acceptor\tdb-body\tDbRequest\tc2s\t-\tdecode_db_request_named\t-\tserver\ta.rs\tsniff_root\tretired",
         "emitter\tdb-body\tDbResponse\ts2c\tencode_reply\t-\t-\tclient\tc.rs\tto_vec_named\tretired",
     ];
-    let text = register_text(
-        [0, 0, 0, 0],
-        &rows,
-        &["query/shamir-query-types\tto_vec_named\t1"],
-    );
+    let text = register_text([0, 0, 0, 0], &rows);
     let parsed = register::parse_register(&text).expect("synthetic register parses");
     parsed
         .validate_counters()
@@ -465,22 +537,14 @@ fn identity_rows_reject_an_unclassified_or_machine_local_shape() {
         "emitter\tdb-body\tDbResponse\ts2c\tencode_reply\t-\t-\tclient\tcrates/a.rs\tto_vec_named\tgone",
     ];
     for row in bad_rows {
-        let text = register_text(
-            [0, 1, 0, 0],
-            &[row],
-            &["query/shamir-query-types\tto_vec_named\t1"],
-        );
+        let text = register_text([0, 1, 0, 0], &[row]);
         assert!(
             register::parse_register(&text).is_err(),
             "row `{row}` must be refused"
         );
     }
     let unknown_class = "replayer\tdb-body\tDbResponse\ts2c\tencode_reply\t-\t-\tclient\tcrates/a.rs\tto_vec_named\tlive";
-    let text = register_text(
-        [0, 0, 0, 0],
-        &[unknown_class],
-        &["query/shamir-query-types\tto_vec_named\t1"],
-    );
+    let text = register_text([0, 0, 0, 0], &[unknown_class]);
     let error = register::parse_register(&text).expect_err("unknown class must fail");
     assert!(error.contains("unknown register class"), "{error}");
     // The class vocabulary is the four counters and nothing else.
@@ -488,7 +552,7 @@ fn identity_rows_reject_an_unclassified_or_machine_local_shape() {
 }
 
 /// Explicit wire ids are CAPTURED from `wire_codec` attrs, never invented:
-/// `DbRequest` pins ids 0..=12 plus 17..=31 with 13..=16 reserved, while
+/// `DbRequest` pins ids 0..=12 plus 17..=22 and 28..=35 with 13..=16 reserved, while
 /// `DbResponse` variants carry NO ids (response ids come from the
 /// `db_response_ids` constants, not variant attributes).
 #[test]
@@ -519,6 +583,10 @@ fn scan_captures_explicit_ids_and_reserved_exactly() {
         ("BeginAuthKeyEnrollment", Some(29)),
         ("AddAuthKey", Some(30)),
         ("RevokeAuthKey", Some(31)),
+        ("Logout", Some(32)),
+        ("KickSessions", Some(33)),
+        ("OpenRestSession", Some(34)),
+        ("IssueRestNonces", Some(35)),
     ];
     let got: Vec<(&str, Option<u64>)> = req
         .variants
@@ -527,7 +595,7 @@ fn scan_captures_explicit_ids_and_reserved_exactly() {
         .collect();
     assert_eq!(got.as_slice(), expected);
     let rsp = corpus().scan.get("DbResponse").expect("DbResponse scanned");
-    assert_eq!(rsp.variants.len(), 28);
+    assert_eq!(rsp.variants.len(), 31);
     assert!(
         rsp.variants.iter().all(|v| v.id.is_none()),
         "DbResponse variants must not carry ids"

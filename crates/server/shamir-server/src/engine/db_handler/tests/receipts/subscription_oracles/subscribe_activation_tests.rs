@@ -137,6 +137,7 @@ async fn subscribe_with_unsupported_filter_operator_is_refused_through_handler()
         scope,
     } = fixture().await;
     let op = SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef::with_repo("main", "users"),
             filter: Some(Filter::Like {
@@ -191,6 +192,34 @@ async fn subscribe_to_unknown_table_is_refused_through_handler() {
         "the unknown table refuses the whole request, got {response:?}"
     );
     assert_eq!(registry.count(), 0, "no subscription may be reserved");
+}
+
+#[tokio::test]
+async fn subscribe_in_a_missing_database_is_refused_as_unknown_db() {
+    let Fixture {
+        conn,
+        session,
+        handler,
+        ..
+    } = fixture().await;
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.subscribe("s", Subscribe::table("users").build());
+    let request = DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "missing_db".into(),
+        batch: batch.build(),
+    };
+    let encoded = wire_encode(&request).expect("encode request");
+    let bytes = handler
+        .handle(&session, &encoded, &conn)
+        .await
+        .expect("handle request");
+    let response: DbResponse = wire_decode(&bytes).expect("decode response");
+    assert!(
+        matches!(&response, DbResponse::Error { fault } if fault.code == WireFaultCode::UnknownDb),
+        "got {response:?}"
+    );
 }
 
 #[tokio::test]

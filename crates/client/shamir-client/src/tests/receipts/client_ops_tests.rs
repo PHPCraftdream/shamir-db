@@ -248,7 +248,7 @@ async fn transport_timeout_sends_exactly_once_and_never_replays() {
     )
     .await;
     assert!(
-        matches!(result, Err(ClientError::RequestTimeout(_))),
+        matches!(result, Err(ClientError::RequestTimeout(_, _))),
         "{result:?}"
     );
     // Transport log: ONE Execute, no second attempt, no resend.
@@ -297,6 +297,7 @@ async fn changes_since_sends_the_built_execute_request_and_decodes() {
         "archive",
         BIG,
         Some(7),
+        true,
     )
     .await
     .unwrap();
@@ -326,6 +327,7 @@ async fn changes_since_sends_the_built_execute_request_and_decodes() {
     assert_eq!(
         *op,
         ChangesSinceOp {
+            incarnations: true,
             changes_since: BIG,
             repo: "archive".into(),
             limit: Some(7),

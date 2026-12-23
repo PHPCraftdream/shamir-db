@@ -604,6 +604,7 @@ const client = await connect({
   password: 'correct horse battery staple',
   tls: { rejectUnauthorized: false },
   origin: 'https://127.0.0.1',
+  trustedPin: serverPin, // SHA256 of the server identity key, from a trusted source
 });
 ```
 
@@ -906,6 +907,7 @@ const client = await connect({
   password: 'correct horse battery staple',
   tls: { rejectUnauthorized: false },
   origin: 'https://127.0.0.1',
+  trustedPin: serverPin, // SHA256 of the server identity key, from a trusted source
 });
 
 // Browser
@@ -915,6 +917,7 @@ const client = await connect({
   port: 443,
   username: 'reader',
   password: 's3cret',
+  trustedPin: serverPin, // shipped with the application
 });
 ```
 

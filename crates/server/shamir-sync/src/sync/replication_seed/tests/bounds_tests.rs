@@ -409,6 +409,9 @@ async fn descriptor_set_over_budget_refuses_without_truncating() {
     assert_eq!(entries, before);
     assert_eq!(used, limit);
     assert_eq!(table.sorted_indexes_for_test().iter_indexes().len(), 2);
+    // An export refuses a repository nobody wrote to.
+    let gate = repo.tx_gate().await.unwrap();
+    gate.abort_unwritten(gate.assign_next_version());
     let dir = TempDir::new().unwrap();
     let out = dir.path().join("seed");
     let error = export_open_with_index_limit(&source, "app", "main", &out, 1024, limit)

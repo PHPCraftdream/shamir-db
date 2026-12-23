@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::any::Any;
+use std::sync::{Arc, Weak};
 
 use crate::interner_manager::InternerManager;
 use crate::migration_freeze_guard::MigrationFreezeGuard;
@@ -339,6 +340,18 @@ impl TableManager {
     #[doc(hidden)]
     pub fn mvcc_store_ref(&self) -> Option<&Arc<shamir_tx::MvccStore>> {
         self.mvcc_store.as_ref()
+    }
+
+    /// Dead once every clone of this manager and its version log is gone.
+    pub fn release_probes(&self) -> Vec<Weak<dyn Any + Send + Sync>> {
+        // `detached` is cloned with the manager and only with it.
+        let manager = Arc::downgrade(&self.detached);
+        let mut probes: Vec<Weak<dyn Any + Send + Sync>> = vec![manager];
+        if let Some(mvcc) = self.mvcc_store_ref() {
+            let log = Arc::downgrade(mvcc);
+            probes.push(log);
+        }
+        probes
     }
 
     /// Public accessor for the attached MvccStore (the version-log handle).

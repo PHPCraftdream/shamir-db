@@ -854,3 +854,126 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
         tx_info.reason
     );
 }
+
+/// Parks forever on the second `orders` resolve: the first is the up-front
+/// validation, the second is the statement inside the open transaction. The
+/// FK declaration walk (`resolve_unfenced`) is not counted.
+struct ParkingResolver {
+    inner: RepoResolver,
+    orders_calls: AtomicUsize,
+    reached: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl TableResolver for ParkingResolver {
+    async fn resolve(&self, table_ref: &TableRef) -> DbResult<TableManager> {
+        if table_ref.table == "orders" && self.orders_calls.fetch_add(1, Ordering::SeqCst) >= 1 {
+            self.reached.notify_one();
+            std::future::pending::<()>().await;
+        }
+        self.inner.resolve(table_ref).await
+    }
+
+    async fn resolve_unfenced(&self, table_ref: &TableRef) -> DbResult<TableManager> {
+        self.inner.resolve(table_ref).await
+    }
+}
+
+#[async_trait::async_trait]
+impl BatchResolver for ParkingResolver {
+    async fn resolve_repo(&self, repo_name: &str) -> DbResult<RepoCore> {
+        self.inner.resolve_repo(repo_name).await
+    }
+}
+
+/// A caller that drops a Level-3 batch between statements (a disconnect)
+/// must not leave the earlier statements' record locks behind.
+#[tokio::test]
+async fn dropped_pessimistic_batch_releases_level3_locks() {
+    let repo = RepoInstance::from_factory(
+        "test".into(),
+        BoxRepoFactory::in_memory(),
+        vec![TableConfig::new("users"), TableConfig::new("orders")],
+    )
+    .await
+    .unwrap();
+    let plain = RepoResolver { repo: repo.clone() };
+    let wire_scope = test_repo_scope(&repo, "main").await;
+    let scope = interned_scope(&repo, "users", &["k", "v", "note"]).await;
+
+    let mut seed = Batch::new();
+    seed.try_insert(
+        "seed",
+        insert("users").row(doc().set("k", 1_i64).unwrap().set("v", 0_i64).unwrap()),
+        scope.as_ref(),
+    )
+    .unwrap();
+    seed.scopes([wire_scope.clone()]);
+    execute_batch(&seed.build(), &plain, None, None, Actor::System, "test")
+        .await
+        .expect("seed the contended row");
+
+    let update_row = |value: i64| {
+        write::update("users")
+            .scoped(scope.clone())
+            .set(doc().set("v", value).unwrap())
+            .where_(filter::eq(scope.as_ref(), "k", 1_i64).unwrap())
+            .build()
+            .unwrap()
+    };
+
+    let mut batch = Batch::new();
+    batch.transactional().isolation(Isolation::Pessimistic);
+    let lock = batch.op_silent("lock", update_row(10));
+    let parked = batch.op_silent(
+        "parked",
+        insert("orders")
+            .row(doc().set("note", "never_runs").unwrap())
+            .build(scope.as_ref())
+            .unwrap(),
+    );
+    batch.after(&parked, &lock);
+    batch.scopes([wire_scope.clone()]);
+    let request = batch.build();
+
+    let resolver = ParkingResolver {
+        inner: RepoResolver { repo: repo.clone() },
+        orders_calls: AtomicUsize::new(0),
+        reached: tokio::sync::Notify::new(),
+    };
+    let mut probe = Batch::new();
+    probe.transactional().isolation(Isolation::Pessimistic);
+    probe.op("upd", update_row(99));
+    probe.scopes([wire_scope.clone()]);
+    let probe = probe.build();
+    let mut younger = Box::pin(execute_batch(
+        &probe,
+        &plain,
+        None,
+        None,
+        Actor::System,
+        "test",
+    ));
+    {
+        let execution = execute_batch(&request, &resolver, None, None, Actor::System, "test");
+        tokio::pin!(execution);
+        tokio::select! {
+            _ = &mut execution => panic!("the batch must park on its second statement"),
+            () = resolver.reached.notified() => {}
+        }
+        // The younger transaction waits: the parked batch holds the row.
+        for _ in 0..64 {
+            assert!(futures::poll!(younger.as_mut()).is_pending());
+            tokio::task::yield_now().await;
+        }
+    }
+
+    let response = tokio::time::timeout(Duration::from_secs(30), younger)
+        .await
+        .expect("LOCK LEAK: the dropped batch still holds the row lock")
+        .expect("the probe batch must succeed once the lock is free");
+    assert_eq!(
+        response.transaction.expect("transaction info").status,
+        TransactionStatus::Committed
+    );
+}

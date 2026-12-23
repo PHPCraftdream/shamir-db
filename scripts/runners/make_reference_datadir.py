@@ -12,8 +12,7 @@ the FIXED DDL + data scenario over the native plain-TCP loopback listener
 stored functions of the scenario contract are installed in-process by
 `crates/devtools/shamir-e2e/examples/reference_fixture_install.rs` (built
 with `cargo build -p shamir-e2e --example reference_fixture_install`) while
-the server is stopped, because function and module artifacts are refused on
-the network wire. This script drives the phases: first boot creates the
+the server is stopped. This script drives the phases: first boot creates the
 admin superuser and stops cleanly; then the installer opens the unlocked
 data directory and installs the functions; second boot runs the helper over
 the native plain-TCP loopback listener using the admin's SCRAM session (the
@@ -182,9 +181,8 @@ def wait_tcp_acceptable(port):
 # ---------------------------------------------------------------------------
 
 def run_install_helper(install_helper, out_dir):
-    # Function and module artifacts are refused on the network wire, so the
-    # scenario contract's stored functions are installed in-process through
-    # the embedded executor while the server is STOPPED and the data
+    # The scenario contract's stored functions are installed in-process
+    # through the embedded executor while the server is STOPPED and the data
     # directory is unlocked (between the first boot's clean stop and the
     # second boot).
     proc = subprocess.run(

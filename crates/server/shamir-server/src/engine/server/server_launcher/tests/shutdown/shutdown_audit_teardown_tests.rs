@@ -60,9 +60,9 @@ use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{
     AuditAppender, AuditChain, AuditChainWriter, AuditError,
 };
+use shamir_connect::server::family::store::SessionFamilyStore;
 use shamir_connect::server::lockout::InMemoryLockoutStore;
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
-use shamir_connect::server::resume::InMemoryConsumedCounters;
 use shamir_connect::server::rotation::ServerIdentityState;
 use shamir_connect::server::session::SessionStore;
 use shamir_db::ShutdownReport;
@@ -373,10 +373,10 @@ async fn run_scheduler_tick_never_returns() {
 
     let scheduler = Scheduler::spawn(
         SchedulerInputs {
-            counters: Arc::new(InMemoryConsumedCounters::new()),
             lockout: Arc::new(InMemoryLockoutStore::new()),
             rate_limit: Arc::new(InMemoryRateLimiter::new(0)),
             session_store: Arc::new(SessionStore::new()),
+            family_store: Arc::new(SessionFamilyStore::new()),
             session_max_age_ns: 24 * 60 * 60 * 1_000_000_000,
             session_idle_ttl_ns: 30 * 60 * 1_000_000_000,
             audit_chain: Arc::new(AuditChain::new([7u8; 32])),
@@ -384,7 +384,6 @@ async fn run_scheduler_tick_never_returns() {
             identity: Arc::new(ServerIdentityState::fresh()),
         },
         SchedulerConfig {
-            counter_gc_period: Duration::from_secs(3600),
             lockout_gc_period: Duration::from_secs(3600),
             rate_limit_gc_period: Duration::from_secs(3600),
             session_gc_period: Duration::from_secs(3600),
@@ -975,6 +974,7 @@ fn boot_config(data_dir: std::path::PathBuf) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: Vec::new(),
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),

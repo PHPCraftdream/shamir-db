@@ -13,8 +13,7 @@ mod ws_stream;
 // subscription registry and the guard tests.
 #[cfg(test)]
 pub(crate) use crate::client::handshake::wire::{
-    WireAuthInit, WireAuthOk, WireChallenge, WireClientProof, WireResumeInit, WireResumeOk,
-    WireResumeProofOk,
+    WireAuthInit, WireAuthOk, WireChallenge, WireClientProof,
 };
 #[cfg(test)]
 pub(crate) use crate::client::session::mux::hooks::HookPoint;

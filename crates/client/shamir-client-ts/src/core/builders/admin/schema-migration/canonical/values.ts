@@ -27,6 +27,18 @@ import { CanonicalEncodeError, Encoder, compareUtf8 } from './encoder.js';
 
 const MAX_DEPTH = 64;
 
+/** Tags of the composite `default` literals. */
+export interface LiteralTags {
+  readonly string: number;
+  readonly binary: number;
+  readonly array: number;
+}
+
+const CURRENT_TAGS: LiteralTags = { string: 6, binary: 7, array: 8 };
+
+/** Tags of the encoding used before field ids (Rust `canonical/legacy.rs`). */
+export const BEFORE_FIELD_IDS_TAGS: LiteralTags = { binary: 4, string: 5, array: 6 };
+
 function checkDepth(depth: number, what: string): void {
   if (depth > MAX_DEPTH) {
     throw new CanonicalEncodeError(`${what} nesting exceeds ${MAX_DEPTH}`);
@@ -101,7 +113,12 @@ export function encodeQueryValue(e: Encoder, value: unknown, depth = 0): void {
  * the JSON-shaped `WriteValue` union; literal-only — expression forms are
  * rejected exactly like the Rust dynamic-variant arm.
  */
-export function encodeDefaultValue(e: Encoder, value: unknown, depth = 0): void {
+export function encodeDefaultValue(
+  e: Encoder,
+  value: unknown,
+  depth = 0,
+  tags: LiteralTags = CURRENT_TAGS,
+): void {
   checkDepth(depth, 'schema default');
   if (value === null) {
     e.u8(0);
@@ -127,19 +144,19 @@ export function encodeDefaultValue(e: Encoder, value: unknown, depth = 0): void 
     return;
   }
   if (value instanceof Uint8Array) {
-    e.u8(7);
+    e.u8(tags.binary);
     e.bytes(value);
     return;
   }
   if (typeof value === 'string') {
-    e.u8(6);
+    e.u8(tags.string);
     e.str(value);
     return;
   }
   if (Array.isArray(value)) {
-    e.u8(8);
+    e.u8(tags.array);
     e.count(value.length);
-    for (const item of value) encodeDefaultValue(e, item, depth + 1);
+    for (const item of value) encodeDefaultValue(e, item, depth + 1, tags);
     return;
   }
   throw new CanonicalEncodeError(

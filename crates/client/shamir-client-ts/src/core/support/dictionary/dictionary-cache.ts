@@ -53,6 +53,9 @@ export class DictionaryFieldError extends Error {
   }
 }
 
+/** The interner issues ids from 1 upwards, so no record carries this one. */
+export const NEVER_ISSUED_FIELD_ID = 0xffff_ffff_ffff_ffffn;
+
 /** One per-repo cache entry (private shape). */
 interface RepoEntry {
   incarnation: Uint8Array;
@@ -113,6 +116,15 @@ export class DictionaryCache {
     }
   }
 
+  /** Drop the cached dictionaries of one repo, or of a whole database. */
+  forget(database: string, repo?: string): void {
+    for (const key of [...this.entries.keys()]) {
+      if (repo === undefined ? key.startsWith(cacheKey(database, '')) : key === cacheKey(database, repo)) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
   /** The delivered Inc of `(database, repo)`, or `undefined`. */
   incarnationOf(database: string, repo: string): Uint8Array | undefined {
     return this.entries.get(cacheKey(database, repo))?.incarnation;
@@ -161,12 +173,17 @@ export class RepoDictionaryScope {
     | ((names: readonly string[]) => ReadonlyMap<string, bigint>)
     | undefined;
 
+  /** Spellings a read-only request may not register: they match nothing. */
+  private readonly absent: ReadonlySet<string> | undefined;
+
   constructor(
     cache: DictionaryCache,
     database: string,
     repo: string,
     touch?: (names: readonly string[]) => ReadonlyMap<string, bigint>,
+    absent?: ReadonlySet<string>,
   ) {
+    this.absent = absent;
     this.cache = cache;
     this.database = database;
     this.repoName = repo;
@@ -197,7 +214,8 @@ export class RepoDictionaryScope {
 
   /** The FieldId of `name`, or `undefined` when not cached. */
   field(name: string): bigint | undefined {
-    return this.cache.fieldMap(this.database, this.repoName)?.getId(name);
+    const id = this.cache.fieldMap(this.database, this.repoName)?.getId(name);
+    return id ?? (this.absent?.has(name) ? NEVER_ISSUED_FIELD_ID : undefined);
   }
 
   /** The names from `names` not yet cached (order-preserving, deduped). */

@@ -1,8 +1,5 @@
-use serde::{Deserialize, Serialize};
-
-use crate::client::session::entry::resume_security::{
-    deserialize_resume_ticket, ProtectedResumeBuffer,
-};
+use serde::{ser::SerializeStruct, Deserialize, Serialize};
+use shamir_transport_tcp::framing::FrameError;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WireAuthInit {
@@ -37,50 +34,18 @@ pub(crate) struct WireClientProof {
     pub client_proof: Vec<u8>,
 }
 
-/// Sent by the client as the first frame when resuming a session via ticket.
-#[derive(Serialize)]
-pub(crate) struct WireResumeInit<'a> {
-    #[serde(with = "serde_bytes")]
-    pub ticket: &'a [u8],
-    #[serde(with = "serde_bytes")]
-    pub client_nonce: Vec<u8>,
-    pub binding_mode: u8,
+/// Placeholder for a retired positional slot in the authorization response.
+#[derive(Default)]
+struct RetiredSlot;
+
+impl<'de> Deserialize<'de> for RetiredSlot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_ignored_any(serde::de::IgnoredAny)?;
+        Ok(Self)
+    }
 }
 
-/// Sent by the client as the FIRST frame when resuming with identity
-/// verification (RV-CLIENT-DE75ADDD): asks the server to prove its pinned
-/// Ed25519 identity before the bearer ticket is disclosed.
-#[derive(Serialize)]
-pub(crate) struct WireResumeProofInit {
-    #[serde(with = "serde_bytes")]
-    pub client_nonce: Vec<u8>,
-}
-
-/// Server answer to [`WireResumeProofInit`]: current identity pub key plus
-/// an Ed25519 signature over `RESUME_PROOF_V1 || client_nonce || exporter`.
 #[derive(Deserialize)]
-pub(crate) struct WireResumeProofOk {
-    #[serde(with = "serde_bytes")]
-    pub server_pub_key: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    pub signature: Vec<u8>,
-}
-
-/// Server response to a successful [`WireResumeInit`].
-#[derive(Deserialize)]
-pub(crate) struct WireResumeOk {
-    #[serde(with = "serde_bytes")]
-    pub session_id: Vec<u8>,
-    pub expires_at_ns: u64,
-    #[serde(default, deserialize_with = "deserialize_resume_ticket")]
-    pub resumption_ticket: ProtectedResumeBuffer,
-    #[serde(default)]
-    pub resumption_expires_at_ns: u64,
-    #[serde(default)]
-    pub server_query_version: u8,
-}
-
-#[derive(Serialize, Deserialize)]
 pub(crate) struct WireAuthOk {
     #[serde(with = "serde_bytes")]
     pub server_signature: Vec<u8>,
@@ -91,21 +56,42 @@ pub(crate) struct WireAuthOk {
     #[serde(with = "serde_bytes")]
     pub session_id: Vec<u8>,
     pub expires_at_ns: u64,
-    #[serde(default, with = "serde_bytes")]
-    pub resumption_ticket: Vec<u8>,
     #[serde(default)]
-    pub resumption_expires_at_ns: u64,
+    _retired_slot_a: RetiredSlot,
+    #[serde(default)]
+    _retired_slot_b: RetiredSlot,
     #[serde(default)]
     pub server_query_version: u8,
     #[serde(default)]
     pub rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
     #[serde(default)]
     pub kdf_upgrade_required: Option<bool>,
-    /// FK1-D §4: repo dictionaries delivered at EVERY authorization. The
-    /// envelope head parser reads only element 1, so appending this tail
-    /// member is safe; pre-delivery servers omit it (serde default empty).
     #[serde(default)]
     pub dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+}
+
+impl Serialize for WireAuthOk {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut s = serializer.serialize_struct("WireAuthOk", 11)?;
+        s.serialize_field(
+            "server_signature",
+            &serde_bytes::Bytes::new(&self.server_signature),
+        )?;
+        s.serialize_field(
+            "server_pub_key",
+            &serde_bytes::Bytes::new(&self.server_pub_key),
+        )?;
+        s.serialize_field("identity_sig", &serde_bytes::Bytes::new(&self.identity_sig))?;
+        s.serialize_field("session_id", &serde_bytes::Bytes::new(&self.session_id))?;
+        s.serialize_field("expires_at_ns", &self.expires_at_ns)?;
+        s.serialize_field("retired_slot_a", &serde_bytes::Bytes::new(&[]))?;
+        s.serialize_field("retired_slot_b", &0u64)?;
+        s.serialize_field("server_query_version", &self.server_query_version)?;
+        s.serialize_field("rotation_in_progress", &self.rotation_in_progress)?;
+        s.serialize_field("kdf_upgrade_required", &self.kdf_upgrade_required)?;
+        s.serialize_field("dictionaries", &self.dictionaries)?;
+        s.end()
+    }
 }
 
 pub(crate) struct WireAuthOkEnvelope {
@@ -169,4 +155,20 @@ pub(crate) fn decode_auth_ok_envelope(
         server_pub_key: head.0,
         frame: bytes.to_vec(),
     })
+}
+
+/// A reply that was due during a login. A silent close there is the server
+/// refusing the login, at `stage`.
+pub(crate) fn login_reply_error(
+    what: &'static str,
+    stage: &'static str,
+    error: FrameError,
+) -> crate::error::ClientError {
+    match error {
+        FrameError::PeerEof | FrameError::PeerClose => crate::error::ClientError::handshake_with(
+            format!("login refused {stage}"),
+            shamir_connect::Error::LoginRefused,
+        ),
+        other => crate::error::ClientError::transport(what, other),
+    }
 }

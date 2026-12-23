@@ -7,7 +7,8 @@ use crate::types::value::QueryValue;
 use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
-use super::helpers::{admin_result, apply_table_retention};
+use super::helpers::{admin_result, apply_table_retention, db_error_to_batch};
+use super::scope_pin::NameHeld;
 
 impl ShamirAdminExecutor {
     pub(super) async fn handle_create_table(
@@ -44,6 +45,10 @@ impl ShamirAdminExecutor {
             .map_err(err_access)?;
 
         let _control = self.shamir.lock_replication_control().await;
+        self.shamir
+            .finish_renames()
+            .await
+            .map_err(db_error_to_batch)?;
         if let Some(repo) = self
             .shamir
             .get_db(&self.db_name)
@@ -76,29 +81,42 @@ impl ShamirAdminExecutor {
                 ));
             }
         }
+        // Refused before the table exists: a table left behind by a refused
+        // create would keep no history.
+        if let Some(ref dto) = op.retention {
+            dto.validate().map_err(err)?;
+        }
         // Route through ShamirDb so the table is persisted to the
         // catalogue and survives a restart (I.2).
-        self.shamir
-            .add_table_as_locked(
-                &self.db_name,
-                &op.repo,
-                &op.create_table,
-                false,
-                self.actor.clone(),
-                &_control,
-            )
-            .await
-            .map_err(|e| err(e.to_string()))?;
+        match op.schema.as_deref().filter(|rules| !rules.is_empty()) {
+            Some(rules) => {
+                self.create_table_with_schema(&op.repo, &op.create_table, rules)
+                    .await?
+            }
+            None => self
+                .shamir
+                .add_table_as_locked(
+                    &self.db_name,
+                    &op.repo,
+                    &op.create_table,
+                    false,
+                    self.actor.clone(),
+                    &_control,
+                )
+                .await
+                .map_err(|e| err(e.to_string()))?,
+        }
 
         // T3: apply per-table history retention at creation time.
         if let Some(ref dto) = op.retention {
-            dto.validate().map_err(err)?;
+            let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.create_table);
             apply_table_retention(
                 &self.shamir,
                 &self.db_name,
                 &op.repo,
                 &op.create_table,
                 crate::engine::repo::to_mvcc_retention(dto),
+                &held,
             )
             .await?;
         }
@@ -112,6 +130,15 @@ impl ShamirAdminExecutor {
     }
 
     pub(super) async fn handle_drop_table(
+        &self,
+        op: &crate::query::admin::DropTableOp,
+    ) -> Result<QueryResult, BatchError> {
+        let op = op.clone();
+        self.run_to_end(move |executor| async move { executor.drop_table_request(&op).await })
+            .await
+    }
+
+    async fn drop_table_request(
         &self,
         op: &crate::query::admin::DropTableOp,
     ) -> Result<QueryResult, BatchError> {
@@ -134,6 +161,7 @@ impl ShamirAdminExecutor {
         // the distinguishable outcomes (silent {"existed": false} no-op vs
         // access_denied). This is a pre-auth existence oracle otherwise.
         // Mirrors #989's fix for handle_drop_index/handle_rename_index.
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.drop_table);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -144,6 +172,12 @@ impl ShamirAdminExecutor {
             .map_err(err_access)?;
 
         let _control = self.shamir.lock_replication_control().await;
+        held.require(self.live_repo(&op.repo), &op.drop_table)?;
+        // The guards below read the catalogue under the live names.
+        self.shamir
+            .finish_renames()
+            .await
+            .map_err(db_error_to_batch)?;
         if let Some(repo) = self
             .shamir
             .get_db(&self.db_name)
@@ -191,9 +225,14 @@ impl ShamirAdminExecutor {
             .reject_drop_if_fk_reference(&self.db_name, &op.repo, &op.drop_table)
             .await
             .map_err(|e| match e {
-                crate::DbError::Validation(message) => err_code("drop_refused_fk", message),
+                crate::DbError::Validation(message) => err_code("still_referenced", message),
                 other => err(other.to_string()),
             })?;
+        // Before the cascade: a refusal leaves the indexes in place.
+        self.shamir
+            .ensure_table_unnamed(&self.db_name, &op.repo, &op.drop_table, "DROP TABLE")
+            .await
+            .map_err(self.holder_error_mapper().await)?;
         if op.cascade {
             if let Ok(table) = db.get_table(&op.repo, &op.drop_table).await {
                 // F-3 (#1030): hold `ddl_admission` (via `begin_write_barrier`)
@@ -270,6 +309,14 @@ impl ShamirAdminExecutor {
         &self,
         batch_op: &BatchOp,
     ) -> Result<QueryResult, BatchError> {
+        let batch_op = batch_op.clone();
+        self.run_to_end(
+            move |executor| async move { executor.rename_table_request(&batch_op).await },
+        )
+        .await
+    }
+
+    async fn rename_table_request(&self, batch_op: &BatchOp) -> Result<QueryResult, BatchError> {
         let BatchOp::RenameTable(op) = batch_op else {
             unreachable!("handle_rename_table called with non-RenameTable op");
         };
@@ -284,6 +331,7 @@ impl ShamirAdminExecutor {
 
         // Auth: Write on the source table (rename mutates the table's
         // identity). Mirrors the function/validator rename auth path.
+        let held = NameHeld::observe(&self.actor, self.live_repo(&op.repo), &op.rename_table);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -298,6 +346,7 @@ impl ShamirAdminExecutor {
             .map_err(err_access)?;
 
         let _control = self.shamir.lock_replication_control().await;
+        held.require(self.live_repo(&op.repo), &op.rename_table)?;
         self.shamir
             .rename_table_as_locked(
                 &self.db_name,
@@ -308,11 +357,7 @@ impl ShamirAdminExecutor {
                 &_control,
             )
             .await
-            .map_err(|e| BatchError::QueryError {
-                alias: String::new(),
-                message: e.to_string(),
-                code: e.code().map(str::to_owned),
-            })?;
+            .map_err(self.holder_error_mapper().await)?;
         Ok(admin_result(mpack!({
             "renamed_table": @(QueryValue::Str(op.rename_table.clone())),
             "to": @(QueryValue::Str(op.to.clone())),
@@ -337,6 +382,14 @@ impl ShamirAdminExecutor {
         let err_access =
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
+        let held = NameHeld::observe(
+            &self.actor,
+            self.pinned
+                .get(&op.repo)
+                .cloned()
+                .or_else(|| self.live_repo(&op.repo)),
+            &op.table,
+        );
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -349,10 +402,16 @@ impl ShamirAdminExecutor {
             .shamir
             .get_db(&self.db_name)
             .ok_or_else(|| err(format!("Database '{}' not found", self.db_name)))?;
-        let table = db
-            .get_table(&op.repo, &op.table)
+        // The index paths' field ids are resolved through this instance.
+        let repo = self
+            .pinned
+            .resolve(&db, &op.repo)
+            .ok_or_else(|| err(format!("Repository '{}' not found", op.repo)))?;
+        let table = repo
+            .get_table(&op.table)
             .await
             .map_err(|e| err(e.to_string()))?;
+        held.require(Some(repo.clone()), &op.table)?;
         // Inject the per-DB scalar resolver so create_index_v2 can validate
         // user-registered trusted_pure scalars for functional indexes.
         table
@@ -435,87 +494,14 @@ impl ShamirAdminExecutor {
             out
         };
 
-        // P1-6 (#970): cross-type validation that runs for EVERY index_type.
-        // The original 3 checks below (sorted&&unique, include&&!sorted,
-        // sorted+multi-field) only run in the btree branch — i.e. AFTER the
-        // non-btree early return below — so a non-btree index_type silently
-        // ignored `.unique()`, `.sorted()`, and cross-family options (e.g.
-        // `.unique().index_type("vector")` silently created a non-unique
-        // vector index). These new checks close that gap.
-        //
-        // The exact wording is mirrored in
-        // `CreateIndexBuildError::Display` (Rust try_build) and the TS
-        // `createIndex()` builder so a caller sees the same explanation
-        // everywhere.
-        let itype = op.index_type.as_deref();
-        let non_btree = matches!(itype, Some("vector") | Some("fts") | Some("functional"));
+        check_create_index_shape(op)?;
 
-        // 1. At least one field for ANY index type.
-        if op.fields.is_empty() {
-            return Err(err("CREATE INDEX requires at least one field".to_string()));
-        }
-        // 2. `unique` is only meaningful for btree/hash indexes.
-        if op.unique && non_btree {
-            return Err(err(format!(
-                "`unique` is not supported for '{}' indexes; only btree/hash indexes can be unique",
-                itype.unwrap()
-            )));
-        }
-        // 3. `sorted` is only meaningful for btree indexes.
-        if op.sorted && non_btree {
-            return Err(err(format!(
-                "`sorted` is not supported for '{}' indexes",
-                itype.unwrap()
-            )));
-        }
-        // 4. Vector index requires a positive dimension.
-        if itype == Some("vector") && (op.vector_dim.is_none() || op.vector_dim == Some(0)) {
-            return Err(err("vector index requires `vector_dim` > 0".to_string()));
-        }
-        // 5. Vector metric must be a recognized value.
-        if itype == Some("vector") {
-            if let Some(m) = op.vector_metric.as_deref() {
-                if !matches!(m, "l2" | "dot" | "cosine") {
-                    return Err(err(format!(
-                        "unknown vector_metric '{}'; expected 'l2', 'dot', or 'cosine'",
-                        m
-                    )));
-                }
-            }
-        }
-        // 6. Vector-specific options are only valid for vector indexes.
-        if itype != Some("vector")
-            && (op.vector_dim.is_some()
-                || op.vector_metric.is_some()
-                || op.vector_quantization.is_some())
-        {
-            return Err(err(
-                "vector_dim/vector_metric/vector_quantization are only valid for 'vector' indexes"
-                    .to_string(),
-            ));
-        }
-        // 7. FTS-specific options are only valid for FTS indexes.
-        if itype != Some("fts") && (op.fts_tokenizer.is_some() || op.fts_language.is_some()) {
-            return Err(err(
-                "fts_tokenizer/fts_language are only valid for 'fts' indexes".to_string(),
-            ));
-        }
-        // 8. Functional-specific options are only valid for functional indexes.
-        if itype != Some("functional")
-            && (op.functional_op.is_some() || op.functional_args.is_some())
-        {
-            return Err(err(
-                "functional_op/functional_args are only valid for 'functional' indexes".to_string(),
-            ));
-        }
-        // 9. `include` (covering index) is only meaningful for sorted btree indexes.
-        if !op.include.is_empty() && non_btree {
-            return Err(err(format!(
-                "`include` is not supported for '{}' indexes; covering fields are \
-                 only valid for sorted indexes",
-                itype.unwrap()
-            )));
-        }
+        // An index is built outside the barrier a backup seals the repository
+        // with: a copy taken meanwhile would hold it half built.
+        let _change = self
+            .shamir
+            .hold_off_backup("create index")
+            .map_err(|e| err_code("tx_conflict", e.to_string()))?;
 
         if op.index_type.as_deref().is_some_and(|t| t != "btree") {
             table
@@ -529,18 +515,7 @@ impl ShamirAdminExecutor {
             })))?;
         }
 
-        if op.sorted && op.unique {
-            return Err(err("Index cannot be both sorted and unique".to_string()));
-        }
-        if !op.include.is_empty() && !op.sorted {
-            return Err(err("include is only valid for sorted indexes".to_string()));
-        }
         if op.sorted {
-            if op.fields.len() != 1 {
-                return Err(err(
-                    "Sorted index requires exactly one field (composite TBD)".to_string(),
-                ));
-            }
             table
                 .create_sorted_index_with_include(&op.create_index, &path_refs, include_names)
                 .await
@@ -564,4 +539,112 @@ impl ShamirAdminExecutor {
             "sorted": @(QueryValue::Bool(op.sorted)),
         })))?
     }
+}
+
+/// The refusals of CREATE INDEX that the operation alone decides; a migration
+/// plan asks them before anything is journaled.
+pub(in crate::shamir_db::execute) fn check_create_index_shape(
+    op: &crate::query::admin::CreateIndexOp,
+) -> Result<(), BatchError> {
+    let err = |msg: String| BatchError::QueryError {
+        alias: String::new(),
+        message: msg,
+        code: None,
+    };
+
+    // P1-6 (#970): cross-type validation that runs for EVERY index_type.
+    // The original 3 checks below (sorted&&unique, include&&!sorted,
+    // sorted+multi-field) only run in the btree branch — i.e. AFTER the
+    // non-btree early return below — so a non-btree index_type silently
+    // ignored `.unique()`, `.sorted()`, and cross-family options (e.g.
+    // `.unique().index_type("vector")` silently created a non-unique
+    // vector index). These new checks close that gap.
+    //
+    // The exact wording is mirrored in
+    // `CreateIndexBuildError::Display` (Rust try_build) and the TS
+    // `createIndex()` builder so a caller sees the same explanation
+    // everywhere.
+    let itype = op.index_type.as_deref();
+    let non_btree = matches!(itype, Some("vector") | Some("fts") | Some("functional"));
+
+    // 1. At least one field for ANY index type.
+    if op.fields.is_empty() {
+        return Err(err("CREATE INDEX requires at least one field".to_string()));
+    }
+    // 2. `unique` is only meaningful for btree/hash indexes.
+    if op.unique && non_btree {
+        return Err(err(format!(
+            "`unique` is not supported for '{}' indexes; only btree/hash indexes can be unique",
+            itype.unwrap()
+        )));
+    }
+    // 3. `sorted` is only meaningful for btree indexes.
+    if op.sorted && non_btree {
+        return Err(err(format!(
+            "`sorted` is not supported for '{}' indexes",
+            itype.unwrap()
+        )));
+    }
+    // 4. Vector index requires a positive dimension.
+    if itype == Some("vector") && (op.vector_dim.is_none() || op.vector_dim == Some(0)) {
+        return Err(err("vector index requires `vector_dim` > 0".to_string()));
+    }
+    // 5. Vector metric must be a recognized value.
+    if itype == Some("vector") {
+        if let Some(m) = op.vector_metric.as_deref() {
+            if !matches!(m, "l2" | "dot" | "cosine") {
+                return Err(err(format!(
+                    "unknown vector_metric '{}'; expected 'l2', 'dot', or 'cosine'",
+                    m
+                )));
+            }
+        }
+    }
+    // 6. Vector-specific options are only valid for vector indexes.
+    if itype != Some("vector")
+        && (op.vector_dim.is_some()
+            || op.vector_metric.is_some()
+            || op.vector_quantization.is_some())
+    {
+        return Err(err(
+            "vector_dim/vector_metric/vector_quantization are only valid for 'vector' indexes"
+                .to_string(),
+        ));
+    }
+    // 7. FTS-specific options are only valid for FTS indexes.
+    if itype != Some("fts") && (op.fts_tokenizer.is_some() || op.fts_language.is_some()) {
+        return Err(err(
+            "fts_tokenizer/fts_language are only valid for 'fts' indexes".to_string(),
+        ));
+    }
+    // 8. Functional-specific options are only valid for functional indexes.
+    if itype != Some("functional") && (op.functional_op.is_some() || op.functional_args.is_some()) {
+        return Err(err(
+            "functional_op/functional_args are only valid for 'functional' indexes".to_string(),
+        ));
+    }
+    // 9. `include` (covering index) is only meaningful for sorted btree indexes.
+    if !op.include.is_empty() && non_btree {
+        return Err(err(format!(
+            "`include` is not supported for '{}' indexes; covering fields are \
+             only valid for sorted indexes",
+            itype.unwrap()
+        )));
+    }
+
+    if itype.is_some_and(|kind| kind != "btree") {
+        return Ok(());
+    }
+    if op.sorted && op.unique {
+        return Err(err("Index cannot be both sorted and unique".to_string()));
+    }
+    if !op.include.is_empty() && !op.sorted {
+        return Err(err("include is only valid for sorted indexes".to_string()));
+    }
+    if op.sorted && op.fields.len() != 1 {
+        return Err(err(
+            "Sorted index requires exactly one field (composite TBD)".to_string(),
+        ));
+    }
+    Ok(())
 }

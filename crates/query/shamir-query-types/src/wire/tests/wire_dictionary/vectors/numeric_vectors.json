@@ -496,6 +496,13 @@
     "hex": "81058100c3"
   },
   {
+    "name": "resource-ref-compiler",
+    "family": "batch",
+    "type": "ResourceRef",
+    "kind": "accept",
+    "hex": "81068100c3"
+  },
+  {
     "name": "batch-op-create-db",
     "family": "batch",
     "type": "BatchOp",
@@ -536,6 +543,20 @@
     "type": "BatchOp",
     "kind": "accept",
     "hex": "815a07"
+  },
+  {
+    "name": "batch-op-list-journal-holds",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "815d8100a46d61696e"
+  },
+  {
+    "name": "batch-op-cancel-journal-hold",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "815e8200a17801a46d61696e"
   },
   {
     "name": "query-entry-plain",
@@ -613,6 +634,314 @@
     "type": "WireFault",
     "kind": "accept",
     "hex": "810021"
+  },
+  {
+    "name": "wire-fault-schema_migration_in_progress",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81003c"
+  },
+  {
+    "name": "wire-fault-schema_migration_in_doubt",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81003d"
+  },
+  {
+    "name": "wire-fault-schema_migration_checksum_mismatch",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81003e"
+  },
+  {
+    "name": "wire-fault-schema_migration_gap",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81003f"
+  },
+  {
+    "name": "wire-fault-schema_migration_predecessor_mismatch",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810040"
+  },
+  {
+    "name": "wire-fault-schema_migration_follower_read_only",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810041"
+  },
+  {
+    "name": "wire-fault-schema_migration_durability_unavailable",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810042"
+  },
+  {
+    "name": "wire-fault-schema_migration_postcondition_failed",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810043"
+  },
+  {
+    "name": "wire-fault-schema_migration_identity_mismatch",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810044"
+  },
+  {
+    "name": "wire-fault-schema_migration_operation_deferred",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810045"
+  },
+  {
+    "name": "wire-fault-server_busy",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810046"
+  },
+  {
+    "name": "wire-fault-user_exists",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810047"
+  },
+  {
+    "name": "wire-fault-tx_not_found",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810048"
+  },
+  {
+    "name": "wire-fault-tx_too_large",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810049"
+  },
+  {
+    "name": "wire-fault-tx_handle_conflict",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004a"
+  },
+  {
+    "name": "wire-fault-timeout",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004b"
+  },
+  {
+    "name": "wire-fault-lock_timeout",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004c"
+  },
+  {
+    "name": "wire-fault-read_only_replica",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004d"
+  },
+  {
+    "name": "wire-fault-online_backup_follower_read_only",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004e"
+  },
+  {
+    "name": "wire-fault-permission_denied",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81004f"
+  },
+  {
+    "name": "wire-fault-hmac_required",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810050"
+  },
+  {
+    "name": "wire-fault-hmac_mismatch",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810051"
+  },
+  {
+    "name": "wire-fault-invalid_owner",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810052"
+  },
+  {
+    "name": "wire-fault-backup_invalid_destination",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810053"
+  },
+  {
+    "name": "wire-fault-backup_io_error",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810054"
+  },
+  {
+    "name": "wire-fault-nesting_too_deep",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810055"
+  },
+  {
+    "name": "wire-fault-nesting_too_deep-limit",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "820055090a"
+  },
+  {
+    "name": "wire-fault-missing_required",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810056"
+  },
+  {
+    "name": "wire-fault-schema-leaf-faults",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "8200060a9283005602000391038300580200039104"
+  },
+  {
+    "name": "wire-fault-unique_requires_index",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810061"
+  },
+  {
+    "name": "wire-fault-rename_index_failed",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810062"
+  },
+  {
+    "name": "wire-fault-cross_family_collision",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810063"
+  },
+  {
+    "name": "wire-fault-repository_replaced",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810064"
+  },
+  {
+    "name": "wire-fault-gateway_op_disallowed",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810065"
+  },
+  {
+    "name": "wire-fault-invalid_username",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810066"
+  },
+  {
+    "name": "wire-fault-tx_already_open",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810067"
+  },
+  {
+    "name": "wire-fault-tx_wrong_db",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810068"
+  },
+  {
+    "name": "wire-fault-tx_wrong_repo",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "810069"
+  },
+  {
+    "name": "wire-fault-unknown_repo_scope",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006a"
+  },
+  {
+    "name": "wire-fault-buffer_config_no_effect",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006b"
+  },
+  {
+    "name": "wire-fault-cursor_id_conflict",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006c"
+  },
+  {
+    "name": "wire-fault-unsupported_query_version",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006d"
+  },
+  {
+    "name": "wire-fault-transaction_aborted",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "81006e"
+  },
+  {
+    "name": "wire-fault-unknown_repo_scope-op",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "accept",
+    "hex": "82006a049100"
   },
   {
     "name": "wire-fault-forbidden-member-one",
@@ -1691,7 +2020,31 @@
     "type": "DbRequest",
     "variant": "change_password_verify",
     "kind": "accept",
-    "hex": "810a8400c4010201c4010302c4010403c40105"
+    "hex": "810a8500c4010201c4010302c4010403c401050400"
+  },
+  {
+    "name": "dbrequest-change-password-verify-revoke-all",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "change_password_verify",
+    "kind": "accept",
+    "hex": "810a8500c4010201c4010302c4010403c401050401"
+  },
+  {
+    "name": "dbrequest-reject-change-password-verify-missing-active-keys",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "810a8400c4010201c4010302c4010403c40105",
+    "error": "decode"
+  },
+  {
+    "name": "dbrequest-reject-change-password-verify-unknown-active-keys",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "810a8500c4010201c4010302c4010403c401050402",
+    "error": "decode"
   },
   {
     "name": "dbresponse-cancel-outcome",
@@ -1917,7 +2270,7 @@
     "family": "ChangePasswordSecrets",
     "type": "ChangePasswordSecrets",
     "kind": "accept",
-    "hex": "8400c402010201c402010202c402010203c4020102"
+    "hex": "8500c402010201c402010202c402010203c40201020400"
   },
   {
     "name": "check-function-op-canonical",
@@ -1927,20 +2280,18 @@
     "hex": "810080"
   },
   {
-    "name": "check-function-op-source-network-refused",
+    "name": "check-function-op-source",
     "family": "CheckFunctionOp",
     "type": "CheckFunctionOp",
-    "kind": "reject",
-    "hex": "81008102a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "81008102a178"
   },
   {
-    "name": "check-function-op-wasm-network-refused",
+    "name": "check-function-op-wasm",
     "family": "CheckFunctionOp",
     "type": "CheckFunctionOp",
-    "kind": "reject",
-    "hex": "81008101a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "81008101a178"
   },
   {
     "name": "check-function-op-metadata-only",
@@ -1957,20 +2308,18 @@
     "hex": "80"
   },
   {
-    "name": "check-function-spec-source-network-refused",
+    "name": "check-function-spec-source",
     "family": "CheckFunctionSpec",
     "type": "CheckFunctionSpec",
-    "kind": "reject",
-    "hex": "8102a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8102a178"
   },
   {
-    "name": "check-function-spec-wasm-network-refused",
+    "name": "check-function-spec-wasm",
     "family": "CheckFunctionSpec",
     "type": "CheckFunctionSpec",
-    "kind": "reject",
-    "hex": "8101a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8101a178"
   },
   {
     "name": "check-function-spec-metadata-only",
@@ -1987,20 +2336,18 @@
     "hex": "8200a16603c2"
   },
   {
-    "name": "create-function-source-network-refused",
+    "name": "create-function-op-source",
     "family": "CreateFunctionOp",
     "type": "CreateFunctionOp",
-    "kind": "reject",
-    "hex": "8200a16601a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8300a16601a17803c2"
   },
   {
-    "name": "create-function-wasm-network-refused",
+    "name": "create-function-op-wasm",
     "family": "CreateFunctionOp",
     "type": "CreateFunctionOp",
-    "kind": "reject",
-    "hex": "8200a16602a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8300a16602a17803c2"
   },
   {
     "name": "create-validator-op-canonical",
@@ -2010,20 +2357,18 @@
     "hex": "8200a17603c2"
   },
   {
-    "name": "create-validator-source-network-refused",
+    "name": "create-validator-op-source",
     "family": "CreateValidatorOp",
     "type": "CreateValidatorOp",
-    "kind": "reject",
-    "hex": "8200a17601a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8300a17601a17803c2"
   },
   {
-    "name": "create-validator-wasm-network-refused",
+    "name": "create-validator-op-wasm",
     "family": "CreateValidatorOp",
     "type": "CreateValidatorOp",
-    "kind": "reject",
-    "hex": "8200a17602a178",
-    "error": "decode"
+    "kind": "accept",
+    "hex": "8300a17602a17803c2"
   },
   {
     "name": "drop-function-op-canonical",
@@ -5149,5 +5494,36 @@
   {"name":"dbrequest-reject-revoke-auth-key-missing-kid","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"811f8100c0"},
   {"name":"dbrequest-reject-begin-auth-key-enrollment-unknown-algorithm","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"811d8400c0010502c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2003a36c6162"},
   {"name":"dbresponse-reject-auth-key-added-nil-key","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"811e8100c0"},
-  {"name":"dbresponse-reject-auth-key-revoked-wrong-kid-type","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"811f810005"}
+  {"name":"dbresponse-reject-auth-key-revoked-wrong-kid-type","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"811f810005"},
+  {"name":"typed-reply-export-start-receipt","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"81008100a56578702d31"},
+  {"name":"typed-reply-export-status-receipt","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"81018600a56578702d310103020203cd012c04ce0001117005aa6578702d312e64756d70"},
+  {"name":"typed-reply-export-status-failed-receipt","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"81018600a56578702d3101040200030004000602"},
+  {"name":"typed-reply-export-cancel-receipt","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"81028100c3"},
+  {"name":"typed-reply-changes-since-events","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"810484000701938600a46d61696e01080209030004cf17979cfe362a000005928400a5757365727301c40201020200039205ccc88400a5757365727301c40103020103c08600a46d61696e010a020b0381012a040c05908600a46d61696e010d020e038102cfffffffffffffffff040f059002c0030f"},
+  {"name":"typed-reply-migration-plan-operations","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"8106890001018400a26d31010102a56669727374030102dc0020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0382010002dc0020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0492840000010102a56974656d73030a850001010702a56974656d730491a1660591a26462050a0691010792000408c3"},
+  {"name":"typed-reply-migration-status-in-doubt","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"8107890001018100b5384466626a584c746837415076743371515067746602a26d31030104dc0020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0500068600a26d3201020200030304a8696e5f646f7562740581003d080309918300a26d31010102dc0020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"},
+  {"name":"typed-reply-describe-table-full","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"81198b00a17401a46d61696e02918300910101a6737472696e6703c3030204918300a16901c202a5627472656505918200a17601cd03e806810164078400ce0010000001cd01f403cd07d0046408a5616c69636509a573746166660acd01c0"},
+  {"name":"typed-reply-dictionary-dump-receipt","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"811584003c01c410000102030405060708090a0b0c0d0e0f020203929201a269649202a46e616d65"},
+  {"name":"typed-reply-repo-alter-durability","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"810f820001018300a46d61696e01c3028200010200"},
+  {"name":"typed-reply-list-validators","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"8111820001018200918200a17601cd03e801a174"},
+  {"name":"typed-reply-list-directory-functions","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"811a82000501918200a2666e01a47761736d"},
+  {"name":"typed-reply-list-directory-validators","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"811a82000601918400a369643101a17602a47761736d0391a66d61696e2f74"},
+  {"name":"typed-reply-list-directory-function-folders","family":"TypedReplyDto","type":"TypedReplyDto","kind":"accept","hex":"811a8200070192a773637269707473ad736372697074732f6461696c79"},
+  {"name":"queryrecord-full-row-id-with-i-and-o","family":"QueryRecord","type":"QueryRecord","kind":"accept","hex":"81168200c40a82c40101fbc40102a17801b53843326b437a734232664a79394d695a6f73316d53"},
+  {"name":"dbresponse-activity-page-request-row","family":"root","type":"DbResponse","kind":"accept","hex":"810b8100810091810186000502a16103a361707004a47265616405040609","variant":"activity_page"},
+  {"name":"dbresponse-batch-result-members","family":"root","type":"DbResponse","kind":"accept","hex":"8103810084000701810087019181168200c40581c401010101b53843326b437a734232664a79394d695a6f73316d53028400c00103020103090383000104c305c207910408918200a17401b53843326b437a734232664a79394d695a6f73316d5309b53843326b437a734232664a79394d695a6f73316d530a810181006402919100040c","variant":"batch"},
+  {"name":"dbresponse-tx-batch-empty","family":"root","type":"DbResponse","kind":"accept","hex":"81108100840000018002900400","variant":"tx_batch"},
+  {"name":"dbresponse-repl-error","family":"root","type":"DbResponse","kind":"accept","hex":"81138102820001010a","variant":"repl"},
+  {"name":"dbrequest-logout-own","family":"root","type":"DbRequest","kind":"accept","variant":"logout","hex":"81208100c2"},
+  {"name":"dbrequest-logout-all","family":"root","type":"DbRequest","kind":"accept","variant":"logout","hex":"81208100c3"},
+  {"name":"dbrequest-kick-sessions-all","family":"root","type":"DbRequest","kind":"accept","variant":"kick_sessions","hex":"81218300a3626f6201c002c0"},
+  {"name":"dbrequest-kick-sessions-one","family":"root","type":"DbRequest","kind":"accept","variant":"kick_sessions","hex":"81218300a5616c696365010702a23030"},
+  {"name":"dbresponse-sessions-ended","family":"root","type":"DbResponse","kind":"accept","variant":"sessions_ended","hex":"8120810002"},
+  {"name":"dbrequest-reject-logout-nil-choice","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"81208100c0"},
+  {"name":"dbrequest-open-rest-session","family":"root","type":"DbRequest","kind":"accept","variant":"open_rest_session","hex":"81228100b364622e6578616d706c652e636f6d3a38343433"},
+  {"name":"dbrequest-issue-rest-nonces","family":"root","type":"DbRequest","kind":"accept","variant":"issue_rest_nonces","hex":"8123810004"},
+  {"name":"dbresponse-rest-session-opened","family":"root","type":"DbResponse","kind":"accept","variant":"rest_session_opened","hex":"81218500c4200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20010202c4202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4003c4204142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6004cd1388"},
+  {"name":"dbresponse-rest-nonces-issued","family":"root","type":"DbResponse","kind":"accept","variant":"rest_nonces_issued","hex":"81228200c4400102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4001cd7530"},
+  {"name":"dbrequest-reject-issue-rest-nonces-wrong-count-type","family":"root","type":"DbRequest","kind":"reject","error":"decode","hex":"81238100a134"},
+  {"name":"dbresponse-reject-rest-nonces-issued-wrong-nonces-type","family":"root","type":"DbResponse","kind":"reject","error":"decode","hex":"81228200050105"}
 ]

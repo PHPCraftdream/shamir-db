@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { decodeCallResultValue } from '../../client/client-internals.js';
+import { decodeCallResultValue } from '../../client/api/internals.js';
 import { DictionaryCache } from '../dictionary/dictionary-cache.js';
 import {
   decodeResultDvalMap,

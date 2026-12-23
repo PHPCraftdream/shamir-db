@@ -16,7 +16,11 @@ import {
 import { SLICE_CODEC } from './nested.js';
 import { SLICE_DEPTH_BUDGET } from '../primitives/reader.js';
 import { WireStrictError } from '../primitives/errors.js';
-import { WIRE_FAULT_CODE_LABELS as FAULT_CODE_LABELS, wireFaultCodeFromLabel } from '../primitives/fault-codes.js';
+import {
+  namesAnOperation,
+  WIRE_FAULT_CODE_LABELS as FAULT_CODE_LABELS,
+  wireFaultCodeFromLabel,
+} from '../primitives/fault-codes.js';
 import type { StrictReader } from '../primitives/reader.js';
 import type { WireWriter } from '../primitives/writer.js';
 
@@ -25,7 +29,7 @@ import type { WireWriter } from '../primitives/writer.js';
 // `DB_RESPONSE_PAYLOAD_FIELDS['error']` table still carries the retired
 // `{code: string, message: string}` shape; the Rust codec is authoritative:
 // `WireFault` (wire/scalars/wire_fault.rs) is a keyed map with numeric member
-// slots — 0 code (fault code 0..=59), 1 FORBIDDEN, 2 repo, 3 path, 4 op_trace,
+// slots — 0 code (a fault code), 1 FORBIDDEN, 2 repo, 3 path, 4 op_trace,
 // 5 row_index, 6 column, 7 iteration_index, 8 grammar_member, 9 numeric_limit,
 // 10 faults (leaf faults, top level only). Every malformed frame is the
 // `decode` class (signed markers included); duplicate/unknown/forbidden
@@ -159,7 +163,8 @@ function validateFault(value: FaultValue, leaf = false): void {
   const hasTrace = value['op_trace'] !== undefined;
   const hasColumn = value['column'] !== undefined;
   if (code === 13 && (!hasTrace || !hasColumn)) decodeFail('ambiguous output requires op trace and column');
-  if (code !== 13 && (hasTrace || hasColumn)) decodeFail('op trace and column are only valid for ambiguous output');
+  if (code !== 13 && hasColumn) decodeFail('column is only valid for ambiguous output');
+  if (!namesAnOperation(code) && hasTrace) decodeFail('op trace is only valid where the fault names an operation');
   if (code === 13 && value['path'] !== undefined) decodeFail('ambiguous output has no field path');
 }
 
@@ -177,7 +182,7 @@ function faultUnsignedOf(value: FaultValue, wire: string): number | bigint {
 }
 
 function faultSlotOf(wire: string): number {
-  const index = wire === 'code' ? 0 : wire === 'repo' ? 2 : wire === 'path' ? 3 : wire === 'op_trace' ? 4 : wire === 'row_index' ? 5 : wire === 'column' ? 6 : wire === 'iteration_index' ? 7 : wire === 'grammar_member' ? 8 : 10;
+  const index = wire === 'code' ? 0 : wire === 'repo' ? 2 : wire === 'path' ? 3 : wire === 'op_trace' ? 4 : wire === 'row_index' ? 5 : wire === 'column' ? 6 : wire === 'iteration_index' ? 7 : wire === 'grammar_member' ? 8 : wire === 'numeric_limit' ? 9 : 10;
   return index;
 }
 

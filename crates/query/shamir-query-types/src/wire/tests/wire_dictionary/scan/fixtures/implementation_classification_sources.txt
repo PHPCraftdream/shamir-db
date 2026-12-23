@@ -12,8 +12,7 @@ pub enum FixturePlainDerived {
     Second,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, WireCodec)]
-#[serde(remote = "Self")]
+#[derive(WireCodec)]
 pub enum FixtureWireCodecDerived {
     First,
     Second,

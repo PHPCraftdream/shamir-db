@@ -31,7 +31,7 @@
 
 ### Core (нормативные)
 - **[AUTH_PROTOCOL.md](AUTH_PROTOCOL.md)** — handshake, key derivation, errors. Transport-agnostic.
-- **[SESSION_RESUMPTION.md](SESSION_RESUMPTION.md)** — fast reconnect, anti-downgrade rules.
+- **[SESSION_RESUMPTION.md](SESSION_RESUMPTION.md)** — активация сессии, вход по ключу, подписанные запросы, переподключение.
 - **[SUBSCRIPTIONS.md](SUBSCRIPTIONS.md)** — live subscriptions v1.1: SubscribeOp/UnsubscribeOp, PushEnvelope, grant rejection codes, filter contract, early-buffer rule.
 - **[CURSORS.md](CURSORS.md)** — server-side result cursors v1: CreateCursor/FetchNext/CancelCursor, CursorPage/CursorClosed, error codes. Backed by real MVCC-snapshot-pinned engine/session state (not wire-only scaffolding).
 - **[WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md)** — numeric (declaration-index) DB request/reply wire: the single `DbRequest`/`DbResponse` grammar, refusal of named bodies, and the boundary with non-database interfaces. Numeric value semantics (integer widths) are in [NUMERIC_WIRE_SEMANTICS.md](NUMERIC_WIRE_SEMANTICS.md).
@@ -64,7 +64,7 @@
 
 ## Аутентификация
 
-Единственная аутентификация — сессия: SCRAM-PIN v2 по TCP/TCP+TLS, native WSS, локальному IPC и браузерному WSS `/shamir/v1/browser` (плюс resume по билету). API-токены, HTTP password login и bearer REST/token-WS удалены; database REST data routes также удалены. Session-based REST returns with the new authorization (task AUTH-KEY-IMPL). Файлы TOKEN_API.md, TOKEN_LOGIN_HTTP.md и guide/token-api.md удалены.
+Единственная аутентификация — сессия: SCRAM-PIN v2 по TCP/TCP+TLS, native WSS, локальному IPC и браузерному WSS `/shamir/v1/browser` (плюс resume по билету). API-токены, HTTP password login и bearer REST/token-WS удалены; database REST data routes также удалены. Вместо них — сессионный HTTPS REST (`security.rest_listener`, [TRANSPORT_HTTP.md](TRANSPORT_HTTP.md)): REST-сессия открывается по аутентифицированному соединению. Файлы TOKEN_API.md, TOKEN_LOGIN_HTTP.md и guide/token-api.md удалены.
 
 ## Версионирование
 

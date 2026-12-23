@@ -68,3 +68,7 @@ function computeSliceDepthBudget(): number {
 
 /** Table-derived bound for known typed slice reads; generic skips use MAX_SKIP_DEPTH. */
 export const SLICE_DEPTH_BUDGET = computeSliceDepthBudget();
+
+/** Encoding the caller's own request: recursive filters nest far past the
+ * table bound; the server caps a raw body at this depth (`MAX_RAW_WIRE_DEPTH`). */
+export const REQUEST_DEPTH_BUDGET = 256;

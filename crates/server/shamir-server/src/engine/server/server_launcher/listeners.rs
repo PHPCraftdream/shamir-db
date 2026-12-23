@@ -15,7 +15,6 @@ use shamir_connect::server::config::ServerSecrets;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::lockout::InMemoryLockoutStore;
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
-use shamir_connect::server::resume::ResumeConfig;
 use shamir_connect::server::rotation::ServerIdentityState;
 use shamir_connect::server::session::SessionStore;
 
@@ -33,7 +32,7 @@ use crate::server::server_handle::HttpListenerOutcome;
 
 /// A plain listener task always proves settled; a future typed-outcome
 /// listener would report its own outcome instead.
-fn spawn_settled<F>(fut: F) -> JoinHandle<HttpListenerOutcome>
+pub(super) fn spawn_settled<F>(fut: F) -> JoinHandle<HttpListenerOutcome>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
@@ -42,6 +41,14 @@ where
         HttpListenerOutcome::settled()
     })
 }
+
+/// One warning per accepted-but-limited origin pattern of a listener.
+fn warn_risky_origins(addr: SocketAddr, policy: &BrowserOriginPolicy) {
+    for (pattern, reason) in policy.warnings() {
+        tracing::warn!(%addr, pattern, reason, "browser_origin_allowlist entry");
+    }
+}
+
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
@@ -58,6 +65,11 @@ use super::accept_loops::{
     accept_loop_ws_native, WsAcceptParams,
 };
 use super::helpers::{browser_origin_policy_from, build_ctx, kdf_from_config, AcceptPath};
+use super::http::{spawn_rest_listener, RestTls};
+
+/// Session audience for all listeners (stream frames carry no per-listener
+/// audience; the process-wide constant matches the client side).
+pub(super) const STREAM_AUDIENCE: &str = "shamir-db";
 
 /// Everything a listener needs to build its per-connection context, borrowed
 /// from the launcher's locals.
@@ -67,12 +79,13 @@ pub(super) struct ListenerEnv<'a> {
     pub(super) secrets: &'a Arc<ServerSecrets>,
     pub(super) kdf: KdfParams,
     pub(super) session_store: &'a Arc<SessionStore>,
+    pub(super) family_store: &'a Arc<shamir_connect::server::family::store::SessionFamilyStore>,
+    pub(super) rest_nonces: &'a Arc<shamir_connect::server::rest_nonce::store::RestNonceStore>,
     pub(super) user_dir: &'a Arc<FjallUserDirectory>,
     pub(super) lockout: &'a Arc<InMemoryLockoutStore>,
     pub(super) rate_limit: &'a Arc<InMemoryRateLimiter>,
     pub(super) argon2_sem: &'a Arc<Argon2Semaphore>,
     pub(super) audit_writer: &'a Arc<AuditChainWriter>,
-    pub(super) resume_config: &'a Arc<ResumeConfig>,
     pub(super) handler: &'a Arc<dyn RequestHandler>,
     pub(super) meta: &'a Arc<ServerMetaStore>,
     pub(super) handler_concrete: &'a Arc<ShamirDbHandler>,
@@ -84,20 +97,43 @@ pub(super) struct SpawnedListeners {
     pub(super) conn_limiter: ConnLimiter,
     pub(super) bound_addrs: Vec<Option<SocketAddr>>,
     pub(super) bound_ipc_paths: Vec<Option<String>>,
+    /// Address of the REST listener, when one is enabled.
+    pub(super) rest_addr: Option<SocketAddr>,
     pub(super) listener_tasks: Vec<JoinHandle<HttpListenerOutcome>>,
 }
 
 impl ListenerEnv<'_> {
-    /// Per-connection context for one listener.
+    /// Per-connection context for one listener bound at `bound` (`None` for
+    /// local IPC).
     fn context(
         &self,
         binding_mode: BindingMode,
         transport_kind: TransportKind,
         l: &ListenerConfig,
+        bound: Option<SocketAddr>,
     ) -> Arc<ConnectionContext> {
         // Connection-level security knobs from config (slow-loris timeout, etc.)
         let auth_init_timeout =
             Duration::from_millis(self.config.security.connection.auth_init_timeout_ms);
+        let canonical_authorities = l.key_login_authorities(bound);
+        if canonical_authorities.is_empty() {
+            tracing::warn!(
+                addr = %l.addr,
+                "key login is refused on this listener: set its `authority` to the \
+                 host:port clients dial"
+            );
+        }
+        let session = crate::connection::SessionSettings {
+            family_store: Arc::clone(self.family_store),
+            audience: STREAM_AUDIENCE.to_owned(),
+            canonical_authorities,
+            // The browser accept loop sets the origin of each connection.
+            origin: None,
+            listener_profile: shamir_connect::frames::session::listener_profile_name(
+                transport_kind,
+            )
+            .to_owned(),
+        };
         build_ctx(
             self.identity,
             self.secrets,
@@ -108,7 +144,7 @@ impl ListenerEnv<'_> {
             self.rate_limit.clone(),
             self.argon2_sem,
             self.audit_writer,
-            self.resume_config,
+            session,
             self.handler,
             binding_mode,
             transport_kind,
@@ -143,6 +179,7 @@ pub(super) async fn spawn_listeners(
     let LoadedTls {
         server_config: tls_server,
         generated,
+        leaf_certificate,
     } = load_or_generate(
         &config.tls.cert_path,
         &config.tls.key_path,
@@ -156,6 +193,7 @@ pub(super) async fn spawn_listeners(
              identity, the X.509 chain is informational only",
         );
     }
+    let tls_base = Arc::clone(&tls_server);
     let tls_acceptor = TlsAcceptor::from(tls_server);
 
     // 10. Spawn accept loops. They share the root `shutdown_token`
@@ -177,7 +215,21 @@ pub(super) async fn spawn_listeners(
     // fraction of the global cap (audit §2a / top-5 #4). `0` = off.
     let per_ip_limiter =
         PerIpLimiter::new(config.security.connection.max_active_connections_per_ip);
+    let mut rest_addr: Option<SocketAddr> = None;
     let result = async {
+        // Before the stream listeners: a control connection must find the
+        // REST side already attached.
+        if let Some(rest) = config.security.rest_listener.as_ref().filter(|r| r.enabled) {
+            let tls = RestTls {
+                config: tls_base,
+                certificate: &leaf_certificate,
+            };
+            let limits = (conn_limiter.clone(), per_ip_limiter.clone());
+            let (addr, task) =
+                spawn_rest_listener(env, rest, tls, limits, shutdown_token.clone()).await?;
+            rest_addr = Some(addr);
+            listener_tasks.push(task);
+        }
         for l in &config.listeners {
             // Local IPC (`kind: unix`) addresses a filesystem path / pipe
             // name, not a `SocketAddr` — handled entirely on its own path,
@@ -189,7 +241,7 @@ pub(super) async fn spawn_listeners(
                     .await
                     .map_err(|e| BootError::Bind(format!("unix {}: {e}", l.addr)))?;
                 tracing::info!(path = %l.addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                let ctx = env.context(BindingMode::None, TransportKind::Unix, l);
+                let ctx = env.context(BindingMode::None, TransportKind::Unix, l, None);
                 let token = shutdown_token.clone();
                 let limiter = conn_limiter.clone();
                 let per_ip = per_ip_limiter.clone();
@@ -229,6 +281,7 @@ pub(super) async fn spawn_listeners(
                 ),
                 (ListenerKind::Ws, Some(ProfileKind::TlsNoExport)) => {
                     let policy = browser_origin_policy_from(&l.browser_origin_allowlist)?;
+                    warn_risky_origins(addr, &policy);
                     (
                         TransportKind::WebSocket,
                         BindingMode::TlsNoExport,
@@ -256,7 +309,7 @@ pub(super) async fn spawn_listeners(
                         .local_addr()
                         .map_err(|e| BootError::Bind(format!("local_addr: {e}")))?;
                     tracing::info!(local_addr = %local_addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                    let ctx = env.context(binding_mode, transport_kind, l);
+                    let ctx = env.context(binding_mode, transport_kind, l, Some(local_addr));
                     let acceptor = tls_acceptor.clone();
                     let token = shutdown_token.clone();
                     let limiter = conn_limiter.clone();
@@ -274,7 +327,7 @@ pub(super) async fn spawn_listeners(
                         .local_addr()
                         .map_err(|e| BootError::Bind(format!("local_addr: {e}")))?;
                     tracing::info!(local_addr = %local_addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                    let ctx = env.context(binding_mode, transport_kind, l);
+                    let ctx = env.context(binding_mode, transport_kind, l, Some(local_addr));
                     let token = shutdown_token.clone();
                     let limiter = conn_limiter.clone();
                     let per_ip = per_ip_limiter.clone();
@@ -291,7 +344,7 @@ pub(super) async fn spawn_listeners(
                         .local_addr()
                         .map_err(|e| BootError::Bind(format!("local_addr: {e}")))?;
                     tracing::info!(local_addr = %local_addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                    let ctx = env.context(binding_mode, transport_kind, l);
+                    let ctx = env.context(binding_mode, transport_kind, l, Some(local_addr));
                     let acceptor = tls_acceptor.clone();
                     let token = shutdown_token.clone();
                     let limiter = conn_limiter.clone();
@@ -301,6 +354,7 @@ pub(super) async fn spawn_listeners(
                         BrowserOriginPolicy::try_allow(l.browser_origin_allowlist.iter().cloned())
                             .map_err(BootError::Bind)?,
                     );
+                    warn_risky_origins(addr, &policy);
                     listener_tasks.push(spawn_settled(accept_loop_ws_native(
                         listener,
                         acceptor,
@@ -320,7 +374,7 @@ pub(super) async fn spawn_listeners(
                         .local_addr()
                         .map_err(|e| BootError::Bind(format!("local_addr: {e}")))?;
                     tracing::info!(local_addr = %local_addr, kind = ?l.kind, profile = ?l.profile, "listener bound");
-                    let ctx = env.context(binding_mode, transport_kind, l);
+                    let ctx = env.context(binding_mode, transport_kind, l, Some(local_addr));
                     let acceptor = tls_acceptor.clone();
                     let token = shutdown_token.clone();
                     let limiter = conn_limiter.clone();
@@ -364,6 +418,7 @@ pub(super) async fn spawn_listeners(
             conn_limiter,
             bound_addrs,
             bound_ipc_paths,
+            rest_addr,
             listener_tasks,
         }),
     }

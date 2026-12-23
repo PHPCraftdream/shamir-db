@@ -22,7 +22,6 @@ use shamir_query_types::admin::activity::{CancelOutcome, RequestExecId};
 use shamir_query_types::batch::{BatchOp, IsolationLevel};
 use shamir_query_types::read::ReadQuery;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 use shamir_test_diag::FlakeGuard;
 use shamir_tx::{CancelHandle, CancelState};
@@ -230,7 +229,7 @@ async fn cancel_request_authorizes_by_user_before_refusing_or_cancelling() {
             for id in [live.id(), protected.id()] {
                 assert!(matches!(
                     Box::pin(handler.cancel_request(&outsider, id)).await,
-                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
+                    DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied
                 ));
             }
             assert_eq!(live.cancel_handle().state(), CancelState::Running);
@@ -346,7 +345,7 @@ async fn cancel_refusal_replies_while_durable_audit_gate_is_held() {
     let conn = ConnectionServices::without_push(0);
     let bytes = tokio::time::timeout(
         TIMEOUT,
-        Box::pin(handler.handle_decoded(&control, request, &conn, BodyCodec::Numeric)),
+        Box::pin(handler.handle_decoded(&control, request, &conn)),
     )
     .await
     .expect("cancel reply waited for the audit writer")

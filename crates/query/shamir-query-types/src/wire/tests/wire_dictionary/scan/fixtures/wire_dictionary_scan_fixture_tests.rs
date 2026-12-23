@@ -153,7 +153,7 @@ fn fixture_snap_field(name: &str, ty: &str) -> SnapField {
     }
 }
 
-fn fixture_snap_variant(name: &str, shape: &str, fields: Vec<SnapField>) -> SnapVariant {
+pub(super) fn fixture_snap_variant(name: &str, shape: &str, fields: Vec<SnapField>) -> SnapVariant {
     SnapVariant {
         name: name.to_string(),
         shape: shape.to_string(),
@@ -474,7 +474,7 @@ fn fixture_root_without_definition_fails_sanity() {
 // with a pinned source file and a hand-built Corpus.
 // ---------------------------------------------------------------------------
 
-fn check_fixture_enum_impl_kind(
+pub(super) fn check_fixture_enum_impl_kind(
     type_name: &str,
     source: &str,
     snapshot_impl: &str,
@@ -573,8 +573,7 @@ fn fixture_plain_derived_enum_order_mismatch_is_reported() {
 fn fixture_wire_codec_derived_enum_order_is_pinned_from_source() {
     let mismatches = check_fixture_enum_impl_kind(
         "FixtureWireCodecDerived",
-        "#[derive(serde::Serialize, serde::Deserialize, WireCodec)] \
-        #[serde(remote = \"Self\")] pub enum FixtureWireCodecDerived { First, Second }",
+        "#[derive(WireCodec)] pub enum FixtureWireCodecDerived { First, Second }",
         "hand_written",
         vec![SnapAttr {
             name: "remote".to_string(),
@@ -590,7 +589,7 @@ fn fixture_wire_codec_derived_enum_order_is_pinned_from_source() {
         mismatches
             .iter()
             .all(|m| !m.contains("implementation classification mismatch")),
-        "impl=derived is correct for WireCodec + remote Self: {mismatches:?}"
+        "impl=derived is correct for a WireCodec enum: {mismatches:?}"
     );
 }
 

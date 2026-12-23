@@ -32,6 +32,7 @@ import { sliceCodec } from '../../slice-codec.js';
 // leaves QUERY_RECORD_ADAPTER undefined; the FieldRuleDto chain reaches no
 // registry import.
 import { FIELD_RULE_DTO_ADAPTER } from './field-rule-dto.js';
+import { readWireFault, writeWireFault, type GrantWireFault } from './subscription/grant.js';
 
 /** The wire index → member spec of one typed reply payload struct. */
 export interface ReplyField {
@@ -64,22 +65,22 @@ export type ReplyKind =
   | 'strVec'
   | { readonly struct: readonly ReplyField[] }
   | { readonly vec: readonly ReplyField[] } // Vec of structs
-  | 'unsupportedOption' // an Option member with no TS payload reader
+  | { readonly namesVec: readonly string[] } // `Option<Vec<unit code>>`, decoded to names
+  | 'optFault' // skip-`Option<WireFault>`: the fault map, absent decodes `null`
   // ── the 0/1/2/4/8 family additions (same semantics as above) ──
   | 'checksum16' // `[u8; 16]`: the numeric array-of-16 form (`Uint8Array`)
   | 'optChecksum16' // present-nil `Option<[u8; 16]>` (decoded `null`, written `c0`)
+  | 'checksum16Skip' // skip-`Option<[u8; 16]>`: absent omitted
   | 'u64Wire' // `u64_wire::deserialize`: uint, non-negative int or decimal string
   | 'optU64' | 'optStr' // present-nil `Option`s (decoded `null`, written `c0`)
   | 'bin' // a MessagePack bin frame (`Uint8Array`), any length
   | 'optBinInts' // `Option<Vec<u8>>` via `serde_opt_bytes_compat`: nil | byte-int array
-  | 'actor' // externally tagged `Actor`: "System" | {"Admin": id} | {"User": id}
+  | 'actor' // `Actor`: variant index 0 (System), `{1: id}` (Admin), `{2: id}` (User)
   | { readonly bareNames: readonly string[] } // a plain unit-only enum by declaration index
   | { readonly optionalStruct: readonly ReplyField[] } // present-nil `Option<struct>`
   // ── the 13/18/25 family additions (schema-receipt numeric structs) ──
   | 'optStrSkip' // skip-`Option<Option<String>>`: absent/nil decode `null`, written omitted
   | 'optBoolSkip' // skip-`Option<Option<bool>>`: same omit-on-null rule
-  | 'optU32Skip' // skip-`Option<Option<u32>>`: same omit-on-null rule
-  | 'optNilOnly' // present-nil-only `Option` (retention/buffer): a value payload is unsupported
   | 'fieldRuleVec' // `Vec<FieldRuleDto>` via the registered FieldRuleDto adapter
   | 'optErrorSkip' // skip-`Option<SchemaMigrationErrorCode>`: absent/nil decode `null`, written omitted; a value is the bare declaration index decoded to the §5.3 wire name
   // ── the frozen map-result service receipts (ids 11/12/15/16/17/20/26) ──
@@ -140,7 +141,7 @@ export function isDoubleOptionKind(kind: ReplyKind): boolean {
 }
 
 function isOmittedWhenAbsent(kind: ReplyKind): boolean {
-  return kind === 'optU64Big' || isDoubleOptionKind(kind);
+  return kind === 'optU64Big' || kind === 'checksum16Skip' || isDoubleOptionKind(kind);
 }
 
 /** Rust `StrictU8` in a value position: an unsigned marker fitting `u8`.
@@ -238,7 +239,7 @@ export function readStringVector(reader: StrictReader, wire: string): string[] {
 }
 
 export function enumName(table: readonly string[], value: number, wire: string): string {
-  if (!Number.isSafeInteger(value) || value < 0 || value >= table.length) {
+  if (!Number.isSafeInteger(value) || !table[value]) {
     throw decodeError(`member "${wire}" enum id ${value} outside the declaration order`);
   }
   return table[value]!;
@@ -318,30 +319,22 @@ export function readByteIntsArray(reader: StrictReader, wire: string): Uint8Arra
   return out;
 }
 
-/** The externally tagged `Actor` (`shamir_types::access::Actor`): the bare
- * `"System"` string, or the single-entry map `{"Admin": id}` / `{"User":
- * id}` of a newtype variant. Decodes to `'System'` / `{Admin: n}` /
- * `{User: n}`. */
+/** `shamir_types::access::Actor` in declaration order: `0`, `{1: id}`,
+ * `{2: id}`; decodes to `'System'` / `{Admin: n}` / `{User: n}`. */
+const ACTOR_NAMES: readonly string[] = ['System', 'Admin', 'User'];
+
 export function readActor(reader: StrictReader, wire: string): string | Record<string, number | bigint> {
   const marker = reader.peekByte();
-  const isStr = marker !== undefined
-    && ((marker >= 0xa0 && marker <= 0xbf) || marker === 0xd9 || marker === 0xda
-      || marker === 0xdb);
-  if (isStr) {
-    const name = reader.readStr();
-    if (name === 'System') return 'System';
-    throw decodeError(`member "${wire}" actor "${name}" is not a declared Actor variant`);
+  if (marker !== undefined && isUnsignedMarker(marker)) {
+    const index = reader.readU64();
+    if (index !== 0n) throw decodeError(`member "${wire}" actor ${index} is not a unit variant`);
+    return 'System';
   }
   const count = reader.readMapHeader();
-  if (count !== 1) {
-    throw decodeError(`member "${wire}" actor must be a one-entry variant map`);
-  }
-  const name = reader.readStr();
-  if (name !== 'Admin' && name !== 'User') {
-    throw decodeError(`member "${wire}" actor "${name}" is not a declared Actor variant`);
-  }
-  const id = reader.readU64();
-  return { [name]: normalizeInt(id) };
+  if (count !== 1) throw decodeError(`member "${wire}" actor must be a one-entry variant map`);
+  const index = reader.readU64();
+  if (index !== 1n && index !== 2n) throw decodeError(`member "${wire}" actor ${index} is not a declared variant`);
+  return { [ACTOR_NAMES[Number(index)]!]: normalizeInt(reader.readU64()) };
 }
 
 /** Read one member value by kind (shared by every payload level). */
@@ -376,12 +369,9 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
     case 'optBoolSkip':
       if (readPresentNil(reader)) return null;
       return reader.readBool();
-    case 'optU32Skip':
+    case 'optFault':
       if (readPresentNil(reader)) return null;
-      return readBoundedInt(reader, 0xffff_ffffn, field.wire);
-    case 'optNilOnly':
-      if (readPresentNil(reader)) return null;
-      throw decodeError(`member "${field.wire}" has no TypeScript payload reader (migration consumer lane)`);
+      return readWireFault(reader, 0);
     case 'optErrorSkip':
       if (readPresentNil(reader)) return null;
       return enumName(
@@ -403,7 +393,7 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
     case 'base58': return reader.readStr();
     case 'bool': return reader.readBool();
     case 'checksum': return readChecksum(reader, field.wire);
-    case 'checksum16': return readChecksum16(reader, field.wire);
+    case 'checksum16': case 'checksum16Skip': return readChecksum16(reader, field.wire);
     case 'optChecksum16':
       if (readPresentNil(reader)) return null;
       return readChecksum16(reader, field.wire);
@@ -434,9 +424,14 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
       return items;
     }
     case 'strVec': return readStringVector(reader, field.wire);
-    case 'unsupportedOption':
-      throw decodeError(`member "${field.wire}" has no TypeScript payload reader (migration consumer lane)`);
     default: {
+      if ('namesVec' in field.kind) {
+        if (readPresentNil(reader)) return null;
+        const count = reader.readArrayHeader();
+        const names: string[] = [];
+        for (let i = 0; i < count; i += 1) names.push(bareIndex(field.kind.namesVec, reader.readU64(), field.wire));
+        return names;
+      }
       if ('bareNames' in field.kind) {
         return bareIndex(field.kind.bareNames, reader.readU64(), field.wire);
       }
@@ -581,11 +576,10 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
       if (typeof raw !== 'boolean') throw new TypeError(`QueryRecord member "${field.wire}" requires a boolean`);
       writer.writeBool(raw);
       return;
-    case 'optU32Skip':
-      writer.writeUnsigned(requireNumberOrBigint(raw, field.wire));
+    case 'optFault':
+      if (typeof raw !== 'object' || raw === null) throw new TypeError(`QueryRecord member "${field.wire}" requires a WireFault object`);
+      writeWireFault(writer, raw as GrantWireFault, 0);
       return;
-    case 'optNilOnly':
-      throw new TypeError(`QueryRecord member "${field.wire}" has no TypeScript payload writer (migration consumer lane)`);
     case 'optErrorSkip': {
       if (typeof raw !== 'string') {
         throw new TypeError(`QueryRecord member "${field.wire}" requires a §5.3 error wire name`);
@@ -620,7 +614,7 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
       for (const byte of raw) writer.writeUnsigned(byte);
       return;
     }
-    case 'checksum16': case 'optChecksum16': {
+    case 'checksum16': case 'checksum16Skip': case 'optChecksum16': {
       if (field.kind === 'optChecksum16' && (raw === null || raw === undefined)) {
         writer.writeNil();
         return;
@@ -648,7 +642,7 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
     }
     case 'actor': {
       if (raw === 'System') {
-        writer.writeStr('System');
+        writer.writeUnsigned(0);
         return;
       }
       if (typeof raw !== 'object' || raw === null) {
@@ -659,7 +653,7 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
         throw new TypeError(`QueryRecord member "${field.wire}" requires a single-entry Admin/User variant object`);
       }
       writer.writeMapHeader(1);
-      writer.writeStr(keys[0]!);
+      writer.writeUnsigned(ACTOR_NAMES.indexOf(keys[0]!));
       writer.writeUnsigned(requireNumberOrBigint((raw as Record<string, unknown>)[keys[0]!], field.wire));
       return;
     }
@@ -691,9 +685,18 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
       for (const item of raw) writer.writeStr(item);
       return;
     }
-    case 'unsupportedOption':
-      throw new TypeError(`QueryRecord member "${field.wire}" has no TypeScript payload writer (migration consumer lane)`);
     default: {
+      if ('namesVec' in field.kind) {
+        const table = field.kind.namesVec;
+        if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array of names`);
+        writer.writeArrayHeader(raw.length);
+        for (const item of raw) {
+          const index = table.indexOf(item as string);
+          if (index < 0) throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${table.join(', ')}`);
+          writer.writeUnsigned(index);
+        }
+        return;
+      }
       if ('bareNames' in field.kind) {
         if (typeof raw !== 'string') throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${field.kind.bareNames.join(', ')}`);
         const index = field.kind.bareNames.indexOf(raw);

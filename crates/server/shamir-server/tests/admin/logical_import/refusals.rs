@@ -2,7 +2,11 @@
 //! preflight, target and lock contract checks — each proves the typed
 //! variant and that nothing is published and no lock or stage is left.
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 use shamir_server::logical_import::LogicalImportError;
+use shamir_sync::replication_seed::{DatabaseItem, LogicalValue, SettingItem, SettingKey};
 use tokio_util::sync::CancellationToken;
 
 use crate::logical_import::common::assert_no_leftovers;
@@ -13,6 +17,7 @@ use crate::logical_import::common::export_args;
 use crate::logical_import::common::export_now;
 use crate::logical_import::common::handcrafted_bytes;
 use crate::logical_import::common::handcrafted_bytes_for_database;
+use crate::logical_import::common::handcrafted_bytes_with;
 use crate::logical_import::common::handcrafted_records_bytes;
 use crate::logical_import::common::import_args;
 use crate::logical_import::common::import_args_as_db;
@@ -148,9 +153,20 @@ fn empty_existing_target_is_preserved_until_publish() {
     );
     let target = root.join("target");
     std::fs::create_dir(&target).unwrap();
+    // A data directory holds keys and verifiers: the published one is its
+    // owner's alone, whatever mode the empty target had.
+    #[cfg(unix)]
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(not(unix))]
     let before = std::fs::metadata(&target).unwrap().permissions();
     import_now(&import_args(&valid, &target), CancellationToken::new()).unwrap();
     assert!(target.join(".logical-import-receipt.json").exists());
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    #[cfg(not(unix))]
     assert_eq!(std::fs::metadata(&target).unwrap().permissions(), before);
 
     let empty_target = root.join("empty-target");
@@ -420,4 +436,60 @@ fn receipt_less_target_is_never_merged() {
     // The removed receipt is the test's only mutation; restore semantics by
     // confirming the directory was NOT republished over.
     assert!(!receipt.exists());
+}
+
+fn access_entry(key: SettingKey, owner: Option<&str>, mode: i64) -> SettingItem {
+    let owner = owner.map_or(LogicalValue::Null, |name| LogicalValue::Str(name.into()));
+    SettingItem {
+        key,
+        value: LogicalValue::Map(vec![
+            ("owner".into(), owner),
+            ("group".into(), LogicalValue::Null),
+            ("mode".into(), LogicalValue::Int(mode)),
+        ]),
+    }
+}
+
+/// An access setting the server could not restore as written is refused
+/// before anything is staged: none is dropped or altered silently.
+#[test]
+fn unrestorable_access_settings_are_refused_before_stage() {
+    let namespace = || access_entry(SettingKey::FunctionNamespaceMeta, None, 0o700);
+    let cases = [
+        (
+            "root owner without execute",
+            None,
+            vec![access_entry(SettingKey::RootMeta, Some("alice"), 0o600)],
+        ),
+        ("database group", Some("staff"), Vec::new()),
+        ("duplicate entry", None, vec![namespace(), namespace()]),
+        (
+            "mode beyond 7777",
+            None,
+            vec![access_entry(SettingKey::CompilerMeta, None, 0o10700)],
+        ),
+    ];
+    for (case, group, settings) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let database = DatabaseItem {
+            name: "app".into(),
+            owner: None,
+            group: group.map(String::from),
+            mode: 0o700,
+            settings,
+        };
+        let artifact = write_bytes(
+            &root.join("refused.mpack"),
+            &handcrafted_bytes_with(database, None),
+        );
+        let target = root.join("target");
+        let error =
+            import_now(&import_args(&artifact, &target), CancellationToken::new()).unwrap_err();
+        assert!(
+            matches!(error, LogicalImportError::Preflight(_)),
+            "{case}: {error}"
+        );
+        assert_no_leftovers(&root, &target);
+    }
 }

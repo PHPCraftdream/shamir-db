@@ -20,7 +20,7 @@ use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::session::{Session, SessionPermissions};
 
 use shamir_db::access::{principal64, principal64_from_username, Actor};
-use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
+use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, RepoInstance};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 
@@ -32,7 +32,9 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::{FieldId, OpSlot, ScopeTable};
 use shamir_query_types::wire::codec::wire_decode;
-use shamir_query_types::wire::repl::{ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER};
+use shamir_query_types::wire::repl::{
+    ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER, REPL_CAP_FOLLOWER_PREFIX,
+};
 use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use shamir_server_security::observability::StreamState;
 
@@ -836,4 +838,62 @@ async fn pull_records_leader_stream_metrics_for_authorized_repo() {
         snapshot.last_receipt_ns, 0,
         "bookmark advance gets an observation timestamp"
     );
+}
+
+/// `(account, follower id)` of every follower's hold in force, sorted.
+async fn followers_holding(instance: &RepoInstance) -> Vec<(String, String)> {
+    let holds = instance.journal_holds().await.unwrap();
+    let mut followers: Vec<(String, String)> = holds
+        .into_iter()
+        .filter_map(|hold| hold.follower)
+        .map(|follower| (follower.user, follower.follower_id))
+        .collect();
+    followers.sort();
+    followers
+}
+
+/// A journal hold belongs to the account that pulled and the follower it
+/// named: another account naming the same follower, or the same account's
+/// other follower, leaves it alone.
+#[tokio::test]
+async fn a_pull_changes_only_the_journal_hold_of_its_own_follower() {
+    let handler = build_handler().await;
+    write_rows(&handler, 3).await;
+    let instance = handler
+        .db()
+        .get_db("app")
+        .unwrap()
+        .get_repo("main")
+        .unwrap();
+    let owner = alice_replicator_session();
+    let other = Session::new(
+        [0xEF; 16],
+        "operator".into(),
+        SessionPermissions::new(true, false, vec![]),
+        TransportKind::Tcp,
+        BindingMode::TlsExporter,
+        [0u8; 32],
+        UnixNanos::now().as_u64(),
+    );
+    let pull = |follower: &str, from_version: u64| ReplRequest::Pull {
+        db: "app".into(),
+        repo: "main".into(),
+        from_version,
+        limit: 100,
+        wait_ms: None,
+        capabilities: Some(vec![format!("{REPL_CAP_FOLLOWER_PREFIX}{follower}@node")]),
+    };
+    let alice = |id: &str| ("alice".to_owned(), id.to_owned());
+
+    handler.handle_repl(&owner, pull("aa", 0)).await;
+    assert_eq!(followers_holding(&instance).await, [alice("aa")]);
+    handler.handle_repl(&other, pull("aa", 999)).await;
+    assert_eq!(followers_holding(&instance).await, [alice("aa")]);
+    handler.handle_repl(&owner, pull("bb", 1)).await;
+    assert_eq!(
+        followers_holding(&instance).await,
+        [alice("aa"), alice("bb")]
+    );
+    handler.handle_repl(&owner, pull("aa", 999)).await;
+    assert_eq!(followers_holding(&instance).await, [alice("bb")]);
 }

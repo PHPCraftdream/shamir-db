@@ -2,7 +2,28 @@ import { ShamirClient } from './core/client/client.js';
 
 import { NodePlatform } from './platform/node.js';
 import { NodeSessionPlatform } from './platform/session/native-platform.js';
-import type { ConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions } from './core/types/connection.js';
+import type { ConnectOptions, ConnectLocalOptions } from './core/types/connection.js';
+import type {
+  KeyLoginConnectOptions,
+  KeyLoginOpenOptions,
+  KeyLoginLocalOptions,
+  ReconnectOptions,
+  ReconnectSessionOptions,
+  ReconnectLocalOptions,
+  ReconnectState,
+} from './core/protocol/session/index.js';
+import { SessionHandle } from './session-wire/proof.js';
+import {
+  Ed25519Keypair,
+  Ed25519HolderSigner,
+  MacHolderSigner,
+  createEd25519HolderSigner,
+  createMacHolderSigner,
+  type Ed25519KeyHandle,
+  type HolderSigner,
+  type HolderKind,
+} from './session-wire/credential.js';
+import type { SessionGrant, ServerSessionFrame } from './session-wire/session.js';
 import { ShamirDbError } from './core/support/errors.js';
 
 /**
@@ -26,23 +47,63 @@ export async function connectLocal(opts: ConnectLocalOptions): Promise<ShamirCli
 }
 
 /**
- * Fast reconnection from Node.js using a resumption ticket from a previous
- * session. Skips the full SCRAM handshake.
+ * Primary login with an Ed25519 credential key
+ * (hello → challenge → proofs → grant) from Node.js.
  */
-export async function resume(opts: ResumeOptions): Promise<ShamirClient> {
-  return ShamirClient.resume(NodeSessionPlatform, opts);
+export async function connectWithKey(opts: KeyLoginConnectOptions): Promise<ShamirClient> {
+  return ShamirClient.connectWithKey(NodeSessionPlatform, opts);
 }
 
 /**
- * Fast reconnection over local IPC (Unix domain socket / Windows Named Pipe)
- * from Node.js using a resumption ticket from a previous session. Skips the
- * full SCRAM handshake; no server identity proof is exchanged (binding 0x00).
+ * Key login over local IPC (Unix domain socket / Windows Named Pipe).
  * Node-only: NOT exported from `browser.ts`.
  */
-export async function resumeLocal(opts: ResumeLocalOptions): Promise<ShamirClient> {
-  return ShamirClient.resumeLocal(NodePlatform, opts);
+export async function connectLocalWithKey(opts: KeyLoginLocalOptions): Promise<ShamirClient> {
+  return ShamirClient.connectWithKey(NodePlatform, opts);
 }
 
+/**
+ * Reconnect with the in-memory session state of a live `ShamirClient`
+ * (`reconnectState()`: handle, holder, server pin). No resumption
+ * tickets exist; a lost or rejected reconnect surfaces as
+ * `ReconnectRequiredError` — primary login required, never an automatic
+ * fallback.
+ */
+export async function reconnect(opts: ReconnectOptions): Promise<ShamirClient> {
+  return ShamirClient.reconnect(NodeSessionPlatform, opts);
+}
+
+/**
+ * Reconnect over local IPC (Unix domain socket / Windows Named Pipe) using
+ * the in-memory session handle + holder. Node-only: NOT exported from
+ * `browser.ts`.
+ */
+export async function reconnectLocal(opts: ReconnectLocalOptions): Promise<ShamirClient> {
+  return ShamirClient.reconnectLocal(NodePlatform, opts);
+}
+
+export * from './core/protocol/rest/index.js';
+export { SessionHandle };
+export {
+  Ed25519Keypair,
+  Ed25519HolderSigner,
+  MacHolderSigner,
+  createEd25519HolderSigner,
+  createMacHolderSigner,
+};
+export type {
+  Ed25519KeyHandle,
+  HolderSigner,
+  HolderKind,
+  SessionGrant,
+  ServerSessionFrame,
+  KeyLoginConnectOptions,
+  KeyLoginOpenOptions,
+  KeyLoginLocalOptions,
+  ReconnectOptions,
+  ReconnectSessionOptions,
+  ReconnectState,
+};
 export { VisibilityError } from './core/visibility/errors.js';
 export type { TransactionResult, TransactionOptions } from './core/visibility/types.js';
 export {
@@ -63,27 +124,48 @@ export {
   ShamirDbError,
   ShamirTimeoutError,
   ServerIdentityChangedError,
+  UnknownServerError,
+  PasswordChangedError,
+  LoggedOutError,
   ChallengeLayoutError,
   HandshakeVersionMismatchError,
+  LoginRefusedError,
+  SessionAuthError,
+  ReconnectRequiredError,
+  ConnectionLostError,
+  ShamirServerError,
+  ShamirAbortError,
+  isOutcomeUnknown,
+  RestConfigError,
+  RestNonceReuseError,
+  RestHttpError,
+  RestNotSentError,
+  RestUnknownOutcomeError,
   isRetryableCode,
   isVersionConflict,
   faultCodeClientAction,
   isCursorHandleLost,
   RETRYABLE_ERROR_CODES,
 } from './core/support/errors.js';
-export type { FaultClientAction } from './core/support/errors.js';
+export type { FaultClientAction, FieldFault, PendingRotation } from './core/support/errors.js';
+export type { CallOptions } from './core/client/client.js';
+export type { RotationInProgress } from './core/protocol/protocol.js';
+// The client signs gated operations itself (`client.signOp`); these are for special cases.
+export { canonicalBatchOp, canonicalDbRequest } from './core/protocol/hmac.js';
+export type { BatchCanonicalOp, DbCanonicalOp } from './core/protocol/hmac.js';
 export type {
   TxOpened,
   ScramUserCreated,
   SuperuserSet,
   ReplicatorSet,
+  LogoutOptions,
 } from './core/client/client.js';
 export { SubscriptionRouter } from './core/client/subscription-router.js';
 export type { SubscriptionEvent } from './core/client/subscription-router.js';
 export { SubscriptionHandle } from './core/client/subscription-handle.js';
 export { CursorIterator } from './core/client/cursor-iterator.js';
-export type { ResumeOptions, ResumeLocalOptions, ConnectLocalOptions };
-export type { Db, Tx } from './core/client/db.js';
+export type { ConnectLocalOptions };
+export { Db, Tx } from './core/client/db.js';
 export * from './core/builders/index.js';
 export * from './core/builders/admin/schema-migration/index.js';
 export * from './core/builders/admin/activity/index.js';

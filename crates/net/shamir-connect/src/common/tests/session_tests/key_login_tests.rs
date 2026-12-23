@@ -8,9 +8,9 @@ use crate::common::handle::{SessionHandle, SessionIdentity};
 use crate::common::key_login::{
     build_key_login_challenge_transcript, build_key_login_credential_proof_transcript,
     build_key_login_hello_transcript, build_key_login_receipt_transcript,
-    build_key_login_session_key_transcript, verify_key_login_receipt, KeyLoginChallenge,
-    KeyLoginClientProofs, KeyLoginContext, KeyLoginHello, KEY_LOGIN_CHALLENGE_ID_BYTES,
-    KEY_LOGIN_CHALLENGE_TTL_NS,
+    build_key_login_session_key_transcript, canonical_authority, verify_key_login_receipt,
+    KeyLoginChallenge, KeyLoginClientProofs, KeyLoginContext, KeyLoginHello,
+    KEY_LOGIN_CHALLENGE_ID_BYTES, KEY_LOGIN_CHALLENGE_TTL_NS,
 };
 use crate::common::time::ns;
 use crate::common::transcript::SessionBindingProfile;
@@ -418,4 +418,15 @@ fn debug_outputs_redact_key_login_secrets() {
     assert!(!proofs_debug.contains("abab"));
     assert!(!proofs_debug.contains("205, 205"));
     assert!(!proofs_debug.contains("171, 171"));
+}
+
+#[test]
+fn canonical_authority_lowercases_and_brackets_ipv6() {
+    assert_eq!(
+        canonical_authority("DB.Example.com", 7331),
+        "db.example.com:7331"
+    );
+    assert_eq!(canonical_authority("127.0.0.1", 1), "127.0.0.1:1");
+    assert_eq!(canonical_authority("::1", 443), "[::1]:443");
+    assert_eq!(canonical_authority("[FE80::1]", 443), "[fe80::1]:443");
 }

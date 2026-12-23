@@ -9,7 +9,7 @@ use crate::ddl::metric::Metric;
 use crate::ddl::quantization::Quantization;
 use crate::ddl::tokenizer::Tokenizer;
 use crate::ddl::IndexSpec;
-use crate::dict::{self, FieldResolver};
+use crate::dict::{self, require_detached, FieldResolver};
 
 /// Create an index on a table. Returns a builder for the many optional
 /// knobs (unique, sorted, FTS, vector, functional).
@@ -741,7 +741,13 @@ impl CreateIndex {
 
     /// Finalize into a [`BatchOp`], resolving the textual field paths
     /// through `scope` (FK1 row 11: `fields`/`include` are `[P…]`).
+    ///
+    /// Like every terminal here it refuses a scope that declares a repository,
+    /// which the bare op would lose: use
+    /// [`Batch::try_create_index`](crate::batch::Batch::try_create_index) or
+    /// [`Batch::try_create_index_with`](crate::batch::Batch::try_create_index_with).
     pub fn build(self, scope: &dyn FieldResolver) -> Result<BatchOp, CreateIndexBuildError> {
+        require_detached(scope)?;
         let mut fields = Vec::with_capacity(self.fields.len());
         for path in &self.fields {
             fields.push(dict::id_path(scope, path.clone())?);
@@ -902,4 +908,4 @@ impl TryFrom<&CreateIndex> for IndexSpec {
 // Note: no `From<CreateIndex> for BatchOp` / `IntoBatchOp for CreateIndex`
 // impls — building a `BatchOp` requires a dictionary scope (`build(scope)`),
 // which these infallible conversions cannot supply. Use `build(scope)` or
-// `try_build(scope)` at the call site.
+// `try_build(scope)` at the call site, or a `Batch::try_create_index*` entry.

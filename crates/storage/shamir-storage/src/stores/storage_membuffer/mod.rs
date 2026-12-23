@@ -72,10 +72,12 @@
 //! uses the same tagged value type.
 
 mod core;
+mod read_cache;
 mod revision;
 mod store_impl;
 
 pub use core::{MemBufferConfig, MemBufferStore};
+pub use read_cache::ReadCacheStore;
 
 #[cfg(test)]
 pub(crate) use core::FillPauseHook;

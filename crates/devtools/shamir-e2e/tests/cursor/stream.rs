@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
-use shamir_client::builder::dict::FieldResolver;
+use shamir_client::builder::dict::{Detached, FieldResolver};
 use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
@@ -64,6 +64,7 @@ fn make_config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -170,7 +171,7 @@ async fn stream_cursor_paginates_all_rows_in_order() {
 
     let scope = crate::util::scope_table(&client, "prod", "main");
     let query = Query::from("items")
-        .with_scope(dict.clone())
+        .with_scope(Rc::new(Detached(dict.clone())))
         .order_by_asc("qty")
         .build()
         .expect("query build");
@@ -205,7 +206,7 @@ async fn stream_cursor_surfaces_asof_rejection_as_db_error() {
     let dict = crate::util::field_dict(&client, "prod", "main", &["sku", "qty"]).await;
 
     let mut query = Query::from("items")
-        .with_scope(dict.clone())
+        .with_scope(Rc::new(Detached(dict.clone())))
         .order_by_asc("qty")
         .build()
         .expect("query build");
@@ -245,7 +246,7 @@ async fn stream_cursor_empty_result_set_yields_no_items() {
 
     let scope = crate::util::scope_table(&client, "prod", "main");
     let query = Query::from("items")
-        .with_scope(dict.clone())
+        .with_scope(Rc::new(Detached(dict.clone())))
         .where_gt("qty", 1000_i64)
         .order_by_asc("qty")
         .build()

@@ -210,6 +210,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
         password: ADMIN_PASSWORD,
         tls: { rejectUnauthorized: false },
         origin: ORIGIN,
+        acceptNewHost: true,
       }));
     }, 60_000);
 

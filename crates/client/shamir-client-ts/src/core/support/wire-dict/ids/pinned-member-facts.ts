@@ -207,29 +207,6 @@ export const HAND_WRITTEN_DENY_UNKNOWN_STRUCT_ORACLE_SEEDS: ReadonlySet<string> 
   'CreateIndexOp',
 ]);
 
-/**
- * Round numeric-fkts27: the artifact-refusal serde pair on the function /
- * validator `source`/`wasm` members (function_ops.rs 11-32,
- * validator_ops.rs 8-29). On the numeric wire path a PRESENT artifact is
- * refused — the Rust `*_artifact_refusal` pair raises the custom error
- * "function/validator source and module artifacts are not admitted on the
- * network" — and the member is admitted ONLY absent (the `None`). The
- * `serialize_with` half refuses the write; the `deserialize_with` half is
- * the decode refusal (`WireStrictError` class `decode`, the exact oracle
- * of the shared `*-network-refused` reject vectors). Any other member key
- * or any other hook value fails closed in `memberTag` and its mirrors.
- */
-export const ARTIFACT_REFUSAL_SERIALIZE_WITH = 'serialize_artifact_refusal';
-export const ARTIFACT_REFUSAL_DESERIALIZE_WITH = 'deserialize_artifact_refusal';
-export const ARTIFACT_REFUSAL_MEMBER_KEYS: ReadonlySet<string> = new Set([
-  'CreateFunctionOp.source',
-  'CreateFunctionOp.wasm',
-  'CheckFunctionSpec.source',
-  'CheckFunctionSpec.wasm',
-  'CreateValidatorOp.source',
-  'CreateValidatorOp.wasm',
-]);
-
 /** Round numeric-fktsgen (task #2331): the CLOSED hand-written ext-enum seeds
  * whose numeric wire grammar is the plain externally tagged table grammar
  * (the refreshed snapshot marks them hand_written because the Rust impl checks

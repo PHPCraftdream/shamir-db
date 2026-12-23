@@ -34,11 +34,11 @@ use tokio_tungstenite::{Connector, MaybeTlsStream};
 use zeroize::Zeroizing;
 
 use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
-use shamir_scram_test_support::decode_auth_ok;
+use shamir_scram_test_support::{decode_auth_ok, Activation, Binding};
 
 use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
@@ -105,6 +105,7 @@ fn make_test_config(temp: &TempDir) -> Config {
             path: Some("/shamir/v1".to_string()),
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -251,8 +252,8 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
         identity_sig: id_sig,
         session_id,
         expires_at_ns: ok_wire.expires_at_ns,
-        resumption_ticket: Some(ok_wire.resumption_ticket.clone()),
-        resumption_expires_at_ns: Some(ok_wire.resumption_expires_at_ns),
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
     };
@@ -263,6 +264,28 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
         .expect("process auth_ok");
     assert_eq!(success.session_id, session_id);
     assert!(pinned.lock().unwrap().is_some(), "TOFU pin captured");
+
+    // activation exchange
+    let activation = Activation::new(
+        &derived.client_key,
+        &am,
+        session_id,
+        Binding {
+            transport: TransportKind::WebSocket,
+            mode: BindingMode::TlsExporter,
+            exporter,
+        },
+    );
+    ws_recv_into(&mut ws, MAX_WS_FRAME_SIZE, &mut buf)
+        .await
+        .expect("read activation challenge");
+    ws_send(&mut ws, &activation.confirm(&buf))
+        .await
+        .expect("send activation confirm");
+    ws_recv_into(&mut ws, MAX_WS_FRAME_SIZE, &mut buf)
+        .await
+        .expect("read activation grant");
+    let session = activation.grant(&buf);
 
     // ----- Batch A: create the table (admin op) -----
     // create_table and insert can NOT live in the same batch because the
@@ -276,14 +299,12 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
         db: "default".into(),
         batch: mk_batch.build(),
     };
-    let env_a = RequestEnvelope::new(
-        session_id,
-        Some(41),
+    let env_a = session.request_at(
+        0,
+        41,
         shamir_query_types::wire::codec::wire_encode(&req_a).unwrap(),
     );
-    ws_send(&mut ws, &env_a.to_msgpack().unwrap())
-        .await
-        .expect("send mk");
+    ws_send(&mut ws, &env_a).await.expect("send mk");
     ws_recv_into(&mut ws, MAX_WS_FRAME_SIZE, &mut buf)
         .await
         .expect("read mk");
@@ -332,14 +353,12 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
         db: "default".into(),
         batch: ins,
     };
-    let env_b = RequestEnvelope::new(
-        session_id,
-        Some(42),
+    let env_b = session.request_at(
+        1,
+        42,
         shamir_query_types::wire::codec::wire_encode(&req_b).unwrap(),
     );
-    ws_send(&mut ws, &env_b.to_msgpack().unwrap())
-        .await
-        .expect("send ins");
+    ws_send(&mut ws, &env_b).await.expect("send ins");
     ws_recv_into(&mut ws, MAX_WS_FRAME_SIZE, &mut buf)
         .await
         .expect("read ins");
@@ -353,26 +372,24 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
 
     let mut rd_batch = shamir_query_builder::batch::Batch::new();
     rd_batch.id(3);
-    rd_batch.query(
-        "rd",
-        shamir_query_builder::Query::from("ws_items")
-            .build()
-            .expect("query build"),
-    );
+    rd_batch
+        .try_query(
+            "rd",
+            shamir_query_builder::Query::from("ws_items").with_scope(dict.clone()),
+        )
+        .expect("query build");
     let rd = rd_batch.build();
     let req_c = DbRequest::Execute {
         query_version: shamir_server::version::CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
         batch: rd,
     };
-    let env_c = RequestEnvelope::new(
-        session_id,
-        Some(43),
+    let env_c = session.request_at(
+        2,
+        43,
         shamir_query_types::wire::codec::wire_encode(&req_c).unwrap(),
     );
-    ws_send(&mut ws, &env_c.to_msgpack().unwrap())
-        .await
-        .expect("send rd");
+    ws_send(&mut ws, &env_c).await.expect("send rd");
     ws_recv_into(&mut ws, MAX_WS_FRAME_SIZE, &mut buf)
         .await
         .expect("read rd");

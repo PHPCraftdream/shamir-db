@@ -90,9 +90,8 @@ module.exports = async function ({ client, fixtures, test, assert, assertEq, ass
   });
 
   // Grant-only subscription leg through the REAL addon boundary — no push
-  // iterator, no stream consumption. The addon has no numeric dial and no
-  // JS push support; this pins only the named grant/unsubscribe round trip
-  // of `client.execute(db, Batch …build())`.
+  // iterator, no stream consumption: the grant/unsubscribe round trip of
+  // `client.execute(db, Batch …build())`.
   test('grant-only subscription leg: named grant by alias, no fabricated records', async () => {
     let subId;
     try {
@@ -112,7 +111,8 @@ module.exports = async function ({ client, fixtures, test, assert, assertEq, ass
       assertEq(grant.sourcesCount, 1);
       assertEq(typeof grant.sub, 'number', 'granted sub id is a safe number');
       assert(grant.error === undefined, 'granted alias carries no error text');
-      assertEq(resp.results.rd.records.length, 2, 'independent read unaffected');
+      // The two seeded users and the one `return_all=false` upserted.
+      assertEq(resp.results.rd.records.length, 3, 'independent read unaffected');
       subId = grant.sub;
 
       const off = await client.execute(

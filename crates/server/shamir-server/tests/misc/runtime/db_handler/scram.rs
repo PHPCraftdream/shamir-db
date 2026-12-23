@@ -110,7 +110,7 @@ async fn create_scram_user_denied_for_non_superuser() {
     match res {
         DbResponse::Error { fault } => {
             let (code, _message) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "access_denied")
+            assert_eq!(code, "permission_denied")
         }
         other => panic!("expected permission_denied, got {:?}", other),
     }
@@ -210,7 +210,7 @@ async fn create_scram_user_success_then_duplicate() {
     match res2 {
         DbResponse::Error { fault } => {
             let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "user_exists")
         }
         other => panic!("expected user_exists, got {:?}", other),
     }

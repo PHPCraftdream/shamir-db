@@ -26,6 +26,7 @@ use shamir_db::{ShamirDb, SystemStoreConfig};
 
 use crate::byte_budget::ByteBudget;
 use crate::db_handler::config::{NodeMode, QueryLimitsCap};
+use crate::db_handler::declare_live_scopes;
 use crate::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 use shamir_query_builder::batch::Batch;
@@ -199,7 +200,7 @@ fn follower_all_scope_follows_the_permission_split() {
 
         assert!(matches!(
             call(&handler, &alice, &list_req(ActivityScope::All)).await,
-            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::AccessDenied
+            DbResponse::Error { ref fault } if fault.code == shamir_query_types::wire::WireFaultCode::PermissionDenied
         ));
     });
 }
@@ -253,10 +254,12 @@ fn follower_allows_unsigned_cancel_request() {
         batch
             .try_query("read", Query::with_repo("main", "items"))
             .expect("query registers");
+        let mut batch = batch.build();
+        declare_live_scopes(handler.db(), "app", &mut batch).await;
         let req = DbRequest::Execute {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: "app".into(),
-            batch: batch.build(),
+            batch,
         };
         // The live read owns Alice's only slot and parks on the held budget.
         let mut target = Box::pin(call(&handler, &alice, &req));

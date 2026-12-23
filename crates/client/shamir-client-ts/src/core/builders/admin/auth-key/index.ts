@@ -7,6 +7,7 @@
  */
 
 export type {
+  ActiveKeysChoice,
   AddAuthKeyOp,
   AuthKeyAddOptions,
   AuthKeyAdminOp,
@@ -42,4 +43,8 @@ export {
 
 export { AuthKeyProtocolError } from './decode.js';
 
-export { assertEd25519PublicKey, assertEd25519Signature } from './wire.js';
+export {
+  assertEd25519PublicKey,
+  assertEd25519Signature,
+  buildAuthKeyEnrollmentTranscript,
+} from './wire.js';

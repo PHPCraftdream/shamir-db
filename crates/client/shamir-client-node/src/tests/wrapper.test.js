@@ -8,23 +8,44 @@ const { encode } = codec;
 let decodedInputs = [];
 
 // These are codec-boundary responses, not examples of query construction.
+// `execute` is covered by execute.test.js.
 let response;
-let requestBytes;
 let nativeCalls = [];
+let nativeFailure;
+let restFailure;
+const restSession = {
+  async ping() { if (restFailure) throw new Error(restFailure); },
+};
 class NativeClient {
   static async connectWs(o) { nativeCalls.push(['connectWs', o]); return new NativeClient(); }
-  static async connectPlain(o) { nativeCalls.push(['connectPlain', o]); return new NativeClient(); }
+  static async connectPlain(o) {
+    nativeCalls.push(['connectPlain', o]);
+    if (nativeFailure) throw new Error(nativeFailure);
+    return new NativeClient();
+  }
   static async connectLocal(o) { nativeCalls.push(['connectLocal', o]); return new NativeClient(); }
-  static async resume(o) { nativeCalls.push(['resume', o]); return new NativeClient(); }
-  static async resumeWs(o) { nativeCalls.push(['resumeWs', o]); return new NativeClient(); }
   static async connectWsBrowser(o) { nativeCalls.push(['connectWsBrowser', o]); return new NativeClient(); }
-  static async resumeWsBrowser(o) { nativeCalls.push(['resumeWsBrowser', o]); return new NativeClient(); }
-  static async resumePlain(o) { nativeCalls.push(['resumePlain', o]); return new NativeClient(); }
-  static async resumeLocal(o) { nativeCalls.push(['resumeLocal', o]); return new NativeClient(); }
+  static async connectKey(o) { nativeCalls.push(['connectKey', o]); return new NativeClient(); }
+  static async connectKeyWs(o) { nativeCalls.push(['connectKeyWs', o]); return new NativeClient(); }
+  static async connectKeyPlain(o) { nativeCalls.push(['connectKeyPlain', o]); return new NativeClient(); }
+  static async connectKeyLocal(o) { nativeCalls.push(['connectKeyLocal', o]); return new NativeClient(); }
+  static async connectKeyWsBrowser(o) { nativeCalls.push(['connectKeyWsBrowser', o]); return new NativeClient(); }
+  async reconnectWsBrowser(o) { nativeCalls.push(['reconnectWsBrowser', o]); return new NativeClient(); }
+  async setSuperuser(...args) { nativeCalls.push(['setSuperuser', args]); return response; }
+  async cancelTx(...args) { nativeCalls.push(['cancelTx', args]); return response; }
+  async reconnect(o) { nativeCalls.push(['reconnect', o]); return new NativeClient(); }
+  async reconnectWs(o) { nativeCalls.push(['reconnectWs', o]); return new NativeClient(); }
+  async reconnectPlain(o) { nativeCalls.push(['reconnectPlain', o]); return new NativeClient(); }
+  async reconnectLocal(o) { nativeCalls.push(['reconnectLocal', o]); return new NativeClient(); }
   async createScramUser() { return response; }
+  async execute() { return response; }
   async repl() { return response; }
   async setReplicator() { return response; }
-  async execute(db, bytes) { requestBytes = bytes; return response; }
+  async logout(...args) { nativeCalls.push(['logout', args]); return response; }
+  async kickSessions(...args) { nativeCalls.push(['kickSessions', args]); return response; }
+  async ping() { if (nativeFailure) throw new Error(nativeFailure); }
+  async openRestSession(...args) { nativeCalls.push(['openRestSession', ...args]); return restSession; }
+  async changePassword(...args) { nativeCalls.push(['changePassword', args]); return response; }
 }
 
 const load = Module._load;
@@ -67,7 +88,7 @@ test('raw response methods preserve successes and throw typed errors', async () 
   }
 });
 
-test('raw successes are not decoded and execute decodes the original Buffer', async () => {
+test('raw successes are not decoded', async () => {
   const client = new wrapper.ShamirClient();
   decodedInputs = [];
   response = Buffer.from(encode({ repl_kind: 'events', events: new Uint8Array([1, 2]) }));
@@ -75,112 +96,14 @@ test('raw successes are not decoded and execute decodes the original Buffer', as
   response = Buffer.alloc(16, 7);
   assert.strictEqual(await client.createScramUser('u', 'p', []), response);
   assert.equal(decodedInputs.length, 0);
-  response = Buffer.from(encode({ result: 3 }));
-  await client.execute('db', {});
-  assert.strictEqual(decodedInputs[0], response);
-});
-
-test('independent int64 and uint64 fixtures round trip without rounding', async () => {
-  const client = new wrapper.ShamirClient();
-  const fixtures = [
-    ['d3 00 20 00 00 00 00 00 01', 9007199254740993n],
-    ['d3 ff df ff ff ff ff ff ff', -9007199254740993n],
-    ['d3 80 00 00 00 00 00 00 00', -(1n << 63n)],
-    ['d3 7f ff ff ff ff ff ff ff', (1n << 63n) - 1n],
-    ['d3 00 00 00 00 00 00 00 00', 0],
-    ['cf 00 00 00 00 00 00 00 00', 0],
-    ['cf 00 1f ff ff ff ff ff ff', Number.MAX_SAFE_INTEGER],
-    ['d3 ff e0 00 00 00 00 00 01', Number.MIN_SAFE_INTEGER],
-    ['cf 80 00 00 00 00 00 00 00', 1n << 63n],
-    ['cf ff ff ff ff ff ff ff ff', (1n << 64n) - 1n],
-    ['d3 ff ff ff ff ff ff ff ff', -1],
-  ];
-  for (const [hex, expected] of fixtures) {
-    response = Buffer.from(hex.replaceAll(' ', ''), 'hex');
-    const decoded = await client.execute('db', {});
-    assert.equal(decoded, expected);
-    await client.execute('db', BigInt(expected));
-    assert.equal(codec.decode(requestBytes, { useBigInt64: true }), BigInt(expected));
-  }
-});
-
-test('wide safe numbers use integer markers; nested binary and floats survive', async () => {
-  const client = new wrapper.ShamirClient();
-  response = Buffer.from('81a17694cf0000000100000000d3ffffffff7fffffffc402cfffcb3ff8000000000000', 'hex');
-  const nested = await client.execute('db', {});
-  assert.deepEqual(nested.v.slice(0, 2), [4294967296, -2147483649]);
-  assert.deepEqual([...nested.v[2]], [0xcf, 0xff]);
-  assert.equal(nested.v[3], 1.5);
-  response = Buffer.from([0xc0]);
-  await client.execute('db', [4294967296, -2147483649, 1.5, 'x', new Uint8Array([0xcf, 0xff]), Buffer.from([0xd3, 0])]);
-  assert.equal(requestBytes[1], 0xcf);
-  assert.equal(requestBytes[10], 0xd3);
-  const decoded = codec.decode(requestBytes, { useBigInt64: true });
-  assert.deepEqual(decoded.slice(0, 4), [4294967296n, -2147483649n, 1.5, 'x']);
-  assert.deepEqual([...decoded[4]], [0xcf, 0xff]);
-  assert.deepEqual([...decoded[5]], [0xd3, 0]);
-});
-
-test('unsafe Numbers and out-of-range BigInts are rejected before native execute', async () => {
-  const client = new wrapper.ShamirClient();
-  for (const value of [Number.MAX_SAFE_INTEGER + 1, Number.MIN_SAFE_INTEGER - 1,
-    -(1n << 63n) - 1n, 1n << 64n]) {
-    requestBytes = undefined;
-    await assert.rejects(() => client.execute('db', { nested: [value] }), RangeError);
-    assert.equal(requestBytes, undefined);
-  }
-});
-
-test('documented actual TS builder executes through the Node wrapper', async () => {
-  response = Buffer.from('81a27631cf0020000000000001', 'hex');
-  const example = require('../../node_modules/.builder-test/shamir-client-node/src/tests/builder-example.js');
-  const result = await example.builderExample(new wrapper.ShamirClient());
-  assert.deepEqual(result, { v1: 9007199254740993n });
-  const sent = codec.decode(requestBytes, { useBigInt64: true });
-  assert.equal(sent.id, 'rw');
-  assert.equal(sent.queries.rd.from, 'items');
-  assert.equal(sent.queries.rd.temporal.at.version, 4294967296n);
-  assert.notEqual(requestBytes.indexOf(Buffer.from('cf0000000100000000', 'hex')), -1);
-});
-
-test('execute preserves the captured named FFI response Buffer and request shape', async () => {
-  const client = new wrapper.ShamirClient();
-  const capturedNamedResponse = Buffer.from(
-    '84a26964a171a7726573756c747381a4726f777381a77265636f7264739182a2696429a56c6162656ca66c6567616379ae657865637574696f6e5f706c616e9191a4726f7773d911657865637574696f6e5f74696d655f757307',
-    'hex',
-  );
-  response = capturedNamedResponse;
-  decodedInputs = [];
-  const batch = { id: 'q', queries: { rows: { from: 'items' } } };
-  const decoded = await client.execute('db', batch);
-  assert.ok(Buffer.isBuffer(requestBytes), 'execute crosses the native boundary as a Buffer');
-  assert.deepEqual(codec.decode(requestBytes), batch, 'the FFI Buffer retains named request fields');
-  assert.equal(
-    decodedInputs.at(-1),
-    capturedNamedResponse,
-    'execute decodes the same named reply Buffer',
-  );
-  assert.deepEqual(decoded, {
-    id: 'q',
-    results: { rows: { records: [{ id: 41, label: 'legacy' }] } },
-    execution_plan: [['rows']],
-    execution_time_us: 7,
-  });
-  assert.strictEqual(response, capturedNamedResponse, 'named legacy response bytes are unchanged');
-});
-
-test('execute decodes typed errors and ordinary success', async () => {
-  const client = new wrapper.ShamirClient();
-  response = Buffer.from(encode({ result: 3 }));
-  assert.deepEqual(await client.execute('db', {}), { result: 3 });
-  response = Buffer.from(encode({ 14: { 0: 6 } }));
-  await assert.rejects(() => client.execute('db', {}), error =>
-    error instanceof wrapper.ShamirDbError && error.code === 'validation');
 });
 
 const SECRET = 'S3CR3T-distinct-value';
 const SECRET_BYTES = Buffer.from(SECRET);
 const PIN = Buffer.alloc(32, 1);
+// 32-byte seed that spells the secret marker, so a leak is recognisable.
+const SEED = Buffer.concat([SECRET_BYTES, Buffer.alloc(32 - SECRET_BYTES.length, 7)]);
+const KEY = { username: 'u', kid: 'k', privateKey: SEED, trustedPin: PIN };
 // DbResponse::Error with numeric-key markers: {14: {0: faultCode, ...}}, as the Rust encoder emits them.
 const errorBuf = (code, extra = {}) => {
   const members = { 0: code, ...extra };
@@ -189,17 +112,27 @@ const errorBuf = (code, extra = {}) => {
     Buffer.from([Number(k), members[k]])));
   return Buffer.concat([Buffer.from([0x81, 0x0e, 0x80 + faultKeys.length]), fault]);
 };
+test('a nesting refusal keeps its limit and is not retryable', async () => {
+  response = errorBuf(85, { 9: 64 });
+  const batch = { id: 'n', queries: {} };
+  for (const call of [() => new wrapper.ShamirClient().repl(Buffer.alloc(0)),
+    () => new wrapper.ShamirClient().execute('db', batch)]) {
+    await assert.rejects(call, error =>
+      error instanceof wrapper.ShamirDbError && error.code === 'nesting_too_deep' &&
+      error.retryable === false && error.detail.includes('limit=64'));
+  }
+});
 test('new statics return wrapped instances and forward options', async () => {
   const opts = {
     connectWs: { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET },
     connectPlain: { host: '127.0.0.1', port: 1, username: 'u', password: SECRET },
     connectLocal: { addr: '/tmp/s', username: 'u', password: SECRET },
-    resume: { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: PIN },
-    resumeWs: { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: PIN },
     connectWsBrowser: { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', username: 'u', password: SECRET },
-    resumeWsBrowser: { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: SECRET_BYTES, trustedPin: PIN },
-    resumePlain: { host: '127.0.0.1', port: 1, ticket: SECRET_BYTES, trustedPin: PIN },
-    resumeLocal: { addr: '/tmp/s', ticket: SECRET_BYTES, trustedPin: PIN },
+    connectKey: { ...KEY, host: 'h', port: 1, serverName: 's', authority: 'h:1' },
+    connectKeyWs: { ...KEY, host: 'h', port: 1, serverName: 's', authority: 'h:1' },
+    connectKeyPlain: { ...KEY, host: '127.0.0.1', port: 1 },
+    connectKeyLocal: { ...KEY, addr: '/tmp/s' },
+    connectKeyWsBrowser: { ...KEY, host: 'h', port: 1, serverName: 's', origin: 'https://app.test' },
   };
   for (const [name, o] of Object.entries(opts)) {
     nativeCalls = [];
@@ -212,9 +145,16 @@ test('new statics return wrapped instances and forward options', async () => {
 
 test('validation rejects with TypeError, leaks no secret, skips native', async () => {
   const cases = [
-    ['resume', { host: 'h', port: 1, serverName: 's', ticket: Buffer.alloc(0), trustedPin: PIN }],
-    ['resume', { host: 'h', port: 1, serverName: 's', ticket: SECRET, trustedPin: PIN }],
-    ['resumeWs', { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: SECRET_BYTES }],
+    ['connectKey', { ...KEY, privateKey: SECRET_BYTES, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
+    ['connectKey', { ...KEY, privateKey: SECRET, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
+    ['connectKey', { ...KEY, trustedPin: undefined, host: 'h', port: 1, serverName: 's', authority: 'h:1' }],
+    ['connectKeyWs', { ...KEY, host: 'h', port: 1, serverName: 's', authority: 5 }],
+    ['connectKeyWs', { ...KEY, host: 'h', port: 1, authority: 'h:1' }],
+    ['connectKeyPlain', { ...KEY, kid: 5, host: 'h', port: 1, authority: 'h:1' }],
+    ['connectKeyLocal', { ...KEY, addr: 5 }],
+    ['connectKeyLocal', { ...KEY, addr: '/tmp/s', authority: 5 }],
+    ['connectKeyWsBrowser', { ...KEY, host: 'h', port: 1, serverName: 's' }],
+    ['connectKeyWsBrowser', { ...KEY, host: 'h', port: 1, serverName: 's', origin: 'https://app.test', caPem: 7 }],
     ['connectPlain', { host: '127.0.0.1', port: 1, username: 'u', password: 5 }],
     ['connectPlain', { host: '127.0.0.1', port: 1, username: 'u', password: SECRET, trustedPin: SECRET_BYTES }],
     ['connectLocal', { addr: 5, username: 'u', password: SECRET }],
@@ -222,12 +162,6 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
     ['connectWsBrowser', { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET }],
     ['connectWsBrowser', { host: 'h', port: 1, serverName: 's', origin: 42, username: 'u', password: SECRET }],
     ['connectWsBrowser', { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', username: 'u', password: SECRET, caPem: 7 }],
-    ['resumeWsBrowser', { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: Buffer.alloc(0), trustedPin: PIN }],
-    ['resumeWsBrowser', { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }],
-    ['resumePlain', { host: 'h', port: 1, ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }],
-    ['resumePlain', { host: 5, port: 1, ticket: SECRET_BYTES, trustedPin: PIN }],
-    ['resumeLocal', { addr: 5, ticket: SECRET_BYTES, trustedPin: PIN }],
-    ['resumeLocal', { addr: '/tmp/s', ticket: SECRET, trustedPin: PIN }],
   ];
   for (const [name, o] of cases) {
     nativeCalls = [];
@@ -238,27 +172,258 @@ test('validation rejects with TypeError, leaks no secret, skips native', async (
     });
     assert.equal(nativeCalls.length, 0);
   }
-  await assert.rejects(() => wrapper.ShamirClient.resume(
-    { host: 'h', port: 1, serverName: 's', ticket: Buffer.alloc(0), trustedPin: PIN }),
-  { message: 'ticket must be a non-empty Buffer' });
-  await assert.rejects(() => wrapper.ShamirClient.resume(
-    { host: 'h', port: 1, serverName: 's', ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }),
+  await assert.rejects(() => wrapper.ShamirClient.connectKey(
+    { ...KEY, privateKey: Buffer.alloc(31), host: 'h', port: 1, serverName: 's', authority: 'h:1' }),
+  { message: 'privateKey must be 32 bytes' });
+  await assert.rejects(() => wrapper.ShamirClient.connectKeyLocal(
+    { ...KEY, trustedPin: Buffer.alloc(31), addr: '/tmp/s' }),
   { message: 'trustedPin must be 32 bytes' });
   await assert.rejects(() => wrapper.ShamirClient.connectWsBrowser(
     { host: 'h', port: 1, serverName: 's', username: 'u', password: SECRET }),
   { message: 'origin must be a string' });
-  await assert.rejects(() => wrapper.ShamirClient.resumeWsBrowser(
-    { host: 'h', port: 1, serverName: 's', origin: 'https://app.test', ticket: SECRET_BYTES, trustedPin: Buffer.alloc(31) }),
-  { message: 'trustedPin must be 32 bytes' });
-  await assert.rejects(() => wrapper.ShamirClient.resumePlain(
-    { host: 'h', port: 1, ticket: Buffer.alloc(0), trustedPin: PIN }),
-  { message: 'ticket must be a non-empty Buffer' });
-  await assert.rejects(() => wrapper.ShamirClient.resumeLocal(
-    { addr: '/tmp/s', ticket: Buffer.alloc(0), trustedPin: PIN }),
-  { message: 'ticket must be a non-empty Buffer' });
+});
+
+test('reconnect methods validate, forward options and return wrapped instances', async () => {
+  const good = {
+    reconnect: { host: 'h', port: 1, serverName: 's' },
+    reconnectWs: { host: 'h', port: 1, serverName: 's' },
+    reconnectPlain: { host: '127.0.0.1', port: 1 },
+    reconnectLocal: { addr: '/tmp/s' },
+    reconnectWsBrowser: { host: 'h', port: 1, serverName: 's' },
+  };
+  const client = await wrapper.ShamirClient.connectKeyLocal({ ...KEY, addr: '/tmp/s' });
+  for (const [name, o] of Object.entries(good)) {
+    nativeCalls = [];
+    const next = await client[name](o);
+    assert.ok(next instanceof wrapper.ShamirClient, name);
+    assert.notStrictEqual(next, client);
+    assert.deepEqual(nativeCalls, [[name, o]]);
+  }
+  const bad = [
+    ['reconnect', null],
+    ['reconnect', { host: 'h', port: 1 }],
+    ['reconnectWs', { host: 'h', port: '1', serverName: 's' }],
+    ['reconnectPlain', { host: 5, port: 1 }],
+    ['reconnectLocal', {}],
+  ];
+  for (const [name, o] of bad) {
+    nativeCalls = [];
+    await assert.rejects(() => client[name](o), TypeError);
+    assert.equal(nativeCalls.length, 0);
+  }
+});
+
+test('the ticket API is gone', () => {
+  for (const name of ['resume', 'resumeWs', 'resumeWsBrowser', 'resumePlain', 'resumeLocal']) {
+    assert.equal(wrapper.ShamirClient[name], undefined, name);
+  }
+  assert.equal(wrapper.ShamirClient.prototype.resumptionTicket, undefined);
 });
 
 test('exports are the wrapped classes and functions', () => {
   assert.ok(wrapper.ShamirClient.prototype instanceof NativeClient);
   assert.notEqual(wrapper.ShamirClient, NativeClient);
+});
+
+test('changePassword sends nothing without an explicit key choice', async () => {
+  const client = new wrapper.ShamirClient();
+  for (const args of [
+    [SECRET, SECRET], [SECRET, SECRET, undefined], [SECRET, SECRET, 'keep'],
+    [SECRET, SECRET, 'KEEP_ACTIVE'], [5, SECRET, 'keep_active'], [SECRET, 5, 'revoke_all'],
+  ]) {
+    nativeCalls = [];
+    await assert.rejects(() => client.changePassword(...args), error => {
+      assert.ok(error instanceof TypeError);
+      assert.ok(!error.message.includes(SECRET));
+      return true;
+    });
+    assert.equal(nativeCalls.length, 0);
+  }
+  await assert.rejects(() => client.changePassword('o', 'n'), /keep_active.*revoke_all/);
+});
+
+test('changePassword forwards the choice and throws the server refusal', async () => {
+  const client = new wrapper.ShamirClient();
+  for (const choice of ['keep_active', 'revoke_all']) {
+    nativeCalls = [];
+    response = Buffer.from([0x15]);
+    assert.equal(await client.changePassword('old', 'new', choice), undefined);
+    assert.deepEqual(nativeCalls, [['changePassword', ['old', 'new', choice]]]);
+  }
+  response = errorBuf(3);
+  await assert.rejects(() => client.changePassword('old', 'new', 'keep_active'), error =>
+    error instanceof wrapper.ShamirDbError && error.code === 'access_denied');
+});
+
+test('unknown server and changed password are typed errors', async () => {
+  const pin = Buffer.alloc(32, 0xab);
+  const options = { host: '127.0.0.1', port: 1, username: 'u', password: SECRET };
+  try {
+    nativeFailure = `unknown_server:${pin.toString('hex')}`;
+    await assert.rejects(() => wrapper.ShamirClient.connectPlain(options), error =>
+      error instanceof wrapper.UnknownServerError && error.code === 'unknown_server' &&
+      error.presentedPin.equals(pin));
+    nativeFailure = 'password_changed';
+    await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
+      error instanceof wrapper.PasswordChangedError && error.code === 'password_changed');
+    nativeFailure = 'connection refused';
+    await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
+      error.constructor === Error && error.message === 'connection refused');
+  } finally {
+    nativeFailure = undefined;
+  }
+});
+
+test('logout forwards the choice and resolves to the ended count', async () => {
+  const client = new wrapper.ShamirClient();
+  response = Buffer.from(encode({ 32: { 0: 3 } }));
+  for (const [options, expected] of [[undefined, false], [{ otherSessions: true }, true]]) {
+    nativeCalls = [];
+    assert.equal(await client.logout(options), 3);
+    assert.deepEqual(nativeCalls, [['logout', [expected]]]);
+  }
+  nativeCalls = [];
+  await assert.rejects(() => client.logout({ otherSessions: 'yes' }), TypeError);
+  assert.equal(nativeCalls.length, 0);
+});
+
+test('kickSessions sends the handle as a bigint and throws the server refusal', async () => {
+  const client = new wrapper.ShamirClient();
+  response = Buffer.from(encode({ 32: { 0: 1 } }));
+  nativeCalls = [];
+  assert.equal(await client.kickSessions('bob'), 1);
+  assert.equal(await client.kickSessions('bob', 7), 1);
+  assert.equal(await client.kickSessions('bob', (1n << 64n) - 1n), 1);
+  assert.deepEqual(nativeCalls, [
+    ['kickSessions', ['bob', undefined]],
+    ['kickSessions', ['bob', 7n]],
+    ['kickSessions', ['bob', (1n << 64n) - 1n]],
+  ]);
+  nativeCalls = [];
+  for (const bad of [-1, 1n << 64n, 1.5, '7']) {
+    await assert.rejects(() => client.kickSessions('bob', bad));
+  }
+  assert.equal(nativeCalls.length, 0);
+  response = errorBuf(79);
+  await assert.rejects(() => client.kickSessions('bob'), error =>
+    error instanceof wrapper.ShamirDbError && error.code === 'permission_denied');
+});
+
+test('openRestSession wraps the native session and types its failures', async () => {
+  const client = await wrapper.ShamirClient.connectPlain(
+    { host: '127.0.0.1', port: 1, username: 'u', password: 'p' });
+  nativeCalls = [];
+  const rest = await client.openRestSession('localhost:8443');
+  assert.deepStrictEqual(nativeCalls, [['openRestSession', 'localhost:8443', undefined]]);
+  await rest.ping();
+  restFailure = 'rest_status:none:429';
+  await assert.rejects(rest.ping(), error => error instanceof wrapper.RestHttpError &&
+    error.status === 429 && error.retryable && !wrapper.isOutcomeUnknown(error));
+  restFailure = 'rest_unknown_outcome:none:reply lost';
+  await assert.rejects(rest.ping(), error =>
+    error instanceof wrapper.RestUnknownOutcomeError && !error.retryable &&
+    !wrapper.isOutcomeUnknown(error));
+  restFailure = 'rest_not_sent:connection refused';
+  await assert.rejects(rest.ping(), error =>
+    error instanceof wrapper.RestNotSentError && error.retryable && !wrapper.isOutcomeUnknown(error));
+  restFailure = undefined;
+});
+
+test('a changed identity is one error, a signed rotation riding on it', async () => {
+  const [presented, previous, next] = ['ab', 'cd', 'ef'].map(pair => pair.repeat(32));
+  const fail = async reason => {
+    nativeFailure = reason;
+    try {
+      await new wrapper.ShamirClient().ping();
+    } catch (error) {
+      return error;
+    } finally {
+      nativeFailure = undefined;
+    }
+    throw new Error('no refusal');
+  };
+
+  const rotated = await fail(`server_identity_changed:pin_mismatch:${presented}:${previous}:${next}:7`);
+  assert.ok(rotated instanceof wrapper.ServerIdentityChangedError);
+  assert.equal(rotated.reason, 'pin_mismatch');
+  assert.deepStrictEqual(rotated.presentedPin, Buffer.from(presented, 'hex'));
+  assert.deepStrictEqual(rotated.rotation, {
+    previousPin: Buffer.from(previous, 'hex'),
+    newPin: Buffer.from(next, 'hex'),
+    transitionUntilNs: 7n,
+  });
+
+  const changed = await fail('server_identity_changed:identity_sig_invalid::');
+  assert.ok(changed instanceof wrapper.ServerIdentityChangedError);
+  assert.equal(changed.reason, 'identity_sig_invalid');
+  assert.equal(changed.presentedPin, undefined);
+  assert.equal(changed.rotation, undefined);
+});
+
+test('session, envelope and deadline reasons are typed; only a refusal before execution retries', async () => {
+  const pin = 'ab'.repeat(32);
+  const cases = [
+    ['connection_closed:unknown:peer eof', wrapper.ConnectionClosedError, 'connection_closed'],
+    ['server_error:unknown:rate_limited', wrapper.ServerEnvelopeError, 'rate_limited', true],
+    ['reconnect_required', wrapper.ReconnectRequiredError, 'reconnect_required'],
+    [`server_identity_changed:pin_mismatch:${pin}:${pin}:${pin}:7`, wrapper.ServerIdentityChangedError, 'server_identity_changed'],
+    ['request_timeout:unknown:request timed out after 1s', wrapper.RequestTimeoutError, 'client_timeout'],
+    ['request_timeout:none:request timed out after 1s', wrapper.RequestTimeoutError, 'client_timeout', true],
+  ];
+  try {
+    for (const [reason, type, code, retryable = false] of cases) {
+      nativeFailure = reason;
+      await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
+        error instanceof type && error.code === code && error.retryable === retryable);
+    }
+  } finally {
+    nativeFailure = undefined;
+  }
+});
+
+test('the questions about an error have the TypeScript meaning', async () => {
+  const db = code => new wrapper.ShamirDbError(code, '');
+  assert.ok(wrapper.isOutcomeUnknown(new wrapper.ConnectionClosedError('peer eof')));
+  assert.ok(wrapper.isOutcomeUnknown(new wrapper.ServerEnvelopeError('application_error')));
+  assert.ok(!wrapper.isOutcomeUnknown(new wrapper.ServerEnvelopeError('rate_limited')));
+  assert.ok(wrapper.isOutcomeUnknown(db('wal_outcome_unknown')));
+  assert.ok(!wrapper.isOutcomeUnknown(db('validation')));
+  assert.ok(wrapper.isVersionConflict(db('version_conflict')));
+  assert.ok(!wrapper.isVersionConflict(db('tx_conflict')));
+  assert.ok(wrapper.isCursorHandleLost(db('cursor_expired')));
+  assert.equal(db('not_found').clientAction, 'refresh_handle');
+  assert.equal(db('not_found').clientAction, wrapper.faultCodeClientAction('not_found'));
+  assert.equal(db('validation').clientAction, undefined);
+  try {
+    // The native client knows that a ping changes nothing.
+    nativeFailure = 'connection_closed:none:peer eof';
+    await assert.rejects(() => new wrapper.ShamirClient().ping(),
+      error => !wrapper.isOutcomeUnknown(error));
+    nativeFailure = 'handshake_timeout:handshake timed out after 30s (phase: scram)';
+    const opts = { host: '127.0.0.1', port: 1, username: 'u', password: SECRET };
+    await assert.rejects(() => wrapper.ShamirClient.connectPlain(opts), error =>
+      error instanceof wrapper.ConnectTimeoutError && error.phase === 'handshake' &&
+      error.retryable && !wrapper.isOutcomeUnknown(error));
+  } finally {
+    nativeFailure = undefined;
+  }
+});
+
+test('superuser calls check their arguments and throw the refusal', async () => {
+  const client = new wrapper.ShamirClient();
+  nativeCalls = [];
+  await assert.rejects(() => client.setSuperuser('bob', 'yes'), TypeError);
+  await assert.rejects(() => client.cancelTx('db', -1), RangeError);
+  assert.equal(nativeCalls.length, 0);
+  response = errorBuf(79);
+  await assert.rejects(() => client.setSuperuser('bob', true), error =>
+    error instanceof wrapper.ShamirDbError && error.code === 'permission_denied');
+  await assert.rejects(() => client.cancelTx('db', 4), error => error.code === 'permission_denied');
+  assert.deepEqual(nativeCalls, [['setSuperuser', ['bob', true]], ['cancelTx', ['db', 4n]]]);
+});
+
+test('a transient REST status that may follow a forwarded write is not retryable', () => {
+  assert.ok(new wrapper.RestHttpError(503).retryable);
+  const proxied = new wrapper.RestHttpError(503, true);
+  assert.ok(!proxied.retryable && wrapper.isOutcomeUnknown(proxied));
 });

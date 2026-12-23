@@ -492,7 +492,9 @@ fn execute(ir: &IrModule) -> Value {
             }
             Terminator::Return(None) => panic!("entry returns no value"),
             Terminator::Branch(target) => block_index = target.0 as usize,
-            Terminator::BranchIf { cond, then, else_ } => {
+            Terminator::BranchIf {
+                cond, then, else_, ..
+            } => {
                 let condition = match values[cond.0 as usize].expect("branch condition defined") {
                     Value::I32(value) => value,
                     other => panic!("branch condition is not i32: {:?}", other),
@@ -503,6 +505,7 @@ fn execute(ir: &IrModule) -> Value {
                     then.0 as usize
                 };
             }
+            Terminator::LoopTest { .. } => panic!("unexpected loop"),
             Terminator::TrapCell(_) => panic!("unexpected trap terminator"),
             Terminator::Unreachable => panic!("unreachable terminator executed"),
         }

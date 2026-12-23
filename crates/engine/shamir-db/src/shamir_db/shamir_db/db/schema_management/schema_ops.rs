@@ -15,6 +15,22 @@ use super::schema_rules::{
     parse_schema, schema_validator_name, SCHEMA_FIELD, SCHEMA_VALIDATOR_ID_FIELD,
     SCHEMA_VALIDATOR_PRIORITY,
 };
+use super::stored_literals::null_member_paths;
+
+/// How a declarative schema validator is bound to its table: every write op.
+pub(super) fn schema_binding(validator_id: RecordId) -> ValidatorBinding {
+    ValidatorBinding {
+        validator_id,
+        ops: vec![
+            WriteOp::Insert,
+            WriteOp::Update,
+            WriteOp::Upsert,
+            WriteOp::Delete,
+        ]
+        .into(),
+        priority: SCHEMA_VALIDATOR_PRIORITY,
+    }
+}
 
 // ── ShamirDb integration ────────────────────────────────────────────────
 
@@ -262,19 +278,8 @@ impl ShamirDb {
                 .get_repo(repo_name)
                 .ok_or_else(|| DbError::NotFound(format!("Repository '{repo_name}' not found")))?;
             let table = repo.get_table_admitted(table_name, permit).await?;
-            let binding = ValidatorBinding {
-                validator_id: schema_validator_id,
-                ops: vec![
-                    WriteOp::Insert,
-                    WriteOp::Update,
-                    WriteOp::Upsert,
-                    WriteOp::Delete,
-                ]
-                .into(),
-                priority: SCHEMA_VALIDATOR_PRIORITY,
-            };
             table
-                .add_validator_binding_admitted(binding, permit)
+                .add_validator_binding_admitted(schema_binding(schema_validator_id), permit)
                 .await?;
 
             // Track in the global registry's bound_in.
@@ -405,6 +410,15 @@ impl ShamirDb {
                 }
             };
 
+            for path in null_member_paths(schema_val, interner) {
+                log::warn!(
+                    "shamir_db::boot_compile_schemas: '{db_name}/{repo_name}/{table_name}' \
+                     field '{path}': one_of holds null. An earlier version stored a map member \
+                     as null; check the rule with get_table_schema and set it again if a map \
+                     was meant."
+                );
+            }
+
             let rules = match parse_schema(schema_val, interner) {
                 Ok(r) => r,
                 Err(e) => {
@@ -473,56 +487,38 @@ impl ShamirDb {
 }
 
 impl ShamirDb {
-    /// Re-key the durable `bound_in` snapshots after a database rename —
-    /// caller holds replication control (review finding 3 follow-up).
-    /// Every catalogue validator row is scanned, so pending rows (native
-    /// artifacts no live registry entry names) are covered the same way as
-    /// live ones; names-only registry tracking is not the sole authority.
-    /// Affected rows are updated in place (same catalogue key) with their
+    /// Re-key the durable `bound_in` snapshots after a rename: `moved` gives a
+    /// table ref's new spelling, `None` to keep it. The caller holds
+    /// replication control. Every catalogue validator row is scanned, so
+    /// pending rows (native artifacts no live registry entry names) are
+    /// covered like live ones. Affected rows are updated in place with their
     /// resource meta preserved.
     pub(in crate::shamir_db) async fn rekey_validator_bound_in_catalogue(
         &self,
-        from: &str,
-        to: &str,
+        moved: impl Fn(&str) -> Option<String>,
     ) -> DbResult<()> {
-        let old_prefix = format!("{from}/");
-        let new_prefix = format!("{to}/");
         let validators = self.system_store.load_validators().await?;
         for rec in validators {
-            let stale = rec
-                .get("bound_in")
-                .and_then(|v| v.as_array())
-                .map(|bound| {
-                    bound
-                        .iter()
-                        .filter_map(|v| v.as_str())
-                        .any(|table| table.starts_with(&old_prefix))
-                })
-                .unwrap_or(false);
-            if !stale {
+            let Some(bound) = rec.get("bound_in").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            if !bound
+                .iter()
+                .any(|table| table.as_str().and_then(&moved).is_some())
+            {
                 continue;
             }
+            let list: Vec<shamir_types::types::value::QueryValue> = bound
+                .iter()
+                .map(|table| {
+                    table.as_str().and_then(&moved).map_or_else(
+                        || table.clone(),
+                        shamir_types::types::value::QueryValue::Str,
+                    )
+                })
+                .collect();
             let mut new_rec = rec.clone();
             let rekeyed = if let shamir_types::types::value::QueryValue::Map(map) = &mut new_rec {
-                let list: Vec<shamir_types::types::value::QueryValue> = map
-                    .get("bound_in")
-                    .and_then(|v| v.as_array())
-                    .map(|bound| {
-                        bound
-                            .iter()
-                            .map(|v| match v.as_str() {
-                                Some(table) if table.starts_with(&old_prefix) => {
-                                    shamir_types::types::value::QueryValue::Str(format!(
-                                        "{}{}",
-                                        new_prefix,
-                                        &table[old_prefix.len()..]
-                                    ))
-                                }
-                                _ => v.clone(),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 map.insert(
                     "bound_in".to_string(),
                     shamir_types::types::value::QueryValue::List(list),
@@ -534,7 +530,7 @@ impl ShamirDb {
             } else {
                 log::warn!(
                     "shamir_db::rekey_validator_bound_in_catalogue: validator record with \
-                     stale bound_in for '{from}/…' is not a map (skipping)"
+                     stale bound_in is not a map (skipping)"
                 );
                 None
             };

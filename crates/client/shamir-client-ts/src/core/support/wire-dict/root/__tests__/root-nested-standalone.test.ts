@@ -115,11 +115,13 @@ const EXCLUDED_STANDALONE_NAMES = new Set(explicitlyExcludedStandaloneAccepts.ma
  */
 const C4M_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }> = [
   { name: 'batch-op-cancel-cursor-admin', type: 'BatchOp' },
+  { name: 'batch-op-cancel-journal-hold', type: 'BatchOp' },
   { name: 'batch-op-cancel-request', type: 'BatchOp' },
   { name: 'batch-op-cancel-tx', type: 'BatchOp' },
   { name: 'batch-op-create-db', type: 'BatchOp' },
   { name: 'batch-op-drop-db', type: 'BatchOp' },
   { name: 'batch-op-get-buffer-config', type: 'BatchOp' },
+  { name: 'batch-op-list-journal-holds', type: 'BatchOp' },
   { name: 'batch-request-minimal', type: 'BatchRequest' },
   { name: 'delivermode-batch', type: 'DeliverMode' },
   { name: 'delivermode-keys', type: 'DeliverMode' },
@@ -143,6 +145,7 @@ const C4M_ADAPTER_CONTROL_NAMES = new Set(C4M_ADAPTER_CONTROL_ACCEPTS.map((row) 
 const QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }> = [
   { name: 'queryrecord-full-map-absent-id', type: 'QueryRecord' },
   { name: 'queryrecord-full-map-present-id', type: 'QueryRecord' },
+  { name: 'queryrecord-full-row-id-with-i-and-o', type: 'QueryRecord' },
   { name: 'queryrecord-projection-absent-slot', type: 'QueryRecord' },
   { name: 'queryrecord-projection-present-nil', type: 'QueryRecord' },
   { name: 'queryrecord-projection-present-id', type: 'QueryRecord' },
@@ -181,8 +184,9 @@ const RETIRED_BARE_QUERY_RECORD_ROWS: ReadonlyArray<{ name: string; type: string
 /**
  * The session-envelope merge: the four positional session-envelope vectors
  * (`RequestEnvelope`/`ResponseEnvelope`/`ErrorEnvelope`/`PushEnvelope` —
- * none is a slice type) ride the positional session-envelope codec control
- * of `__tests__/session-envelope.test.ts` (the SAME bytes mirrored from
+ * none is a slice type) ride the positional session-frame codec control
+ * of `src/__tests__/connection/session-wire/legacy-envelope.test.ts`
+ * (the SAME bytes mirrored from
  * `net/shamir-connect/test-vectors/numeric_session_envelopes.json`).
  * Explicit and count-checked exactly like the C4m inventory above.
  */
@@ -269,8 +273,9 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       tx_id: 12,
       actor: 'System',
       timestamp_ns: 77,
-      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]) }],
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]), incarnation: null }],
       field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
+      dictionary: null,
     },
   },
   {
@@ -282,8 +287,9 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       tx_id: 12,
       actor: { variant: 'Admin', 0: 42 },
       timestamp_ns: 77,
-      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Delete', value: new Uint8Array([4, 5]) }],
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Delete', value: new Uint8Array([4, 5]), incarnation: null }],
       field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
+      dictionary: null,
     },
   },
   {
@@ -295,8 +301,9 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       tx_id: 12,
       actor: { variant: 'User', 0: 73 },
       timestamp_ns: 77,
-      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]) }],
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]), incarnation: null }],
       field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
+      dictionary: null,
     },
   },
 ];
@@ -440,8 +447,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
       'Temporal::History',
     ]);
-    // The current standalone table is EXACTLY 317 rows.
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(317);
+    // The current standalone table is EXACTLY 326 rows.
+    expect(NESTED_ACCEPT_VECTORS.length).toBe(326);
   });
 
   it('the retired bare QueryRecord JSON rejects are refused with the decode class', () => {
@@ -618,8 +625,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // Shared-vector counts (recomputed from the shared Rust JSON): the tree
     // has grown through rounds C4a/C4c/C4d/C4f/C4gh/C4hi/C4j/C4j2/C4k, the
     // wn8/SW6a/replication merges and the round-373 InsertOp closure to the
-    // CURRENT totals asserted below (980 vectors = 542 accept / 438 reject,
-    // 59 root accepts / 48 root rejects; the standalone table is 317 rows).
+    // CURRENT totals asserted below (1061 vectors = 626 accept / 435 reject,
+    // 73 root accepts / 53 root rejects; the standalone table is 326 rows).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     // The exact accept partition: every accept vector is either a standalone
@@ -630,7 +637,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // rows), the family==type rows of the adapter-owned `DeliverMode`,
     // `ForEachOp` and `SubscribeOp`, the wn8 typed reply `QueryRecord` rows
     // (all through the vectors.test adapter control) and the positional
-    // `session-envelope` rows (through session-envelope.test.ts). No accept
+    // `session-envelope` rows (through the session-wire legacy-envelope
+    // test). No accept
     // vector has any other family (asserted in the sibling test above), so
     // the union below is exhaustive. The `replication` family (the exact three
     // `ReplicatedEvent` accepts) rides the standalone table directly.
@@ -642,10 +650,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(542); // 980 vectors = 542 accept / 438 reject, recomputed from the shared Rust JSON.
+    expect(accepts.length).toBe(626); // 1061 vectors = 626 accept / 435 reject, recomputed from the shared Rust JSON.
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
-    expect(rootRejects.length).toBe(48); // recomputed from the shared Rust JSON
-    expect(vectors.length).toBe(980);
+    expect(rootRejects.length).toBe(53); // recomputed from the shared Rust JSON
+    expect(vectors.length).toBe(1061);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::access::{Action, Actor, ResourcePath};
+use crate::engine::repo::RepoInstance;
 use crate::query::batch::{AdminExecutor, BatchError, BatchOp};
 use crate::query::read::QueryResult;
 use crate::shamir_db::ports::RepoAdminObserver;
@@ -15,10 +16,12 @@ use shamir_query_types::read::receipts::{
     BackupScheduleRuns, CancelBackupReceipt, StartBackupReceipt, StatusBackupReceipt,
     TypedReplyDto,
 };
+use shamir_types::core::own_frame::on_heap;
 
 use super::super::shamir_db::{ShamirDb, ValidatorTargetAdmission, SYSTEM_DB_NAME};
 use super::admin_db_schema_migration::SchemaMigrationLifecycleGuard;
 use super::helpers::admin_typed_result;
+use super::scope_pin::PinnedRepos;
 
 /// Names an explicit database mutation (including the namespace slot for
 /// CREATE), not a read, global object's reference or rename destination.
@@ -47,11 +50,41 @@ pub(super) fn resource_migration_target(resource: &ResourceRef) -> Option<&str> 
 }
 
 /// AdminExecutor that operates on ShamirDb.
+#[derive(Clone)]
 pub(super) struct ShamirAdminExecutor {
     pub(super) shamir: ShamirDb,
     pub(super) db_name: String,
     pub(super) actor: Actor,
     pub(super) repo_admin_observer: Option<std::sync::Arc<dyn RepoAdminObserver>>,
+    /// The request's declared dictionaries, for DDL that carries field ids.
+    pub(super) pinned: PinnedRepos,
+}
+
+impl ShamirAdminExecutor {
+    /// Run `handler` to its end on a task of its own. A request is dropped with
+    /// its connection, and a rename or drop stopped between two writes leaves
+    /// the live names and the catalogue apart.
+    pub(super) async fn run_to_end<F, Fut>(&self, handler: F) -> Result<QueryResult, BatchError>
+    where
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<QueryResult, BatchError>> + Send + 'static,
+    {
+        let executor = self.clone();
+        let task = tokio::spawn(async move {
+            // Shutdown waits for it.
+            let _working = executor.shamir.hold_off_shutdown().await;
+            handler(executor).await
+        });
+        task.await
+            .unwrap_or_else(|error| match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(error) => Err(BatchError::QueryError {
+                    alias: String::new(),
+                    message: error.to_string(),
+                    code: None,
+                }),
+            })
+    }
 }
 
 #[async_trait::async_trait]
@@ -63,7 +96,7 @@ impl AdminExecutor for ShamirAdminExecutor {
             code: None,
         };
 
-        // Heap-pinned per arm: debug-build future size (nested-batch recursion).
+        // `on_heap` per arm: the arm futures must not share this poll frame.
         match op {
             BatchOp::CreateDb(_)
             | BatchOp::DropDb(_)
@@ -76,66 +109,68 @@ impl AdminExecutor for ShamirAdminExecutor {
             | BatchOp::Chgrp(_)
             | BatchOp::AccessTree(_) => self.dispatch_target_admin(op).await,
             // ── DB / Repo ──────────────────────────────────────────────
-            BatchOp::CreateRepo(op) => Box::pin(self.handle_create_repo(op)).await,
-            BatchOp::DropRepo(op) => Box::pin(self.handle_drop_repo(op)).await,
-            BatchOp::RenameRepo(op) => Box::pin(self.handle_rename_repo(op)).await,
+            BatchOp::CreateRepo(op) => on_heap(|| self.handle_create_repo(op)).await,
+            BatchOp::DropRepo(op) => on_heap(|| self.handle_drop_repo(op)).await,
+            BatchOp::RenameRepo(op) => on_heap(|| self.handle_rename_repo(op)).await,
             // S5c-X Round-11 (item 5): routed through `dispatch_alter_repo`
             // so the durability-swap arm's await state stays out of
             // `execute_admin`'s own future (nested-Batch Windows stack
             // overflow; same mechanism as the Round-14 replication fix).
             BatchOp::AlterRepo(op) => Self::dispatch_alter_repo(self, op).await,
-            BatchOp::DescribeRepo(op) => Box::pin(self.handle_describe_repo(op)).await,
+            BatchOp::DescribeRepo(op) => on_heap(|| self.handle_describe_repo(op)).await,
 
             // ── Table / Index ──────────────────────────────────────────
-            BatchOp::CreateTable(op) => Box::pin(self.handle_create_table(op)).await,
-            BatchOp::DropTable(op) => Box::pin(self.handle_drop_table(op)).await,
-            op @ BatchOp::RenameTable(_) => Box::pin(self.handle_rename_table(op)).await,
-            BatchOp::CreateIndex(op) => Box::pin(self.handle_create_index(op)).await,
-            BatchOp::DropIndex(op) => Box::pin(self.handle_drop_index(op)).await,
-            op @ BatchOp::RenameIndex(_) => Box::pin(self.handle_rename_index(op)).await,
+            BatchOp::CreateTable(op) => on_heap(|| self.handle_create_table(op)).await,
+            BatchOp::DropTable(op) => on_heap(|| self.handle_drop_table(op)).await,
+            op @ BatchOp::RenameTable(_) => on_heap(|| self.handle_rename_table(op)).await,
+            BatchOp::CreateIndex(op) => on_heap(|| self.handle_create_index(op)).await,
+            BatchOp::DropIndex(op) => on_heap(|| self.handle_drop_index(op)).await,
+            op @ BatchOp::RenameIndex(_) => on_heap(|| self.handle_rename_index(op)).await,
 
             // ── Buffer ─────────────────────────────────────────────────
-            BatchOp::GetBufferConfig(op) => Box::pin(self.handle_get_buffer_config(op)).await,
-            BatchOp::SetBufferConfig(op) => Box::pin(self.handle_set_buffer_config(op)).await,
-            BatchOp::AlterBufferConfig(op) => Box::pin(self.handle_alter_buffer_config(op)).await,
+            BatchOp::GetBufferConfig(op) => on_heap(|| self.handle_get_buffer_config(op)).await,
+            BatchOp::SetBufferConfig(op) => on_heap(|| self.handle_set_buffer_config(op)).await,
+            BatchOp::AlterBufferConfig(op) => on_heap(|| self.handle_alter_buffer_config(op)).await,
 
             // ── List ───────────────────────────────────────────────────
-            BatchOp::List(op) => Box::pin(self.handle_list(op)).await,
+            BatchOp::List(op) => on_heap(|| self.handle_list(op)).await,
 
             // ── Users / Roles ──────────────────────────────────────────
-            BatchOp::CreateUser(op) => Box::pin(self.handle_create_user(op)).await,
-            BatchOp::DropUser(op) => Box::pin(self.handle_drop_user(op)).await,
-            BatchOp::GrantRole(op) => Box::pin(self.handle_grant_role(op)).await,
-            BatchOp::RevokeRole(op) => Box::pin(self.handle_revoke_role(op)).await,
+            BatchOp::CreateUser(op) => on_heap(|| self.handle_create_user(op)).await,
+            BatchOp::DropUser(op) => on_heap(|| self.handle_drop_user(op)).await,
+            BatchOp::GrantRole(op) => on_heap(|| self.handle_grant_role(op)).await,
+            BatchOp::RevokeRole(op) => on_heap(|| self.handle_revoke_role(op)).await,
 
             // ── Migration ──────────────────────────────────────────────
-            op @ BatchOp::StartMigration(_) => Box::pin(self.handle_start_migration(op)).await,
-            op @ BatchOp::CommitMigration(_) => Box::pin(self.handle_commit_migration(op)).await,
+            op @ BatchOp::StartMigration(_) => on_heap(|| self.handle_start_migration(op)).await,
+            op @ BatchOp::CommitMigration(_) => on_heap(|| self.handle_commit_migration(op)).await,
             op @ BatchOp::RollbackMigration(_) => {
-                Box::pin(self.handle_rollback_migration(op)).await
+                on_heap(|| self.handle_rollback_migration(op)).await
             }
-            op @ BatchOp::MigrationStatus(_) => Box::pin(self.handle_migration_status(op)).await,
+            op @ BatchOp::MigrationStatus(_) => on_heap(|| self.handle_migration_status(op)).await,
 
             // ── Access control ─────────────────────────────────────────
-            BatchOp::CreateGroup(op) => Box::pin(self.handle_create_group(op)).await,
-            BatchOp::DropGroup(op) => Box::pin(self.handle_drop_group(op)).await,
-            BatchOp::RenameGroup(op) => Box::pin(self.handle_rename_group(op)).await,
-            BatchOp::AddGroupMember(op) => Box::pin(self.handle_add_group_member(op)).await,
-            BatchOp::RemoveGroupMember(op) => Box::pin(self.handle_remove_group_member(op)).await,
+            BatchOp::CreateGroup(op) => on_heap(|| self.handle_create_group(op)).await,
+            BatchOp::DropGroup(op) => on_heap(|| self.handle_drop_group(op)).await,
+            BatchOp::RenameGroup(op) => on_heap(|| self.handle_rename_group(op)).await,
+            BatchOp::AddGroupMember(op) => on_heap(|| self.handle_add_group_member(op)).await,
+            BatchOp::RemoveGroupMember(op) => on_heap(|| self.handle_remove_group_member(op)).await,
 
             // ── Function DDL ───────────────────────────────────────────
-            op @ BatchOp::CreateFunction(_) => Box::pin(self.handle_create_function(op)).await,
-            op @ BatchOp::DropFunction(_) => Box::pin(self.handle_drop_function(op)).await,
-            op @ BatchOp::RenameFunction(_) => Box::pin(self.handle_rename_function(op)).await,
-            op @ BatchOp::DescribeFunction(_) => Box::pin(self.handle_describe_function(op)).await,
-            op @ BatchOp::ExportFunction(_) => Box::pin(self.handle_export_function(op)).await,
-            op @ BatchOp::CheckFunction(_) => Box::pin(self.handle_check_function(op)).await,
-            op @ BatchOp::AlterFunction(_) => Box::pin(self.handle_alter_function(op)).await,
+            op @ BatchOp::CreateFunction(_) => on_heap(|| self.handle_create_function(op)).await,
+            op @ BatchOp::DropFunction(_) => on_heap(|| self.handle_drop_function(op)).await,
+            op @ BatchOp::RenameFunction(_) => on_heap(|| self.handle_rename_function(op)).await,
+            op @ BatchOp::DescribeFunction(_) => {
+                on_heap(|| self.handle_describe_function(op)).await
+            }
+            op @ BatchOp::ExportFunction(_) => on_heap(|| self.handle_export_function(op)).await,
+            op @ BatchOp::CheckFunction(_) => on_heap(|| self.handle_check_function(op)).await,
+            op @ BatchOp::AlterFunction(_) => on_heap(|| self.handle_alter_function(op)).await,
             op @ BatchOp::CreateFunctionFolder(_) => {
-                Box::pin(self.handle_create_function_folder(op)).await
+                on_heap(|| self.handle_create_function_folder(op)).await
             }
             op @ BatchOp::RenameFunctionFolder(_) => {
-                Box::pin(self.handle_rename_function_folder(op)).await
+                on_heap(|| self.handle_rename_function_folder(op)).await
             }
 
             // ── Validator DDL ──────────────────────────────────────
@@ -154,19 +189,19 @@ impl AdminExecutor for ShamirAdminExecutor {
             op @ BatchOp::CreateValidator(_) | op @ BatchOp::RenameValidator(_) => {
                 Self::dispatch_validator_registration(self, op).await
             }
-            op @ BatchOp::DropValidator(_) => Box::pin(self.handle_drop_validator(op)).await,
+            op @ BatchOp::DropValidator(_) => on_heap(|| self.handle_drop_validator(op)).await,
 
             // ── Declarative schema DDL (Phase A) ──────────────────────
-            BatchOp::SetTableSchema(op) => Box::pin(self.handle_set_table_schema(op)).await,
-            BatchOp::AddSchemaRule(op) => Box::pin(self.handle_add_schema_rule(op)).await,
-            BatchOp::RemoveSchemaRule(op) => Box::pin(self.handle_remove_schema_rule(op)).await,
-            BatchOp::GetTableSchema(op) => Box::pin(self.handle_get_table_schema(op)).await,
-            BatchOp::DescribeTable(op) => Box::pin(self.handle_describe_table(op)).await,
+            BatchOp::SetTableSchema(op) => on_heap(|| self.handle_set_table_schema(op)).await,
+            BatchOp::AddSchemaRule(op) => on_heap(|| self.handle_add_schema_rule(op)).await,
+            BatchOp::RemoveSchemaRule(op) => on_heap(|| self.handle_remove_schema_rule(op)).await,
+            BatchOp::GetTableSchema(op) => on_heap(|| self.handle_get_table_schema(op)).await,
+            BatchOp::DescribeTable(op) => on_heap(|| self.handle_describe_table(op)).await,
 
             // ── Retention / History ────────────────────────────────────
-            op @ BatchOp::SetRetention(_) => Box::pin(self.handle_set_retention(op)).await,
-            op @ BatchOp::PurgeHistory(_) => Box::pin(self.handle_purge_history(op)).await,
-            op @ BatchOp::ChangesSince(_) => Box::pin(self.handle_changes_since(op)).await,
+            op @ BatchOp::SetRetention(_) => on_heap(|| self.handle_set_retention(op)).await,
+            op @ BatchOp::PurgeHistory(_) => on_heap(|| self.handle_purge_history(op)).await,
+            op @ BatchOp::ChangesSince(_) => on_heap(|| self.handle_changes_since(op)).await,
 
             // ── Application schema migrations (R1c 2b-1) ───────────────
             // Routed through a boxed dispatcher so the status arm's await
@@ -203,14 +238,16 @@ impl AdminExecutor for ShamirAdminExecutor {
                     | BatchOp::ListPublications(_)
                     | BatchOp::ListSubscriptions(_)
                     | BatchOp::ReplicationStatus(_)
+                    | BatchOp::ListJournalHolds(_)
+                    | BatchOp::CancelJournalHold(_)
             ) =>
             {
                 Self::dispatch_repl(self, op).await
             }
 
             // ── Interner (Stage 5d) ────────────────────────────────────
-            op @ BatchOp::InternerDump(_) => Box::pin(self.handle_interner_dump(op)).await,
-            op @ BatchOp::InternerTouch(_) => Box::pin(self.handle_interner_touch(op)).await,
+            op @ BatchOp::InternerDump(_) => on_heap(|| self.handle_interner_dump(op)).await,
+            op @ BatchOp::InternerTouch(_) => on_heap(|| self.handle_interner_touch(op)).await,
 
             _ => Err(err("Not an admin operation".to_string())),
         }
@@ -224,20 +261,25 @@ type AdminDispatchFuture<'a> =
     Pin<Box<dyn Future<Output = Result<QueryResult, BatchError>> + Send + 'a>>;
 
 impl ShamirAdminExecutor {
+    /// The live instance of `repo` in the request's database.
+    pub(super) fn live_repo(&self, repo: &str) -> Option<RepoInstance> {
+        self.shamir.get_db(&self.db_name)?.get_repo(repo)
+    }
+
     #[inline(never)]
     fn dispatch_target_admin<'a>(&'a self, op: &'a BatchOp) -> AdminDispatchFuture<'a> {
         Box::pin(async move {
             match op {
-                BatchOp::CreateDb(op) => Box::pin(self.handle_create_db(op)).await,
-                BatchOp::DropDb(op) => Box::pin(self.handle_drop_db(op)).await,
-                BatchOp::RenameDb(op) => Box::pin(self.handle_rename_db(op)).await,
-                BatchOp::Chmod(op) => Box::pin(self.handle_chmod(op)).await,
-                BatchOp::Chown(op) => Box::pin(self.handle_chown(op)).await,
-                BatchOp::Chgrp(op) => Box::pin(self.handle_chgrp(op)).await,
-                BatchOp::AccessTree(_) => Box::pin(self.handle_access_tree(op)).await,
-                BatchOp::ListValidators(_) => Box::pin(self.handle_list_validators(op)).await,
+                BatchOp::CreateDb(op) => on_heap(|| self.handle_create_db(op)).await,
+                BatchOp::DropDb(op) => on_heap(|| self.handle_drop_db(op)).await,
+                BatchOp::RenameDb(op) => on_heap(|| self.handle_rename_db(op)).await,
+                BatchOp::Chmod(op) => on_heap(|| self.handle_chmod(op)).await,
+                BatchOp::Chown(op) => on_heap(|| self.handle_chown(op)).await,
+                BatchOp::Chgrp(op) => on_heap(|| self.handle_chgrp(op)).await,
+                BatchOp::AccessTree(_) => on_heap(|| self.handle_access_tree(op)).await,
+                BatchOp::ListValidators(_) => on_heap(|| self.handle_list_validators(op)).await,
                 BatchOp::BindValidator(_) | BatchOp::UnbindValidator(_) => {
-                    Box::pin(self.dispatch_validator_binding(op)).await
+                    on_heap(|| self.dispatch_validator_binding(op)).await
                 }
                 _ => unreachable!("not a target admin operation"),
             }
@@ -343,10 +385,9 @@ impl ShamirAdminExecutor {
         Box::pin(async move {
             match op {
                 BatchOp::CreateValidator(_) => {
-                    self.create_validator(op, ValidatorTargetAdmission::Fence)
-                        .await
+                    on_heap(|| self.create_validator(op, ValidatorTargetAdmission::Fence)).await
                 }
-                BatchOp::RenameValidator(_) => self.rename_validator(op).await,
+                BatchOp::RenameValidator(_) => on_heap(|| self.rename_validator(op)).await,
                 _ => {
                     unreachable!(
                         "dispatch_validator_registration called with a non-registration op"
@@ -357,7 +398,7 @@ impl ShamirAdminExecutor {
     }
 
     /// Round-14: replication DDL dispatcher, kept OUT of `execute_admin`'s
-    /// own future. `#[inline(never)]` + explicit boxing means the nine
+    /// own future. `#[inline(never)]` + explicit boxing means the
     /// replication arms' await state lives on the heap, not in every
     /// `execute_admin` state machine along the nested-batch recursion
     /// (Round-12/14 Windows stack overflow).
@@ -366,19 +407,33 @@ impl ShamirAdminExecutor {
         Box::pin(async move {
             match op {
                 BatchOp::CreateReplicationProfile(op) => {
-                    self.handle_create_replication_profile(op).await
+                    on_heap(|| self.handle_create_replication_profile(op)).await
                 }
                 BatchOp::DropReplicationProfile(op) => {
-                    self.handle_drop_replication_profile(op).await
+                    on_heap(|| self.handle_drop_replication_profile(op)).await
                 }
-                BatchOp::CreatePublication(op) => self.handle_create_publication(op).await,
-                BatchOp::DropPublication(op) => self.handle_drop_publication(op).await,
-                BatchOp::CreateSubscription(op) => self.handle_create_subscription(op).await,
-                BatchOp::DropSubscription(op) => self.handle_drop_subscription(op).await,
-                BatchOp::AlterSubscription(op) => self.handle_alter_subscription(op).await,
-                BatchOp::ListPublications(_) => self.handle_list_publications().await,
-                BatchOp::ListSubscriptions(_) => self.handle_list_subscriptions().await,
-                BatchOp::ReplicationStatus(_) => self.handle_replication_status().await,
+                BatchOp::CreatePublication(op) => {
+                    on_heap(|| self.handle_create_publication(op)).await
+                }
+                BatchOp::DropPublication(op) => on_heap(|| self.handle_drop_publication(op)).await,
+                BatchOp::CreateSubscription(op) => {
+                    on_heap(|| self.handle_create_subscription(op)).await
+                }
+                BatchOp::DropSubscription(op) => {
+                    on_heap(|| self.handle_drop_subscription(op)).await
+                }
+                BatchOp::AlterSubscription(op) => {
+                    on_heap(|| self.handle_alter_subscription(op)).await
+                }
+                BatchOp::ListPublications(_) => on_heap(|| self.handle_list_publications()).await,
+                BatchOp::ListSubscriptions(_) => on_heap(|| self.handle_list_subscriptions()).await,
+                BatchOp::ReplicationStatus(_) => on_heap(|| self.handle_replication_status()).await,
+                BatchOp::ListJournalHolds(op) => {
+                    on_heap(|| self.handle_list_journal_holds(op)).await
+                }
+                BatchOp::CancelJournalHold(op) => {
+                    on_heap(|| self.handle_cancel_journal_hold(op)).await
+                }
                 _ => Err(BatchError::QueryError {
                     alias: String::new(),
                     message: "Not a replication operation".to_string(),
@@ -395,7 +450,9 @@ impl ShamirAdminExecutor {
     fn dispatch_schema_migration<'a>(&'a self, op: &'a BatchOp) -> AdminDispatchFuture<'a> {
         Box::pin(async move {
             match op {
-                BatchOp::ApplicationSchema(_) => self.handle_application_schema(op).await,
+                BatchOp::ApplicationSchema(_) => {
+                    on_heap(|| self.handle_application_schema(op)).await
+                }
                 _ => Err(BatchError::QueryError {
                     alias: String::new(),
                     message: "Not an application-schema operation".to_string(),
@@ -412,9 +469,9 @@ impl ShamirAdminExecutor {
     fn dispatch_online_backup<'a>(&'a self, op: &'a BatchOp) -> AdminDispatchFuture<'a> {
         Box::pin(async move {
             match op {
-                BatchOp::StartBackup(_) => self.handle_online_backup(op).await,
-                BatchOp::BackupStatus(_) => self.handle_online_backup(op).await,
-                BatchOp::CancelBackup(_) => self.handle_online_backup(op).await,
+                BatchOp::StartBackup(_) => on_heap(|| self.handle_online_backup(op)).await,
+                BatchOp::BackupStatus(_) => on_heap(|| self.handle_online_backup(op)).await,
+                BatchOp::CancelBackup(_) => on_heap(|| self.handle_online_backup(op)).await,
                 _ => Err(BatchError::QueryError {
                     alias: String::new(),
                     message: "Not an online-backup operation".to_string(),
@@ -485,7 +542,7 @@ impl ShamirAdminExecutor {
     /// recursion (Windows stack overflow in the repo_audit tests).
     #[inline(never)]
     fn dispatch_alter_repo<'a>(&'a self, op: &'a AlterRepoOp) -> AdminDispatchFuture<'a> {
-        Box::pin(async move { self.handle_alter_repo(op).await })
+        Box::pin(async move { on_heap(|| self.handle_alter_repo(op)).await })
     }
 
     /// Authorize a user-lifecycle op (`CreateUser` / `DropUser`) under the

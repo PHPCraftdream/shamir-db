@@ -49,6 +49,7 @@ use crate::server::server_handle::{
 use crate::server::server_launcher::audit_teardown::arm_teardown_probe;
 use crate::server::{release_stores, BootstrapMode, ReleaseOutcome, ServerLauncher};
 
+mod background_jobs;
 mod late_budget;
 mod owned_mutation_join;
 mod owner_lock;
@@ -877,6 +878,7 @@ fn listener_config(addr: String) -> ListenerConfig {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: Vec::new(),
+        authority: None,
     }
 }
 

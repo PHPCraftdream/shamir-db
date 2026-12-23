@@ -21,7 +21,6 @@ fn default_repo() -> String {
 /// lives in the DTO layer so `shamir-query-types` does not depend on
 /// `shamir-engine`.
 #[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", untagged)]
 #[wire_codec(crate = "crate")]
 pub enum NumDto {
     /// Integer bound.

@@ -1,42 +1,43 @@
 //! Round-trip tests for the `Repl` variant of `DbRequest`/`DbResponse`.
 //!
-//! The nested internally-tagged enums (`DbRequest` tag = `op`,
-//! `ReplRequest` tag = `repl_op`; same for responses) must survive a
-//! `to_vec_named` → `from_slice` round-trip with full structural equality.
-//! This is the main acceptance gate from the R0-a brief.
+//! The nested enums (`DbRequest::Repl` around `ReplRequest`; same for
+//! responses) must survive a `wire_encode` -> `wire_decode` round-trip with
+//! full structural equality. This is the main acceptance gate from the R0-a
+//! brief.
 
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::db_message::{DbRequest, DbResponse};
-use crate::wire::repl::REPL_CAP_IDENTITY_FENCE;
-use crate::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse};
-use serde::Serialize;
-use shamir_types::types::value::QueryValue;
+use crate::wire::repl::{
+    follower_of, seed_hold_of, REPL_CAP_FOLLOWER_PREFIX, REPL_CAP_IDENTITY_FENCE,
+    REPL_CAP_SEED_HOLD_PREFIX,
+};
+use crate::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse, ReplTableInfo};
+
+fn table_info() -> ReplTableInfo {
+    ReplTableInfo {
+        table: "rows".into(),
+        incarnation: [7; 16],
+    }
+}
 
 fn roundtrip_db_request(req: &DbRequest) -> DbRequest {
-    let bytes = rmp_serde::to_vec_named(req).expect("serialize");
-    rmp_serde::from_slice(&bytes).expect("deserialize")
+    let bytes = wire_encode(req).expect("serialize");
+    wire_decode(&bytes).expect("deserialize")
 }
 
 fn roundtrip_db_response(resp: &DbResponse) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(resp).expect("serialize");
-    rmp_serde::from_slice(&bytes).expect("deserialize")
+    let bytes = wire_encode(resp).expect("serialize");
+    wire_decode(&bytes).expect("deserialize")
 }
 
-fn repl_op_tag(req: &DbRequest) -> String {
-    let bytes = rmp_serde::to_vec_named(req).unwrap();
-    let map: QueryValue = rmp_serde::from_slice(&bytes).unwrap();
-    map.get("op")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string()
-}
-
-fn repl_kind_tag(resp: &DbResponse) -> String {
-    let bytes = rmp_serde::to_vec_named(resp).unwrap();
-    let map: QueryValue = rmp_serde::from_slice(&bytes).unwrap();
-    map.get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string()
+/// Outer variant id of a `{id: payload}` numeric frame.
+fn variant_id<T: serde::Serialize>(value: &T) -> u64 {
+    let bytes = wire_encode(value).expect("serialize");
+    let root = rmpv::decode::read_value(&mut &bytes[..]).expect("numeric MessagePack");
+    root.as_map().expect("enum envelope")[0]
+        .0
+        .as_u64()
+        .expect("variant id")
 }
 
 #[test]
@@ -56,8 +57,8 @@ fn repl_hello_request_roundtrip() {
         }
         other => panic!("expected Repl(Hello), got {other:?}"),
     }
-    // Confirm the nested tag lands correctly on the wire.
-    assert_eq!(repl_op_tag(&req), "repl");
+    // Confirm the outer variant id lands correctly on the wire.
+    assert_eq!(variant_id(&req), 8);
     // And that the inner enum is untouched by the wrapper.
     assert_eq!(
         inner,
@@ -121,6 +122,7 @@ fn repl_hello_response_roundtrip_with_repos() {
     let resp = DbResponse::Repl(ReplResponse::Hello {
         leader_epoch: 42,
         repos: vec![ReplRepoInfo {
+            tables: vec![table_info()],
             repo_lineage_id: None,
             settled_version: None,
             publications: Vec::new(),
@@ -144,6 +146,7 @@ fn repl_hello_response_roundtrip_with_repos() {
             assert_eq!(
                 repos[0],
                 ReplRepoInfo {
+                    tables: vec![table_info()],
                     repo_lineage_id: None,
                     settled_version: None,
                     publications: Vec::new(),
@@ -160,7 +163,7 @@ fn repl_hello_response_roundtrip_with_repos() {
         }
         other => panic!("expected Repl(Hello), got {other:?}"),
     }
-    assert_eq!(repl_kind_tag(&resp), "repl");
+    assert_eq!(variant_id(&resp), 19);
 }
 
 #[test]
@@ -233,30 +236,19 @@ fn repl_error_response_roundtrip() {
     }
 }
 
-/// S5c-X 2c: the `capabilities` field is additive. A Hello serialized by an
-/// OLD peer (no `capabilities` key) decodes with `capabilities == None`, and
-/// a new-shape Hello round-trips the capability list. Also pins the
+/// S5c-X 2c: the `capabilities` field is additive. A Hello written without
+/// the member (an OLD peer) decodes with `capabilities == None`, and a
+/// new-shape Hello round-trips the capability list. Also pins the
 /// `REPL_CAP_IDENTITY_FENCE` constant value (wire contract).
 #[test]
 fn repl_hello_capabilities_additive_serde() {
     assert_eq!(REPL_CAP_IDENTITY_FENCE, "identity_fence");
 
-    // Wire shape of a Hello written by an OLD build: no `capabilities` key.
-    #[derive(Serialize)]
-    struct OldHello {
-        repl_op: &'static str,
-        proto_ver: u32,
-        node_id: String,
-    }
-    let bytes = rmp_serde::to_vec_named(&OldHello {
-        repl_op: "hello",
-        proto_ver: 1,
-        node_id: "legacy-follower".into(),
-    })
-    .expect("serialize old-shape hello");
-    match rmp_serde::from_slice::<ReplRequest>(&bytes).expect("decode old-shape hello") {
+    // {0: {0: 1, 1: "old"}}: Hello without member 2 (`capabilities`).
+    let old_shape = [0x81, 0x00, 0x82, 0x00, 0x01, 0x01, 0xa3, b'o', b'l', b'd'];
+    match wire_decode::<ReplRequest>(&old_shape).expect("decode old-shape hello") {
         ReplRequest::Hello { capabilities, .. } => {
-            assert_eq!(capabilities, None, "missing key must decode as None");
+            assert_eq!(capabilities, None, "missing member must decode as None");
         }
         other => panic!("expected Hello, got {other:?}"),
     }
@@ -267,8 +259,8 @@ fn repl_hello_capabilities_additive_serde() {
         node_id: "follower-7".into(),
         capabilities: Some(vec![REPL_CAP_IDENTITY_FENCE.to_string()]),
     };
-    let bytes = rmp_serde::to_vec_named(&req).expect("serialize new-shape hello");
-    match rmp_serde::from_slice::<ReplRequest>(&bytes).expect("decode new-shape hello") {
+    let bytes = wire_encode(&req).expect("serialize new-shape hello");
+    match wire_decode::<ReplRequest>(&bytes).expect("decode new-shape hello") {
         ReplRequest::Hello { capabilities, .. } => {
             assert_eq!(
                 capabilities,
@@ -277,4 +269,38 @@ fn repl_hello_capabilities_additive_serde() {
         }
         other => panic!("expected Hello, got {other:?}"),
     }
+}
+
+#[test]
+fn seed_hold_capability_names_only_a_manifest_digest() {
+    assert_eq!(REPL_CAP_SEED_HOLD_PREFIX, "seed_hold:");
+    let digest = "a1".repeat(32);
+    let capabilities = vec![
+        REPL_CAP_IDENTITY_FENCE.to_string(),
+        format!("{REPL_CAP_SEED_HOLD_PREFIX}{digest}"),
+    ];
+    assert_eq!(seed_hold_of(Some(&capabilities)), Some(digest.as_str()));
+    assert_eq!(seed_hold_of(None), None);
+    assert_eq!(seed_hold_of(Some(&capabilities[..1])), None);
+    let short = vec![format!("{REPL_CAP_SEED_HOLD_PREFIX}abc")];
+    assert_eq!(seed_hold_of(Some(&short)), None);
+}
+
+#[test]
+fn follower_capability_names_a_hex_id_and_a_printable_node() {
+    assert_eq!(REPL_CAP_FOLLOWER_PREFIX, "follower:");
+    let named = |value: &str| vec![format!("{REPL_CAP_FOLLOWER_PREFIX}{value}")];
+    let parsed = named("0af3@node-1");
+    assert_eq!(follower_of(Some(&parsed)), Some(("0af3", "node-1")));
+    let unprintable = named("0af3@node\n1");
+    assert_eq!(follower_of(Some(&unprintable)), Some(("0af3", "")));
+    for refused in [
+        "0af3",
+        "@node",
+        "xyz@node",
+        &format!("{}@n", "a".repeat(65)),
+    ] {
+        assert_eq!(follower_of(Some(&named(refused))), None, "{refused}");
+    }
+    assert_eq!(follower_of(None), None);
 }

@@ -103,6 +103,16 @@ pub(super) fn checksum(body: &SchemaMigrationBody) -> [u8; 32] {
         .expect("test migration body canonicalizes")
 }
 
+/// The `QueryValue` view of a reply checksum: an array of byte integers.
+pub(super) fn checksum_value(checksum: [u8; 32]) -> QueryValue {
+    QueryValue::List(
+        checksum
+            .iter()
+            .map(|byte| QueryValue::Int(i64::from(*byte)))
+            .collect(),
+    )
+}
+
 /// [`checksum`] against an explicit dictionary set (see
 /// [`dictionaries_with_fields`]).
 pub(super) fn checksum_with(

@@ -1,4 +1,4 @@
-import { ShamirDbError, dbFaultDetail } from '../support/errors.js';
+import { ShamirDbError, dbFaultDetail, faultDetail, fieldFaults } from '../support/errors.js';
 import { position } from './positions.js';
 
 const codes = new Set(['as_of_visibility_timeout', 'as_of_future_version',
@@ -45,8 +45,11 @@ export class VisibilityError extends ShamirDbError {
 export function responseError(response: Record<string, unknown>): Error {
   try {
     const code = String(responseFaultCode(response) ?? 'unknown');
-    return codes.has(code) ? new VisibilityError(response)
-      : new ShamirDbError(code, dbFaultDetail(code));
+    if (codes.has(code)) return new VisibilityError(response);
+    const faults = fieldFaults(response);
+    const trace = response.op_trace;
+    const ops = Array.isArray(trace) ? ` ops=[${trace.join(',')}]` : '';
+    return new ShamirDbError(code, faultDetail(code, faults, response.numeric_limit) + ops, faults);
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));
   }

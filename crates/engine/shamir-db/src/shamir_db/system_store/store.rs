@@ -591,14 +591,10 @@ impl SystemStore {
     }
 
     /// Arm the catalogue write-fault seam: the n-th subsequent gated
-    /// catalogue write operation (1-indexed countdown over EVERY gated
-    /// write, not per-call) fails with `DbError::Internal`. Test-only.
-    ///
-    /// Gated `#[cfg(any(test, feature = "test-util"))]` with `#[doc(hidden)]`
-    /// (RV-DB-6540DC7B follow-up): shamir-server's dev-dependency enables
-    /// `shamir-db/test-util`, so its bootstrap-failure tests arm the seam on
-    /// `shamir.system_store()`. Production default features never see it —
-    /// no default-featured public API is widened.
+    /// catalogue write (1-indexed countdown over EVERY gated write) fails
+    /// with `DbError::Internal`; with the top bit of `n` also set, every
+    /// write from that one on. Test-only, also behind `test-util` for
+    /// shamir-server's tests (RV-DB-6540DC7B).
     #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn arm_catalogue_write_fault(&self, n: usize) {
@@ -639,14 +635,18 @@ impl SystemStore {
     /// Consulted by every catalogue write below; the armed countdown reaches
     /// 1 on the armed write and fails it (arm(n) ⇒ the n-th write fails).
     pub(crate) fn catalogue_write_fault_gate(&self) -> DbResult<()> {
-        let remaining = self
+        let armed = self
             .catalogue_write_faults
             .load(std::sync::atomic::Ordering::SeqCst);
+        let remaining = armed & (usize::MAX >> 1);
         if remaining == 0 {
             return Ok(());
         }
-        self.catalogue_write_faults
-            .store(remaining - 1, std::sync::atomic::Ordering::SeqCst);
+        // A lasting fault stays at the failing write.
+        if remaining > 1 || armed == remaining {
+            self.catalogue_write_faults
+                .store(armed - 1, std::sync::atomic::Ordering::SeqCst);
+        }
         if remaining == 1 {
             return Err(DbError::Internal(
                 "injected catalogue write failure".to_string(),

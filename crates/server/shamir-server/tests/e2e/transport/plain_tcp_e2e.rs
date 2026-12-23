@@ -23,11 +23,11 @@ use tokio::net::TcpStream;
 
 use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
 use shamir_connect::common::crypto::sha256;
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
-use shamir_scram_test_support::decode_auth_ok;
+use shamir_scram_test_support::{decode_auth_ok, Activation, Binding, HeldSession};
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
@@ -54,7 +54,7 @@ struct WireClientProof {
 
 async fn roundtrip<R, W>(
     req: &DbRequest,
-    sid: [u8; 32],
+    sid: HeldSession,
     next_rid: &mut u32,
     w: &mut W,
     r: &mut R,
@@ -66,9 +66,9 @@ where
     let bytes = shamir_query_types::wire::codec::wire_encode(req).expect("encode req");
     let rid = *next_rid;
     *next_rid += 1;
-    let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
-    let envelope_bytes = envelope.to_msgpack().expect("envelope encode");
-    write_frame(w, &envelope_bytes).await.expect("send request");
+    write_frame(w, &sid.request(rid, bytes))
+        .await
+        .expect("send request");
     let resp_bytes = tokio::time::timeout(
         Duration::from_secs(10),
         read_frame(r, MAX_FRAME_SIZE_DEFAULT),
@@ -179,8 +179,8 @@ async fn plain_tcp_accept_loop_scram_batch() {
     session_id.copy_from_slice(&ok_wire.session_id);
 
     assert!(
-        !ok_wire.resumption_ticket.is_empty(),
-        "server must issue a resumption ticket in auth_ok even on the plain transport",
+        ok_wire.resumption_ticket.is_empty(),
+        "auth_ok must not carry a resumption ticket on the plain transport",
     );
 
     let auth_ok = ServerAuthOk {
@@ -189,8 +189,8 @@ async fn plain_tcp_accept_loop_scram_batch() {
         identity_sig: id_sig,
         session_id,
         expires_at_ns: ok_wire.expires_at_ns,
-        resumption_ticket: Some(ok_wire.resumption_ticket.clone()),
-        resumption_expires_at_ns: Some(ok_wire.resumption_expires_at_ns),
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
     };
@@ -207,6 +207,18 @@ async fn plain_tcp_accept_loop_scram_batch() {
     // -----------------------------------------------------------------
     // Post-handshake: one real batch round-trip over the plain socket.
     // -----------------------------------------------------------------
+    let session = Activation::new(
+        &derived.client_key,
+        &am,
+        session_id,
+        Binding {
+            transport: TransportKind::Tcp,
+            mode: BindingMode::None,
+            exporter: [0; 32],
+        },
+    )
+    .run(&mut r, &mut w)
+    .await;
     let mut next_rid: u32 = 1;
     let mut mk_batch = shamir_query_builder::batch::Batch::new();
     mk_batch.id(1);
@@ -216,7 +228,7 @@ async fn plain_tcp_accept_loop_scram_batch() {
         db: "default".into(),
         batch: mk_batch.build(),
     };
-    let resp = roundtrip(&req, session_id, &mut next_rid, &mut w, &mut r).await;
+    let resp = roundtrip(&req, session, &mut next_rid, &mut w, &mut r).await;
     match resp {
         DbResponse::Batch { response } => {
             assert!(

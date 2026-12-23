@@ -97,9 +97,9 @@ fn storage_disk_failure_maps_to_wal_durability_code() {
         Some("wal_durability"),
     );
     assert_eq!(
-        receipt_error_code(&CommitError::Storage(DbError::ValidatorRejected(
-            "bad value".into()
-        ))),
+        receipt_error_code(&CommitError::Storage(
+            DbError::ValidatorRejected(Vec::new())
+        )),
         Some("validation"),
     );
     assert_eq!(

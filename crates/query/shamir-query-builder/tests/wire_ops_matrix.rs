@@ -435,9 +435,7 @@ fn builder_scenarios_round_trip_numeric_wire() {
         "remove_schema_rule",
         "add_schema_rule",
         "set_schema",
-        // `create_validator` carries source artifacts and is refused by the
-        // numeric wire; its refusal is asserted by
-        // `create_validator_with_source_is_refused_on_the_numeric_wire`.
+        "create_validator",
         "bind_validator",
         "unbind_validator",
         "drop_validator",
@@ -454,20 +452,6 @@ fn builder_scenarios_round_trip_numeric_wire() {
             shamir_query_types::wire::codec::wire_decode(&bytes).expect("wire decode");
         assert_eq!(back, op, "{name}: numeric wire round-trip mismatch");
     }
-}
-
-/// A validator carrying source/module artifacts is refused by the numeric wire
-/// (artifacts are not admitted on the network): the builder scenario encodes
-/// only as the refusal.
-#[test]
-fn create_validator_with_source_is_refused_on_the_numeric_wire() {
-    let op = rust_op("create_validator").expect("missing Rust builder");
-    let error = shamir_query_types::wire::codec::wire_encode(&op)
-        .expect_err("artifact-bearing validator must not encode");
-    assert!(
-        error.to_string().contains("not admitted on the network"),
-        "unexpected refusal text: {error}"
-    );
 }
 
 /// The typed request scenarios: explicit ordering/guard/abort edges travel

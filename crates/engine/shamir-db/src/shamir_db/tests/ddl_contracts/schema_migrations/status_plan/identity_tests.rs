@@ -13,7 +13,7 @@ use std::str::FromStr;
 use std::time::Duration;
 use tokio::runtime::Builder;
 
-use super::helpers::{body, checksum, context};
+use super::helpers::{body, checksum, checksum_value, context};
 
 /// Every phase of the touched scenario is bounded well above the 120 s
 /// floor (the Windows CI runner can be up to 10x slower) and `Box::pin`s
@@ -93,7 +93,7 @@ fn assert_applied_prefix_via_status(value: &QueryValue, digest: [u8; 32]) {
     assert_eq!(field(value, "last_applied_ordinal").as_i64(), Some(1));
     assert_eq!(
         field(value, "last_applied_checksum"),
-        &QueryValue::Bin(digest.to_vec())
+        &checksum_value(digest)
     );
     assert_eq!(str_field(value, "checksum_validation"), "valid");
     assert!(value.get("in_flight").is_none());
@@ -104,10 +104,7 @@ fn assert_applied_prefix_via_status(value: &QueryValue, digest: [u8; 32]) {
     assert_eq!(entries.len(), 1);
     assert_eq!(str_field(&entries[0], "id"), "alpha-001");
     assert_eq!(field(&entries[0], "ordinal").as_i64(), Some(1));
-    assert_eq!(
-        field(&entries[0], "checksum"),
-        &QueryValue::Bin(digest.to_vec())
-    );
+    assert_eq!(field(&entries[0], "checksum"), &checksum_value(digest));
 }
 
 #[test]

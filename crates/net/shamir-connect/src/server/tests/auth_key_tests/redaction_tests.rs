@@ -85,14 +85,14 @@ fn reconnect_types_redact_secrets() {
         handle: opened.handle,
         client_nonce: [0x33; 32],
         audience: "shamir-db".to_owned(),
-        origin: Some("https://new.example".to_owned()),
+        origin: Some("https://shamir.example".to_owned()),
         binding: profile(),
         server_identity_version: 7,
     };
     let request_debug = format!("{:?}", request);
     assert_redacted(&request_debug, &opened.handle, None);
 
-    let challenge = store.begin_reconnect(&request, &identity, NOW).unwrap();
+    let challenge = store.begin_reconnect(&request, &identity, 7, NOW).unwrap();
     let proof = {
         let challenge_transcript = build_reconnect_challenge_transcript(&challenge);
         let proof_transcript = build_reconnect_proof_transcript(&challenge_transcript);

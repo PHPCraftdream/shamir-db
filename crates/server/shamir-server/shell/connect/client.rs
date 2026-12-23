@@ -1,11 +1,15 @@
-//! Shell session client handle over one verified SCRAM connection.
+//! Shell session client handle over one verified authenticated connection.
 
-use shamir_client::{Client, ClientError};
+use shamir_client::{
+    ActiveKeysChoice, AuthKeyView, Client, ClientError, CredentialKey, KeyEnrollmentChallenge,
+    RestSession,
+};
 use shamir_query_types::admin::activity::{
     ActivityPage, CancelOutcome, ListActivityReq, RequestExecId,
 };
 use shamir_query_types::admin::ResourceRef;
 use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use zeroize::Zeroizing;
 
 use super::scram::request_error;
 use crate::shell::output::ShellError;
@@ -21,6 +25,34 @@ impl SessionClient {
         Self { client }
     }
 
+    /// Open the REST session of this login for `authority`.
+    /// cancel-safe: NO — a cancelled request may remain in flight.
+    pub(in crate::shell) async fn open_rest_session(
+        &self,
+        authority: &str,
+    ) -> Result<RestSession, ShellError> {
+        self.client
+            .open_rest_session(authority)
+            .await
+            .map_err(request_error)
+    }
+
+    /// One stateless batch over REST, never resent.
+    /// cancel-safe: NO — a sent request may still execute.
+    pub(in crate::shell) async fn rest_execute(
+        &self,
+        rest: &RestSession,
+        db: &str,
+        batch: BatchRequest,
+    ) -> Result<BatchResponse, ClientError> {
+        rest.execute(&self.client, db, batch).await
+    }
+
+    /// The SDK client, for the commands that call it directly.
+    pub(in crate::shell) fn sdk(&self) -> &Client {
+        &self.client
+    }
+
     /// Post-projection output hook. A SCRAM session holds no bearer
     /// credential that a catalogue reply could reflect, so nothing is checked.
     pub(in crate::shell) fn check_catalogue_output(
@@ -28,6 +60,24 @@ impl SessionClient {
         _projected: &serde_json::Value,
     ) -> Result<(), ShellError> {
         Ok(())
+    }
+
+    /// End this session on the server (with `others` every other session of
+    /// the account too); the client is gone afterwards. cancel-safe: NO.
+    pub(in crate::shell) async fn logout(self, others: bool) -> Result<u32, ShellError> {
+        self.client.logout(others).await.map_err(request_error)
+    }
+
+    /// End the sessions of `user`, or one by its handle. cancel-safe: NO.
+    pub(in crate::shell) async fn kick_sessions(
+        &self,
+        user: &str,
+        session: Option<u64>,
+    ) -> Result<u32, ShellError> {
+        self.client
+            .kick_sessions(user, session)
+            .await
+            .map_err(request_error)
     }
 
     /// cancel-safe: NO — a cancelled Ping may remain in flight; do not retry.
@@ -58,6 +108,19 @@ impl SessionClient {
     /// Populate the client's per-repo dictionary cache (op 60 dump).
     pub(in crate::shell) async fn dump_repo(&self, db: &str, repo: &str) -> Result<(), ShellError> {
         self.client.dump_repo(db, repo).await.map_err(request_error)
+    }
+
+    /// Bring the cached dictionary up to date; refused when the repository was
+    /// replaced since it was fetched.
+    pub(in crate::shell) async fn refresh_repo(
+        &self,
+        db: &str,
+        repo: &str,
+    ) -> Result<(), ShellError> {
+        self.client
+            .refresh_repo(db, repo)
+            .await
+            .map_err(request_error)
     }
 
     /// Resolve one interned field id to its spelling from the cached
@@ -180,6 +243,85 @@ impl SessionClient {
     ) -> Result<shamir_client::ChgrpAckReceipt, ShellError> {
         self.client
             .chgrp(db, resource, group)
+            .await
+            .map_err(request_error)
+    }
+
+    /// Change the password of the logged-in account; the server then ends
+    /// this session too. cancel-safe: NO.
+    pub(in crate::shell) async fn change_password(
+        &self,
+        old_password: Zeroizing<Vec<u8>>,
+        new_password: Zeroizing<Vec<u8>>,
+        active_keys: ActiveKeysChoice,
+    ) -> Result<(), ShellError> {
+        self.client
+            .change_password(old_password, new_password, active_keys)
+            .await
+            .map_err(request_error)
+    }
+
+    /// List administerable auth keys (list 28). cancel-safe: NO.
+    pub(in crate::shell) async fn list_auth_keys(
+        &self,
+        for_user: Option<&str>,
+    ) -> Result<Vec<AuthKeyView>, ShellError> {
+        self.client
+            .list_auth_keys(for_user)
+            .await
+            .map_err(request_error)
+    }
+
+    /// Begin auth-key enrollment (id 29). cancel-safe: NO.
+    pub(in crate::shell) async fn begin_auth_key_enrollment(
+        &self,
+        for_user: Option<&str>,
+        credential: &CredentialKey,
+        label: &str,
+    ) -> Result<KeyEnrollmentChallenge, ShellError> {
+        self.client
+            .begin_auth_key_enrollment(for_user, credential, label)
+            .await
+            .map_err(request_error)
+    }
+
+    /// Sign the enrollment transcript of `challenge` with the new key; a
+    /// challenge the client refuses is never signed.
+    pub(in crate::shell) fn sign_enrollment(
+        &self,
+        for_user: Option<&str>,
+        credential: &CredentialKey,
+        challenge: &KeyEnrollmentChallenge,
+    ) -> Result<Vec<u8>, ShellError> {
+        let transcript = self
+            .client
+            .auth_key_enrollment_transcript(for_user, &credential.public_key(), challenge)
+            .map_err(request_error)?;
+        Ok(credential.sign(&transcript).to_vec())
+    }
+
+    /// Complete auth-key enrollment (id 30). cancel-safe: NO.
+    pub(in crate::shell) async fn add_auth_key(
+        &self,
+        for_user: Option<&str>,
+        challenge_id: &str,
+        credential: &CredentialKey,
+        signature: Vec<u8>,
+    ) -> Result<AuthKeyView, ShellError> {
+        self.client
+            .add_auth_key(for_user, challenge_id, credential, signature)
+            .await
+            .map_err(request_error)
+    }
+
+    /// Revoke an auth key (id 31). cancel-safe: NO.
+    pub(in crate::shell) async fn revoke_auth_key(
+        &self,
+        for_user: Option<&str>,
+        kid: &str,
+    ) -> Result<String, ShellError> {
+        self.client
+            .revoke_auth_key(for_user, kid)
             .await
             .map_err(request_error)
     }

@@ -17,7 +17,7 @@ use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource
 use shamir_query_types::subscription_wire::{
     ExpectedGrant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
 };
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::wire::preflight::encode_reply;
 use shamir_query_types::wire::DbResponse;
 use shamir_query_types::write::DVal;
 use shamir_query_types::TableRef;
@@ -39,6 +39,7 @@ use shamir_collections::TMap;
 
 fn subscribe_op() -> SubscribeOp {
     SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef {
                 repo: "main".into(),
@@ -168,12 +169,9 @@ fn projected_reply_without_grants_equals_the_db_response_batch_encode() {
 
     for response in [minimal, populated, mixed] {
         let projected = project_reply_bytes(&response, &[]).expect("the projected reply encodes");
-        let reference = encode_reply(
-            &DbResponse::Batch {
-                response: response.clone(),
-            },
-            BodyCodec::Numeric,
-        )
+        let reference = encode_reply(&DbResponse::Batch {
+            response: response.clone(),
+        })
         .expect("the reference reply encodes");
         assert_eq!(
             projected, reference,
@@ -212,6 +210,7 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
             db_name: "test_db",
             batch: &batch,
             actor: Actor::System,
+            liveness: None,
         },
         &mut response,
     )
@@ -306,7 +305,6 @@ async fn projected_reply_decodes_to_its_full_extent_with_checked_slots() {
 #[test]
 fn a_failed_projection_encode_maps_to_the_internal_error_response() {
     let error = shamir_query_types::wire::preflight::ReplyEncodeError {
-        codec: BodyCodec::Numeric,
         source: rmp_serde::encode::Error::DepthLimitExceeded,
     };
     let reply = failed_projection_reply(&error);

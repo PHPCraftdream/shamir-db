@@ -7,7 +7,7 @@ use shamir_connect::server::admin::UserDirectory;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 
 use crate::auth_keys::record::{auth_key_fingerprint, is_valid_kid, AUTH_KEY_RECORD_VERSION};
-use crate::auth_keys::AuthKeyAuditAction;
+use crate::auth_keys::{AuthKeyAuditAction, AuthKeyEnrollError, AuthKeyEnrollment};
 use crate::user_directory::FjallUserDirectory;
 
 use super::support::{audit_len, enroll, keypair, new_directory, seed_user};
@@ -302,4 +302,34 @@ fn record_auth_key_use_updates_last_used_monotonically() {
             .expect("record use"),
         "revoked key must not accept usage timestamps"
     );
+}
+
+#[test]
+fn enrollment_at_a_stale_epoch_writes_nothing() {
+    let (_tmp, directory) = new_directory();
+    seed_user(&directory, "u");
+    directory
+        .set_superuser("u", true, 10)
+        .expect("move the epoch");
+    let public_key = keypair(1).public_bytes();
+    let request = AuthKeyEnrollment {
+        username: "u",
+        algorithm: AuthKeyAlgorithm::Ed25519,
+        public_key: &public_key,
+        label: "key",
+        actor: "u",
+    };
+
+    assert!(matches!(
+        directory.enroll_auth_key_at_epoch(request, 0, 20),
+        Err(AuthKeyEnrollError::CredentialsChanged)
+    ));
+    assert!(directory.list_auth_keys("u").expect("list").is_empty());
+    assert_eq!(audit_len(&directory), 0, "nothing to roll back");
+
+    let outcome = directory
+        .enroll_auth_key_at_epoch(request, 1, 30)
+        .expect("current epoch");
+    assert!(outcome.created);
+    assert_eq!(outcome.key.credential_version, 1);
 }

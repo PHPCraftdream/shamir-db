@@ -159,6 +159,10 @@ impl ShellFixture {
         hex::encode(self.pin)
     }
 
+    pub fn rest_addr(&self) -> Option<SocketAddr> {
+        self.server.as_ref().and_then(|server| server.rest_addr)
+    }
+
     /// Shut down the server under an absolute deadline. The job's own timeout is
     /// recomputed from the deadline when the job runs and an overrun PANICS the
     /// job (it is never discarded as a success); the caller-side bound carries a
@@ -275,7 +279,7 @@ pub fn boot_follower(name: &str) -> ShellFixture {
 /// `ResourcePath::Root`: Root is not addressable by any wire ACL op, so a
 /// non-bootstrap owner has to be in place before the launcher takes the
 /// store lock.
-fn boot_with(
+pub(super) fn boot_with(
     name: &str,
     root_list: bool,
     node_mode: NodeMode,
@@ -420,6 +424,7 @@ fn fixture_config(data_dir: &TempDir) -> Config {
         path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
+        authority: None,
     });
     config
 }
@@ -565,6 +570,15 @@ pub fn write_profile(fixture: &ShellFixture) -> PathBuf {
 /// Like [`write_profile`] but with a caller-supplied pin hex — for
 /// mismatch/no-pin refusal tests. An empty pin string omits the field.
 pub fn write_profile_with_pin(fixture: &ShellFixture, pin_hex: &str) -> PathBuf {
+    write_profile_to(fixture, pin_hex, DB_NAME)
+}
+
+/// The profile of [`write_profile`], routed to another database.
+pub fn write_profile_on(fixture: &ShellFixture, database: &str) -> PathBuf {
+    write_profile_to(fixture, &fixture.pin_hex(), database)
+}
+
+fn write_profile_to(fixture: &ShellFixture, pin_hex: &str, database: &str) -> PathBuf {
     let dir = profiles_dir(fixture);
     std::fs::create_dir_all(dir.parent().expect("profiles parent")).expect("create config root");
     create_private_dir(&dir).expect("create private profiles dir");
@@ -574,7 +588,7 @@ pub fn write_profile_with_pin(fixture: &ShellFixture, pin_hex: &str) -> PathBuf 
         "tls-tcp",
         &format!("127.0.0.1:{}", fixture.tls_addr.port()),
         Some("localhost"),
-        Some(DB_NAME),
+        Some(database),
     );
     let text = if pin_hex.is_empty() {
         super::ktav_edit::remove_setting(&profile, "pin")
@@ -833,9 +847,8 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
             super::seed_wasm::dictionary_scope(&client, DB_NAME, REPO_NAME, &["score", "label"])
                 .await;
 
-        // The schema table starts PLAIN (registered with the repo above) —
-        // an ordinary `CreateTable` NEVER applies rules, so they reach the
-        // catalogue only through the typed `set_table_schema` op. Assert its
+        // The schema table starts PLAIN (the repo's `tables` carry no rules),
+        // so they reach the catalogue through `set_table_schema`. Assert its
         // FULL actual typed receipt (persist + activate; `admin_schema.rs:583`).
         let mut b = Batch::new();
         b.scopes(scope.tables.clone());
@@ -864,6 +877,7 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
         super::seed_wasm::assert_schema_mutation(result, SCHEMA_TABLE, REPO_NAME, 1);
 
         let mut b = Batch::new();
+        b.scopes(scope.tables.clone());
         let built = ddl::create_index(INDEX_NAME, INDEXED_TABLE)
             .repo(REPO_NAME)
             .field("score")
@@ -885,6 +899,7 @@ pub fn seed_catalogue_timeout(fixture: &ShellFixture, timeout: Duration) {
 
         // Distinct field, so it never collides with `by_score` — escape it.
         let mut b = Batch::new();
+        b.scopes(scope.tables.clone());
         let built = ddl::create_index(INDEX_ODD_NAME, INDEXED_TABLE)
             .repo(REPO_NAME)
             .field("label")

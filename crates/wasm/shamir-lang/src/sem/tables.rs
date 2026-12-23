@@ -3,6 +3,7 @@ use crate::front::{EntryKind, FunctionId, StatementId};
 
 use crate::sem::effects::{BuiltinId, EffectSet};
 use crate::sem::types::{TypeData, TypeId, TypeInterner};
+use crate::sem::ScalarSignature;
 
 /// Call target resolution; parameter and local slots share one space,
 /// parameters first.
@@ -23,6 +24,8 @@ pub enum ResolvedTarget {
 pub enum Callee {
     Function(FunctionId),
     Builtin(BuiltinId),
+    /// An enabled `folder::name` funclib builtin.
+    Scalar(&'static ScalarSignature),
     /// Resolution failure; suppresses follow-on diagnostics.
     Error,
 }
@@ -52,6 +55,14 @@ pub(crate) struct ReferenceMarker {
     pub(crate) transactional: bool,
 }
 
+/// One lambda: the slots of its parameters in the enclosing function's slot
+/// space, and the slots it reads that are declared outside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LambdaInfo {
+    pub(crate) parameters: Vec<u32>,
+    pub(crate) captures: Vec<u32>,
+}
+
 /// Typed module consumed by the lowering milestone.
 #[derive(Debug)]
 pub struct TypedModule {
@@ -77,6 +88,8 @@ pub struct TypedModule {
     /// Call resolutions, parallel to the front expression arena; `None`
     /// where the checker produced no entry.
     pub calls: Vec<Option<ResolvedCall>>,
+    /// Lambda bindings indexed by the lambda expression id.
+    pub(crate) lambdas: Vec<Option<LambdaInfo>>,
     /// Checked stored-call metadata indexed by expression id.
     pub(crate) checked_calls: Vec<Option<CheckedCall>>,
     /// Scalar reference marker keyed by intrinsic call expression id.

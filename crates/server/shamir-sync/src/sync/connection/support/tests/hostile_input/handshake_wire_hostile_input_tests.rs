@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
-use crate::connection::wire::{AuthInit, ClientProof, ResumeInit, ResumeProofInit};
+use crate::connection::wire::{AuthInit, ClientProof};
 
 /// Per-case wall-clock budget enforced by the worker watchdog.
 const CASE_BUDGET: Duration = Duration::from_secs(2);
@@ -327,16 +327,6 @@ fn seed_frame(name: &str) -> Vec<u8> {
             client_proof: vec![9u8; 64],
         })
         .expect("encode ClientProof seed"),
-        "resume_init" => rmp_serde::to_vec_named(&ResumeInit {
-            ticket: vec![1u8; 16],
-            client_nonce: vec![7u8; 32],
-            binding_mode: 1,
-        })
-        .expect("encode ResumeInit seed"),
-        "resume_proof_init" => rmp_serde::to_vec(&ResumeProofInit {
-            client_nonce: vec![7u8; 32],
-        })
-        .expect("encode ResumeProofInit seed"),
         other => panic!("unknown seed type {other}"),
     }
 }
@@ -365,31 +355,5 @@ fn client_proof_hostile_input() {
         0x9E37_79B9_7F4A_7C15,
         rmp_serde::to_vec,
         |a, b| a.client_proof == b.client_proof,
-    );
-}
-
-#[test]
-fn resume_init_hostile_input() {
-    hostile_case_type::<ResumeInit, _, _, _>(
-        "resume_init",
-        "ResumeInit",
-        0xDEAD_BEEF_CAFE_F00D,
-        rmp_serde::to_vec_named,
-        |a, b| {
-            a.ticket == b.ticket
-                && a.client_nonce == b.client_nonce
-                && a.binding_mode == b.binding_mode
-        },
-    );
-}
-
-#[test]
-fn resume_proof_init_hostile_input() {
-    hostile_case_type::<ResumeProofInit, _, _, _>(
-        "resume_proof_init",
-        "ResumeProofInit",
-        0x0123_4567_89AB_CDEF,
-        rmp_serde::to_vec,
-        |a, b| a.client_nonce == b.client_nonce,
     );
 }

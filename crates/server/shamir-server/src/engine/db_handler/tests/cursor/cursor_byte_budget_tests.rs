@@ -31,6 +31,7 @@ use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
 use crate::byte_budget::{run_with_guard_slot, take_stashed_guard, ByteBudget, ByteBudgetGuard};
 use crate::db_handler::config::{CursorLimitsCap, QueryLimitsCap};
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::ShamirDbHandler;
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -91,12 +92,11 @@ async fn build_handler(
         let session = alice_session();
         let conn = ConnectionServices::without_push(0);
         let resp = seed_handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 b.build(),
-                &conn,
             )
             .await;
         assert!(
@@ -156,12 +156,11 @@ async fn build_handler_with_cursor_limits(
         let session = alice_session();
         let conn = ConnectionServices::without_push(0);
         let resp = seed_handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 b.build(),
-                &conn,
             )
             .await;
         assert!(

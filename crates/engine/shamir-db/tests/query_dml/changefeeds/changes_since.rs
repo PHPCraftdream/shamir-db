@@ -266,3 +266,60 @@ async fn changes_since_denied_without_read() {
         err
     );
 }
+
+/// The incarnations of the `users` changes since 0, one per change.
+async fn users_incarnations(shamir: &ShamirDb, ask: bool) -> Vec<Option<[u8; 16]>> {
+    let mut b = Batch::new();
+    b.id(3);
+    let op = ddl::changes_since(0);
+    b.changes_since("cs", if ask { op.incarnations() } else { op });
+    let resp = shamir
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect("ChangesSince execute");
+    let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
+        panic!("ChangesSince result is a typed response record");
+    };
+    let TypedReplyDto::ChangesSinceResponse(response) = dto.as_ref() else {
+        panic!("typed reply is a ChangesSinceResponse");
+    };
+    response
+        .events
+        .iter()
+        .flat_map(|event| &event.changes)
+        .filter(|change| change.table == "users")
+        .map(|change| change.incarnation)
+        .collect()
+}
+
+/// A table dropped and created again under its name is another incarnation,
+/// named only to a caller that asks.
+#[tokio::test]
+async fn a_recreated_table_shows_as_another_incarnation_when_asked() {
+    // Through `ShamirDb`, which gives the table its incarnation.
+    let shamir = ShamirDb::init_memory().await.unwrap();
+    shamir.create_db("testdb").await.expect("create_db");
+    let repo_config =
+        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users"));
+    shamir.add_repo("testdb", repo_config).await.unwrap();
+    insert_user(&shamir, "alice").await;
+    assert!(shamir.drop_table("testdb", "main", "users").await.unwrap());
+    shamir
+        .add_table("testdb", "main", "users", false)
+        .await
+        .unwrap();
+    insert_user(&shamir, "bob").await;
+
+    let mut named = Vec::new();
+    for _ in 0..100 {
+        named = users_incarnations(&shamir, true).await;
+        if named.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert!(named.iter().all(Option::is_some), "{named:?}");
+    assert_ne!(named[0], named[1]);
+    assert_eq!(users_incarnations(&shamir, false).await, vec![None, None]);
+}

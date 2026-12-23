@@ -344,7 +344,8 @@ pub(crate) fn collect_db_result_nodes(ir: &IrModule) -> Result<Vec<u32>, EmitErr
             let result = match &inst.kind {
                 InstKind::DbCall { result, .. }
                 | InstKind::ResponseGet { result, .. }
-                | InstKind::CallChecked { result, .. } => *result,
+                | InstKind::CallChecked { result, .. }
+                | InstKind::ScalarCall { result, .. } => *result,
                 InstKind::ResponseAffected { .. } => continue,
                 _ => continue,
             };

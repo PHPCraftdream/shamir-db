@@ -1,28 +1,6 @@
-use serde::{Deserialize, Serialize};
-
 use crate::batch::{VisibilityPendingReason, VisibilityState, VisibilityWait};
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
-
-// Plain-derive twins carry the pre-conversion serde attributes, so the named bytes of the
-// converted enums are compared with what the derive alone produces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-enum StateTwin {
-    Visible,
-    Pending {
-        visible_through: u64,
-        blocking_version: u64,
-        reason: VisibilityPendingReason,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
-enum WaitTwin {
-    Strict,
-    Bounded { timeout_ms: u64 },
-}
 
 fn pending(reason: VisibilityPendingReason) -> VisibilityState {
     VisibilityState::Pending {
@@ -32,45 +10,31 @@ fn pending(reason: VisibilityPendingReason) -> VisibilityState {
     }
 }
 
-fn pending_twin(reason: VisibilityPendingReason) -> StateTwin {
-    StateTwin::Pending {
-        visible_through: 3,
-        blocking_version: 4,
-        reason,
-    }
-}
-
 #[test]
-fn visibility_state_has_exact_numeric_and_named_bytes() {
-    for (value, twin, golden) in [
-        (VisibilityState::Visible, StateTwin::Visible, vec![0x00]),
+fn visibility_state_has_exact_numeric_bytes() {
+    for (value, golden) in [
+        (VisibilityState::Visible, vec![0x00]),
         (
             pending(VisibilityPendingReason::Timeout),
-            pending_twin(VisibilityPendingReason::Timeout),
             vec![0x81, 0x01, 0x83, 0x00, 0x03, 0x01, 0x04, 0x02, 0x00],
         ),
         (
             pending(VisibilityPendingReason::ReopenRequired),
-            pending_twin(VisibilityPendingReason::ReopenRequired),
             vec![0x81, 0x01, 0x83, 0x00, 0x03, 0x01, 0x04, 0x02, 0x01],
         ),
     ] {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(
-            rmp_serde::from_slice::<VisibilityState>(&named).unwrap(),
-            value
-        );
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<VisibilityState>(&golden).unwrap(), value);
     }
-    assert_eq!(
-        rmp_serde::to_vec_named(&VisibilityState::Visible).unwrap(),
-        [
-            0x81, 0xa5, b's', b't', b'a', b't', b'e', 0xa7, b'v', b'i', b's', b'i', b'b', b'l',
-            b'e'
-        ]
-    );
+    // {"state": "visible"}: the named frame is refused.
+    let named = [
+        0x81, 0xa5, b's', b't', b'a', b't', b'e', 0xa7, b'v', b'i', b's', b'i', b'b', b'l', b'e',
+    ];
+    assert!(matches!(
+        wire_decode::<VisibilityState>(&named),
+        Err(StrictIdsError::InvalidIdentifier)
+    ));
+    assert!(rmp_serde::from_slice::<VisibilityState>(&named).is_err());
     let boundary = VisibilityState::Pending {
         visible_through: u64::MAX - 1,
         blocking_version: u64::MAX,
@@ -81,26 +45,18 @@ fn visibility_state_has_exact_numeric_and_named_bytes() {
 }
 
 #[test]
-fn visibility_wait_has_exact_numeric_and_named_bytes() {
-    for (value, twin, golden) in [
-        (VisibilityWait::Strict, WaitTwin::Strict, vec![0x00]),
+fn visibility_wait_has_exact_numeric_bytes() {
+    for (value, golden) in [
+        (VisibilityWait::Strict, vec![0x00]),
         (
             VisibilityWait::Bounded { timeout_ms: 0 },
-            WaitTwin::Bounded { timeout_ms: 0 },
             vec![0x81, 0x01, 0x81, 0x00, 0x00],
         ),
         (
             VisibilityWait::Bounded { timeout_ms: 5 },
-            WaitTwin::Bounded { timeout_ms: 5 },
             vec![0x81, 0x01, 0x81, 0x00, 0x05],
         ),
     ] {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(
-            rmp_serde::from_slice::<VisibilityWait>(&named).unwrap(),
-            value
-        );
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<VisibilityWait>(&golden).unwrap(), value);
     }

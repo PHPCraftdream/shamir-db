@@ -231,6 +231,13 @@ pub(super) fn execute(batch: shamir_query_builder::BatchRequest) -> DbRequest {
     }
 }
 
+/// A read `Execute` declaring the live dictionary, as clients send it.
+pub(crate) async fn execute_read(shamir: &ShamirDb, batch: &Batch) -> DbRequest {
+    let mut request = batch.build();
+    request.scopes = vec![repo_scope(shamir, &[]).await.1];
+    execute(request)
+}
+
 /// A committed single-row insert carrying `value` in field `n`.
 pub(crate) async fn insert_req(shamir: &ShamirDb, value: i64) -> DbRequest {
     let (resolver, scope) = repo_scope(shamir, &["n"]).await;

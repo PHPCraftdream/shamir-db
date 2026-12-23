@@ -1,7 +1,7 @@
 //! Hostile-input tests for the argument grammars of the rights mutations and
 //! the activity cancel command, Group C: `parse_mode`
 //! (`shell/commands/rights/mutate.rs`) and `parse_exec_id`
-//! (`shell/commands/activity.rs`). Both parsers are PRIVATE, so every case is
+//! (`shell/commands/views/activity.rs`). Both parsers are PRIVATE, so every case is
 //! driven through the real public-to-crate validation paths
 //! `AccessCommand::validate` (a valid one-component selector is resolved
 //! first, so a refusal here is the mode grammar's verdict) and

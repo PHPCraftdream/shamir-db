@@ -90,6 +90,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
       expect(ev).not.toBeNull();
       expect(ev!.done).toBe(false);
       expect(ev!.value.kind).toBe('event');
+      expect(await subs.m.nameData(ev!.value)).toMatchObject({ value: { id: 'k1', x: 1 } });
 
       await subs.m.unsubscribe().catch(() => {});
     });
@@ -278,8 +279,8 @@ describe.skipIf(!SERVER_AVAILABLE)(
       });
       const db = client!.db(dbName);
 
-      // Subscribe to two sources spanning two repos — must throw with the
-      // documented multi_repo_subscriptions_not_supported code.
+      // Subscribe to two sources spanning two repos — refused; the wire folds the
+      // multi-repo label into `unsupported_operation`.
       await expect(
         db.runLive(
           db.batch('refuse').subscribe('s', [
@@ -287,7 +288,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
             { store: 'other', table: 'b' },
           ]),
         ),
-      ).rejects.toThrow(/multi_repo_subscriptions_not_supported|multi-repo/i);
+      ).rejects.toThrow(/unsupported_operation/);
     });
   },
 );

@@ -63,6 +63,7 @@ use crate::batch::{
 };
 use crate::filter::{Filter, FilterValue};
 use crate::read::{OpSlot, SelectExpr};
+use crate::wire::nesting_limit_in;
 use crate::write::DVal;
 use shamir_collections::{new_map, new_set, TFxSet, TMap, TSet};
 
@@ -351,7 +352,10 @@ impl BatchPlanner {
                         .map_err(|message| BatchError::QueryError {
                             alias: format!("{alias:?}"),
                             message: message.to_owned(),
-                            code: Some("validation".to_owned()),
+                            code: Some(match nesting_limit_in(message) {
+                                Some(_) => "nesting_too_deep".to_owned(),
+                                None => "validation".to_owned(),
+                            }),
                         })?;
                     for operand in &operands {
                         Self::extract_deps_from_filter_value(operand, &mut deps, 0)?;

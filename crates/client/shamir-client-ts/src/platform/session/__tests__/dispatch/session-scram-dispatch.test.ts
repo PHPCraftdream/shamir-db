@@ -1,7 +1,6 @@
 /**
  * Hostile-input tests for the SCRAM handshake dispatch (`runHandshake`,
- * reconcile row 155) and the resume identity proof (`verifyResumeIdentityProof`,
- * row 156), via their real integration entry points over a fake WS peer.
+ * reconcile row 155), via the real integration entry point over a fake WS peer.
  * Seeds are produced by `framing.encode` of the positional wire arrays.
  * Oracle: every mutant ends in a typed Error, never a hang; a fresh valid
  * peer completes the handshake. Note: `core/protocol/__tests__` and
@@ -17,7 +16,6 @@ import {
   BINDING_MODE_TLS_NO_EXPORT,
   TRANSPORT_KIND_WS,
 } from '../../../../core/protocol/scram.js';
-import { verifyResumeIdentityProof } from '../../../../core/protocol/session/resume.js';
 import { serverChallenge } from '../../../../core/support/__tests__/challenge-fixtures.js';
 import * as ed from '@noble/ed25519';
 import { sha512 } from '@noble/hashes/sha512';
@@ -84,15 +82,6 @@ function stubPlatform(): Platform {
     timingSafeEqual: (a, b) => a.length === b.length,
     argon2id: async () => new Uint8Array(32),
     openSocket: async () => new FakeSocket(),
-  };
-}
-
-/** Byte-exact equality, so pin mismatches really refuse. */
-function strictPlatform(): Platform {
-  const base = stubPlatform();
-  return {
-    ...base,
-    timingSafeEqual: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]),
   };
 }
 
@@ -169,9 +158,6 @@ function authOkSeed(): Uint8Array {
   ]);
 }
 
-function proofSeed(pinned: Uint8Array): Uint8Array {
-  return encode([pinned, new Uint8Array(64).fill(11)]);
-}
 
 /** Strict narrowing: a decoded SCRAM struct must be a positional array. */
 function asArr(v: unknown): unknown[] {
@@ -377,60 +363,6 @@ describe('SCRAM handshake dispatch under hostile peer frames', () => {
       }
     }
     expect(cases).toBe(64);
-  });
-
-  it('identity proof: pinned-key mismatch and invalid signature reject typed', async () => {
-    const pinned = new Uint8Array(32).fill(6);
-    const wrong = new Uint8Array(32).fill(1);
-    for (const [label, seed] of [
-      ['pinned-mismatch', proofSeed(wrong)],
-      ['invalid-signature', proofSeed(pinned)],
-    ] as const) {
-      const socket = new FakeSocket();
-      const framer = new WsFramer(socket);
-      const pending = outcome(
-        () => verifyResumeIdentityProof(strictPlatform(), framer, new Uint8Array(32), new Uint8Array(32), pinned),
-        label,
-        2000,
-      );
-      socket.pushFrame(seed);
-      const o = await pending;
-      await framer.close();
-      withDiagnostics(label, seed, 0, undefined, () => {
-        expect(o.kind).toBe('rejected');
-        assertTyped(label, seed, (o as { error: unknown }).error);
-      });
-    }
-  });
-
-  it('identity proof: every mutant of the proof frame rejects typed', async () => {
-    const pinned = new Uint8Array(32).fill(6);
-    const seed = proofSeed(pinned);
-    const mutants = byteMutants(seed);
-    let cases = 0;
-    for (const m of mutants) {
-      const socket = new FakeSocket();
-      const framer = new WsFramer(socket);
-      const pending = outcome(
-        () => verifyResumeIdentityProof(strictPlatform(), framer, new Uint8Array(32), new Uint8Array(32), pinned),
-        m.name,
-        2000,
-        m.bytes,
-        m.offset,
-        m.byte,
-      );
-      socket.pushFrame(m.bytes);
-      const o = await pending;
-      await framer.close();
-      withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
-        // Resolution is impossible: the fake 64-byte signature can never
-        // pass Ed25519 verification, so every mutant must refuse typed.
-        expect(o.kind).toBe('rejected');
-        assertTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset, m.byte);
-      });
-      cases++;
-    }
-    expect(cases).toBe(mutants.length);
   });
 
   /**

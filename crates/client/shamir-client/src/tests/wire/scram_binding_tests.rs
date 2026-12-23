@@ -4,19 +4,29 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
-use crate::client::transport::{
-    ChannelBinding, WireAuthInit, WireAuthOk, WireChallenge, WireClientProof,
-};
+use crate::client::transport::{ChannelBinding, WireAuthInit, WireChallenge, WireClientProof};
 use crate::client::{run_scram, ScramRequest};
-use crate::error::ClientError;
+use crate::error::{ClientError, IdentityFailure};
+use shamir_connect::common::credential::HolderKind;
 use shamir_connect::common::crypto::{sha256, Ed25519Keypair};
+use shamir_connect::common::handle::{
+    ConnectionNonce, Generation, GenerationNonce, SessionHandle, SessionIdentity,
+};
 use shamir_connect::common::identity::{
     build_challenge_identity_input, ChallengeIdentityTransport,
 };
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::{build_client_proof, DerivedKeys};
+use shamir_connect::common::time::UnixNanos;
+use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::common::wire::RotationInProgressWire;
+use shamir_connect::frames::activation::{
+    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+};
+use shamir_connect::frames::session::{listener_profile_name, SessionGrant, SESSION_AUDIENCE};
+use shamir_connect::server::activation::{ActivationBinding, ActivationServer};
 use shamir_connect::server::{
     AuthInitView, IdentitySnapshot, ListenerPolicy, ProofOutcome, ServerHandshake, ServerSecrets,
     UserRecord,
@@ -42,6 +52,8 @@ enum ChallengeCase {
     SubstituteMemory,
     SubstituteNonce,
     SubstitutePublicKey,
+    /// A genuine server, but no pin and no `accept_new_host`.
+    UnknownServer,
 }
 
 async fn run_negative_case(case: ChallengeCase) {
@@ -143,10 +155,12 @@ async fn run_negative_case(case: ChallengeCase) {
             ScramRequest {
                 username: NormalizedUsername::from_raw("scram-pin-negative").unwrap(),
                 binding,
-                trusted_pin: Some(sha256(&Ed25519Keypair::from_seed(&[9; 32]).public_bytes())),
+                trusted_pin: (!matches!(case, ChallengeCase::UnknownServer))
+                    .then(|| sha256(&Ed25519Keypair::from_seed(&[9; 32]).public_bytes())),
                 protocol_version: ProtocolVersion(2),
                 accept_new_host: false,
                 password: PASSWORD,
+                origin: None,
                 phase: Some(&phase),
             },
         )
@@ -167,28 +181,52 @@ async fn run_negative_case(case: ChallengeCase) {
         "no application payload may follow the rejected challenge"
     );
     match result {
+        Err(ClientError::UnknownServer { presented_pin })
+            if matches!(case, ChallengeCase::UnknownServer) =>
+        {
+            assert_eq!(
+                presented_pin,
+                sha256(&Ed25519Keypair::from_seed(&[9; 32]).public_bytes())
+            );
+        }
         Err(ClientError::Handshake {
             source: Some(source),
             ..
         }) => {
-            let expected_layout = matches!(
-                case,
-                ChallengeCase::V1Layout | ChallengeCase::MalformedOuter
+            assert!(
+                matches!(
+                    case,
+                    ChallengeCase::V1Layout | ChallengeCase::MalformedOuter
+                ),
+                "an identity case must report a changed identity, got {source}"
             );
             let typed = source
                 .downcast_ref::<shamir_connect::Error>()
                 .expect("typed shamir_connect handshake error");
-            if expected_layout {
-                assert!(
-                    matches!(typed, shamir_connect::Error::ChallengeLayout),
-                    "expected ChallengeLayout, got {typed:?}"
-                );
+            assert!(
+                matches!(typed, shamir_connect::Error::ChallengeLayout),
+                "expected ChallengeLayout, got {typed:?}"
+            );
+        }
+        Err(ClientError::ServerIdentityChanged(change)) => {
+            assert!(
+                !matches!(
+                    case,
+                    ChallengeCase::V1Layout | ChallengeCase::MalformedOuter
+                ),
+                "a layout case is not an identity refusal"
+            );
+            assert!(
+                matches!(change.cause, shamir_connect::Error::ServerIdentityChanged),
+                "expected ServerIdentityChanged, got {change:?}"
+            );
+            // Only a genuine signature of another key is a pin mismatch.
+            let reason = if matches!(case, ChallengeCase::ForeignSignedKey) {
+                IdentityFailure::PinMismatch
             } else {
-                assert!(
-                    matches!(typed, shamir_connect::Error::ServerIdentityChanged),
-                    "expected ServerIdentityChanged, got {typed:?}"
-                );
-            }
+                IdentityFailure::IdentitySigInvalid
+            };
+            assert_eq!(change.reason, reason);
         }
         Ok(_) => panic!("expected typed handshake error, got a completed handshake"),
         Err(other) => panic!("expected typed handshake error, got {other:?}"),
@@ -200,6 +238,11 @@ async fn run_negative_case(case: ChallengeCase) {
         3,
         "challenge rejection must remain in PHASE_SCRAM before PHASE_KDF"
     );
+}
+
+#[tokio::test]
+async fn scram_unknown_server_is_reported_with_its_pin_and_sends_no_proof() {
+    run_negative_case(ChallengeCase::UnknownServer).await;
 }
 
 #[tokio::test]
@@ -270,14 +313,37 @@ async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, bytes: &[
         .expect("write frame");
 }
 
-/// Emulated SCRAM server; returns the session id it issued.
+/// Emulated SCRAM server; returns the session id it issued together with the
+/// activation grant it minted.
+/// Client-side mirror of the auth_ok positional wire shape (the production
+/// `WireAuthOk` cannot be constructed from tests).
+#[derive(serde::Serialize)]
+struct AuthOkWire {
+    #[serde(with = "serde_bytes")]
+    server_signature: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    server_pub_key: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    identity_sig: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    session_id: Vec<u8>,
+    expires_at_ns: u64,
+    #[serde(with = "serde_bytes")]
+    resumption_ticket: Vec<u8>,
+    resumption_expires_at_ns: u64,
+    server_query_version: u8,
+    rotation_in_progress: Option<RotationInProgressWire>,
+    kdf_upgrade_required: Option<bool>,
+    dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+}
+
 async fn run_server<R, W>(
     reader: &mut R,
     writer: &mut W,
     transport_kind: TransportKind,
     binding_mode: BindingMode,
     exporter: [u8; 32],
-) -> [u8; 32]
+) -> ([u8; 32], SessionGrant)
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -387,7 +453,7 @@ where
     else {
         panic!("valid proof rejected");
     };
-    let typed = WireAuthOk {
+    let typed = AuthOkWire {
         server_signature: auth_ok.server_signature.to_vec(),
         server_pub_key: auth_ok.server_pub_key.to_vec(),
         identity_sig: auth_ok.identity_sig.to_vec(),
@@ -405,7 +471,65 @@ where
         &rmp_serde::to_vec(&typed).expect("serialize auth_ok"),
     )
     .await;
-    auth_ok.session_id
+
+    // Lane-2 activation exchange: challenge → confirm → grant.
+    let activation_identity = SessionIdentity::from_bytes(auth_ok.session_id);
+    let profile = SessionBindingProfile::new(
+        listener_profile_name(transport_kind).to_owned(),
+        transport_kind,
+        binding_mode,
+        exporter,
+    );
+    let now_ns = UnixNanos::try_now().expect("system clock").as_u64();
+    let mut activation = ActivationServer::new();
+    let challenge = activation
+        .begin(
+            &client_keys.client_key,
+            auth_message.as_bytes(),
+            &ActivationBinding {
+                session_identity: &activation_identity,
+                audience: SESSION_AUDIENCE,
+                origin: None,
+                profile: &profile,
+            },
+            now_ns,
+        )
+        .expect("activation begin");
+    write_frame(
+        writer,
+        &ActivationChallengeFrame {
+            challenge,
+            session_identity: activation_identity,
+        }
+        .encode()
+        .expect("encode activation challenge"),
+    )
+    .await;
+    let confirm = ActivationConfirmFrame::decode(&read_frame(reader).await)
+        .expect("decode activation confirm");
+    activation
+        .confirm(&confirm.challenge, &confirm.mac, now_ns)
+        .expect("activation confirm");
+    let grant = SessionGrant {
+        internal_identity: SessionIdentity::try_generate().expect("internal identity"),
+        handle: SessionHandle::try_generate().expect("session handle"),
+        generation: Generation::INITIAL,
+        generation_nonce: GenerationNonce::try_generate().expect("generation nonce"),
+        connection_nonce: ConnectionNonce::try_generate().expect("connection nonce"),
+        expires_at_ns: now_ns.saturating_add(3_600_000_000_000),
+        server_query_version: SERVER_QUERY_VERSION,
+        dictionaries: Vec::new(),
+    };
+    write_frame(
+        writer,
+        &ActivationGrantFrame {
+            session: grant.clone(),
+        }
+        .encode()
+        .expect("encode activation grant"),
+    )
+    .await;
+    (auth_ok.session_id, grant)
 }
 
 async fn run_binding(
@@ -437,6 +561,7 @@ async fn run_binding(
                 protocol_version: ProtocolVersion(2),
                 accept_new_host: true,
                 password: PASSWORD,
+                origin: None,
                 phase: None,
             },
         )
@@ -444,13 +569,17 @@ async fn run_binding(
         .expect("run_scram succeeds")
     };
 
-    let (session_id, outcome) = tokio::time::timeout(Duration::from_secs(60), async {
+    let (session, outcome) = tokio::time::timeout(Duration::from_secs(60), async {
         tokio::join!(server, client)
     })
     .await
     .expect("SCRAM exchange timed out");
+    let (session_id, grant) = session;
     assert_eq!(outcome.verified.success.session_id, session_id);
+    assert_eq!(outcome.grant, grant);
     assert_eq!(outcome.server_query_version, SERVER_QUERY_VERSION);
+    assert_eq!(outcome.holder.kind(), HolderKind::Mac);
+    assert_eq!(outcome.grant.server_query_version, SERVER_QUERY_VERSION);
 }
 
 #[tokio::test]

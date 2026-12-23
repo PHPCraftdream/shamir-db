@@ -8,7 +8,7 @@ Mermaid syntax and render inline on GitHub.
 
 ### Auth flows (sequence diagrams)
 - [01 — Initial Auth (full SCRAM)](01-initial-auth.md) — основной auth flow с channel binding и Ed25519 identity verify
-- [02 — Resumption](02-resumption.md) — fast reconnect через ticket с anti-downgrade и family counter
+- [02 — Активация и переподключение](02-resumption.md) — открытие сессии и её продолжение на новом соединении
 - [03 — Bootstrap](03-bootstrap.md) — создание первого admin (out-of-band pin mandatory)
 - [05 — Identity Rotation](05-identity-rotation.md) — broadcast active sessions + orphan recovery
 - [06 — Update User](06-update-user.md) — admin command с persist barrier и per-request validity

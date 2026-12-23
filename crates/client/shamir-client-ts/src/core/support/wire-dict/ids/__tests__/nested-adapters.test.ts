@@ -295,7 +295,7 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     expect(SLICE_ADAPTERS['ForEachOp']).toEqual({ adapter: 'for-each-op', members: 3 });
     expect(SLICE_ADAPTERS['BatchOp']).toEqual({ adapter: 'batch-op', members: 0 });
     expect(SLICE_ADAPTERS['DeliverMode']).toEqual({ adapter: 'deliver-mode', members: 0 });
-    expect(SLICE_ADAPTERS['SubscribeOp']).toEqual({ adapter: 'subscribe-op', members: 4 });
+    expect(SLICE_ADAPTERS['SubscribeOp']).toEqual({ adapter: 'subscribe-op', members: 5 });
     for (const name of Object.keys(C4M_ADAPTER_MODULES_MIRROR)) {
       expect(SLICE.has(name), name).toBe(false);
       expect(Object.hasOwn(SLICE_STRUCTS, name), name).toBe(false);

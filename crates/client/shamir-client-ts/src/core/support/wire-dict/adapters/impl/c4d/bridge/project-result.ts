@@ -26,6 +26,7 @@
  */
 
 import { wireFaultLabel } from '../../../../primitives/fault-codes.js';
+import { fieldFaults } from '../../../../../errors.js';
 import { structTable } from './lower-schema.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -127,6 +128,8 @@ export function projectTransactionInfo(value: unknown): unknown {
     } else if (key === 'reason' || key === 'error') {
       // Numeric `WireFault` objects fold to the stable label string.
       out[key] = wireFaultLabel(item) ?? item;
+      const faults = key === 'reason' ? fieldFaults(item) : [];
+      if (faults.length > 0) out['faults'] = faults;
     } else {
       out[key] = item;
     }
@@ -139,6 +142,12 @@ export function projectRecord(value: unknown): unknown {
   if (!isRecord(value)) return projectData(value);
   if (typeof value['typedReply'] === 'number') return value;
   return projectData(value);
+}
+
+/** A struct whose absent members are skipped: drop the decoder's `null`s. */
+function withoutNulls(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null));
 }
 
 /**
@@ -180,7 +189,8 @@ export function projectQueryResult(value: unknown): unknown {
       out[field.wire] = projectExternalEnum(raw);
       continue;
     }
-    out[field.wire] = raw;
+    // Every `Option` member of these two is skipped on the named side.
+    out[field.wire] = field.wire === 'pagination' || field.wire === 'explain' ? withoutNulls(raw) : raw;
   }
   return out;
 }
@@ -224,12 +234,25 @@ function projectBatchResponse(value: unknown): unknown {
   return out;
 }
 
-/** `ActivityPage`: each row's `kind` tag is an internally tagged enum. */
+/** `ActivityPage`: each row's `kind` tag is an internally tagged enum;
+ * `continuation` and `session_handle` are skipped when absent. */
 function projectActivityPage(value: unknown): unknown {
   if (!isRecord(value)) return value;
   const rows = value['rows'];
   if (!Array.isArray(rows)) return value;
-  return { ...value, rows: rows.map((row) => projectTaggedEnum('kind', row)) };
+  const page = withoutNulls(value) as Record<string, unknown>;
+  return { ...page, rows: rows.map((row) => withoutNulls(projectTaggedEnum('kind', row))) };
+}
+
+/** `OperatorStatus`: the sparse durability overrides drop their unset members. */
+function projectOperatorStatus(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value['repositories'])) return value;
+  return {
+    ...value,
+    repositories: value['repositories'].map((repo) => (isRecord(repo)
+      ? { ...repo, effective: withoutNulls(repo['effective']), stored: withoutNulls(repo['stored']) }
+      : repo)),
+  };
 }
 
 /** `DdlOpStatus`: `kind` and `state` are externally tagged enums. */
@@ -264,6 +287,8 @@ export function projectDbReply(response: Record<string, unknown>): Record<string
       return { ...response, visibility: projectTaggedEnum('state', response['visibility']) };
     case 'activity_page':
       return { ...response, page: projectActivityPage(response['page']) };
+    case 'status':
+      return { ...response, status: projectOperatorStatus(response['status']) };
     case 'ddl_op_status':
       return response['status'] === null || response['status'] === undefined
         ? response

@@ -59,6 +59,7 @@ fn make_config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -420,7 +421,7 @@ async fn batch_with_after_query_cycle_returns_circular_dependency_over_wire() {
 
     let resp = client.execute_with_touch("seqdb", b2.build()).await;
     match resp {
-        Err(ClientError::Db { code, message }) => {
+        Err(ClientError::Db { code, message, .. }) => {
             assert_eq!(code, "validation", "unexpected error code: {message}");
             // FK1 §15: the numeric wire carries the stable classification
             // only (free-text messages are not transmitted); the cycle is

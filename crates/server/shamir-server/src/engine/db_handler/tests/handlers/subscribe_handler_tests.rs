@@ -23,7 +23,7 @@ use shamir_query_types::subscription_wire::{
     SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
 };
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::wire::preflight::encode_reply;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::TableRef;
 
@@ -43,6 +43,7 @@ fn activation_request<'a>(
         db_name: "test_db",
         batch,
         actor: Actor::System,
+        liveness: None,
     }
 }
 
@@ -94,6 +95,7 @@ async fn activate_subscriptions_injects_sub_id_into_response() {
     };
 
     let subscribe_op = SubscribeOp {
+        incarnations: false,
         subscribe: vec![source],
         deliver: DeliverMode::Records,
         initial: false,
@@ -197,6 +199,7 @@ async fn activate_subscriptions_enforces_per_connection_cap() {
     };
     let make_op = || {
         BatchOp::Subscribe(SubscribeOp {
+            incarnations: false,
             subscribe: vec![make_source()],
             deliver: DeliverMode::Records,
             initial: false,
@@ -303,6 +306,7 @@ async fn bridge_self_exit_releases_registry_slot() {
     // Empty `subscribe` list → the bridge authorizes zero sources and returns
     // early. No explicit Unsubscribe is ever sent.
     let subscribe_op = SubscribeOp {
+        incarnations: false,
         subscribe: vec![],
         deliver: DeliverMode::Records,
         initial: false,
@@ -581,6 +585,7 @@ fn legacy_unsub_value(sub_id: i64) -> QueryResultValue {
 
 fn subscribe_op() -> SubscribeOp {
     SubscribeOp {
+        incarnations: false,
         subscribe: vec![SubscriptionSource {
             table: TableRef {
                 repo: "main".into(),
@@ -713,12 +718,9 @@ fn assert_slot_substitution(
     grants: &[(OpSlot, SubscriptionResultValue)],
     typed_hex: Option<&str>,
 ) {
-    let unprojected = encode_reply(
-        &DbResponse::Batch {
-            response: response.clone(),
-        },
-        BodyCodec::Numeric,
-    )
+    let unprojected = encode_reply(&DbResponse::Batch {
+        response: response.clone(),
+    })
     .expect("encode unprojected");
     assert!(
         !unprojected
@@ -748,12 +750,9 @@ fn assert_slot_substitution(
             qr.value = Some(QueryResultValue::Grant(produced.clone()));
         }
     }
-    let expected = encode_reply(
-        &DbResponse::Batch {
-            response: expected_response,
-        },
-        BodyCodec::Numeric,
-    )
+    let expected = encode_reply(&DbResponse::Batch {
+        response: expected_response,
+    })
     .expect("encode expected");
     let projected = crate::db_handler::subscribe_handler::project_reply_bytes(response, grants)
         .expect("encode projected");

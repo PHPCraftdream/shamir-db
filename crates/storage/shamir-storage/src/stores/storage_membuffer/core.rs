@@ -304,6 +304,9 @@ pub struct MemBufferStore {
     pub(super) telemetry: Arc<BufferTelemetry>,
 }
 
+/// The longest TTL moka accepts; it panics on a longer one.
+const MAX_CACHE_TTL: Duration = Duration::from_secs(1_000 * 365 * 24 * 60 * 60);
+
 /// Build a fresh moka cache configured from `cfg`. Values are tagged
 /// `CacheEntry`s.
 pub(super) fn build_cache(cfg: &MemBufferConfig) -> MokaCache<RecordKey, CacheEntry, THasher> {
@@ -341,13 +344,20 @@ pub(super) fn build_cache(cfg: &MemBufferConfig) -> MokaCache<RecordKey, CacheEn
         },
     );
     if let Some(ttl) = cfg.ttl_ms {
-        builder = builder.time_to_live(Duration::from_millis(ttl));
+        builder = builder.time_to_live(Duration::from_millis(ttl).min(MAX_CACHE_TTL));
     }
     builder.build_with_hasher(THasher::default())
 }
 
 impl MemBufferStore {
     pub fn new(inner: Arc<dyn Store>, config: MemBufferConfig) -> Self {
+        let store = Self::without_flusher(inner, config);
+        store.spawn_flusher();
+        store
+    }
+
+    /// No background drain: for a view whose writes never enter `dirty`.
+    pub(super) fn without_flusher(inner: Arc<dyn Store>, config: MemBufferConfig) -> Self {
         #[cfg(test)]
         {
             Self::new_inner(inner, config, Default::default())
@@ -366,7 +376,9 @@ impl MemBufferStore {
         config: MemBufferConfig,
         hook: crate::membuffer_clear_race_hook::ClearRaceHook,
     ) -> Self {
-        Self::new_inner(inner, config, hook)
+        let store = Self::new_inner(inner, config, hook);
+        store.spawn_flusher();
+        store
     }
 
     /// Task #535 round 2: install a `BatchInsertPauseHook` fired between
@@ -424,6 +436,17 @@ impl MemBufferStore {
         let notify = Arc::new(Notify::new());
         let shutdown = Arc::new(AtomicBool::new(false));
 
+        Self {
+            inner,
+            state,
+            notify,
+            shutdown,
+            flush_errors,
+            telemetry,
+        }
+    }
+
+    fn spawn_flusher(&self) {
         // Background flusher.
         //
         // Maintenance-gate note (task #2021 item 3): this task is
@@ -444,10 +467,10 @@ impl MemBufferStore {
         // than "everything on the server is stopped": the MemBuffer
         // flusher and TTL maintenance keep running during a freeze, by
         // design (see the online-export section of the operations guide).
-        let weak_state = Arc::downgrade(&state);
-        let weak_notify = Arc::downgrade(&notify);
-        let weak_shutdown = Arc::downgrade(&shutdown);
-        let inner_for_task = Arc::clone(&inner);
+        let weak_state = Arc::downgrade(&self.state);
+        let weak_notify = Arc::downgrade(&self.notify);
+        let weak_shutdown = Arc::downgrade(&self.shutdown);
+        let inner_for_task = Arc::clone(&self.inner);
         tokio::spawn(async move {
             loop {
                 let state = match weak_state.upgrade() {
@@ -490,15 +513,6 @@ impl MemBufferStore {
                 state.cache.load().run_pending_tasks().await;
             }
         });
-
-        Self {
-            inner,
-            state,
-            notify,
-            shutdown,
-            flush_errors,
-            telemetry,
-        }
     }
 
     /// Hot-reload the buffer config. Drains all in-flight dirty

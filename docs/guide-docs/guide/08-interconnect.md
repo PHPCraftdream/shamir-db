@@ -128,8 +128,21 @@ as its final durable step, creates an exact whole-repository pull profile and a
 loop or Pull starts while paused. An exact artifact/identity/arguments retry
 finishes a missing subscription without importing rows again; an existing
 matching subscription is left unchanged, including if already active. Conflicts
-are refused. Durable publication is unsupported off Unix. Offline authorization
+are refused. Durable publication is unsupported off Unix. A repository without a single
+committed write has nothing to seed, and the export refuses it. Offline authorization
 is OS filesystem authority; protect seed artifacts as sensitive data.
+
+An interrupted install continues in the same data directory with the same
+artifact, verifying the rows already loaded; a newly exported artifact starts
+clean. `replication-seed-export --hold-hours N` (default 72, `0` = none) makes
+the source keep the catch-up journal: retention certifies no gap above the
+exported version until the hold expires. Each follower then has its own hold,
+taken with its first pull (also without a seed, from version 0), released when
+it reaches the head, extended only while it advances and bounded in bytes. A
+follower names itself on each pull with the capability
+`follower:<id>@<node_id>`, and a seeded one its artifact with
+`seed_hold:<manifest digest>`. Details, listing and cancelling:
+[`09-seed-recovery.md`](./09-seed-recovery.md) §3.2.
 
 Online `Resume` still requires root `Manage`. Before writing active state it
 contacts the real authenticated upstream using Hello and validates the named
@@ -141,6 +154,11 @@ settled source position, certified affected horizon, exclusive upstream owner,
 and checked bookmark-plus-one are required. Refusal leaves the subscription
 unchanged and returns a distinct `seed_*` code. Dropping/recreating a subscription
 does not remove the repository receipt or bypass these checks.
+
+History retention is a per-node storage setting: neither the seed image nor the
+change stream carries the leader's `set_retention` policy. A seeded table starts
+as current-only; set the policy on the follower, again after every new seed
+install, and before relying on the follower as a replacement for the leader.
 
 The follower fences Hello and every Pull's identity/schema metadata **before
 payload decoding or apply**. Missing identity, a new lineage/history epoch, or
@@ -171,7 +189,10 @@ runbook and real process-crash acceptance scenario belong to SEED-5.
 (`crates/query/shamir-query-types/src/batch/batch_op.rs`), Не путать с DDL
 `CreateSubscription`/`DropSubscription`/`AlterSubscription`/`ListSubscriptions`:
 это подписки **репликации** (follower → leader, `REPLICATION.md §5.5`), а
-не клиентский push. Тесты:
+не клиентский push. Подписка держится за таблицу, а не за имя: если таблицу
+источника (или её репозиторий либо базу) удалили или переименовали, поток сразу
+завершается `ReactiveError{unknown_table}` и `Closed`; изменения таблицы,
+сделанные до этого, доставляются раньше (`SUBSCRIPTIONS.md`, §1). Тесты:
 `subscriptions::tests::{bridge_tests, registry_tests,
 target_match_tests, filter_eval_tests, filter_lens_parity_tests,
 cache_eviction_tests, cache_depth_probe_tests, reactive_limits_tests}`
@@ -275,9 +296,10 @@ VR-style epoch fencing protects against events from a stale leader, but
   out-of-band comparison. During key rotation, add the new pin alongside the
   old one during the 7-day overlap or the subscription stops with
   `upstream_key_mismatch`.
-* **Map records cannot reliably be read on the follower.** Field keys are
-  leader interner ids; events carry no id-to-name bindings, so decoding can
-  fail or return wrong field names. Per-event field-name translation is planned.
+* **Field names travel with the events.** Record values are keyed by the
+  leader's interner ids; each event carries the name of every id its records
+  use, and the follower rewrites them into its own dictionary. An event that
+  uses an id it does not name is refused before anything of it is applied.
 * **Follower secondary indexes are unsupported and fail closed.** Events
   touching any indexed table (hash, unique, sorted, FTS, functional or vector)
   are rejected before any data or version is applied, naming the table and
@@ -291,8 +313,38 @@ VR-style epoch fencing protects against events from a stale leader, but
 * **DDL, schema and metadata are not replicated**, only transaction data
   writes. Create the same databases, repos and tables on the follower first;
   **do not create secondary indexes there**. A missing repo causes backoff
-  (`ReplError::UnknownFollowerRepo`), but an event for a missing table is
-  skipped with a warning and its bookmark still advances, losing those writes.
+  (`ReplError::UnknownFollowerRepo`); an event for a missing table stops the
+  loop with `ApplyRejected` before anything of it is applied.
+* **A replaced source table stops the follower.** Each pulled change carries the
+  incarnation of the table it was written to; the follower records which one its
+  table of that name follows. When the source table behind a name is dropped and
+  created again (or another one is renamed into the name) while the follower's
+  table stays, the follower applies what precedes the replacement, nothing of the
+  new table, and the subscription takes the state `table_replaced` (not
+  quarantined: reads stay available, `status_message` says which table). To go
+  on: drop and re-create that table on the follower, then
+  `ALTER SUBSCRIPTION ... RESUME`. If the source renamed a table into the name,
+  the rows it already had are not in the journal: rename the follower's table the
+  same way instead, or reseed ([guide 09](./09-seed-recovery.md)). Events from an
+  older source, and journal entries written before this, carry no incarnation and
+  are applied by table name, as before; an older follower ignores it.
+* **What a follower records, and when.** A format 2 seed install records the
+  source incarnations it copied ([guide 09](./09-seed-recovery.md)). A follower
+  with nothing recorded for a table (upgraded, or seeded from a format 1
+  artifact) takes them from the leader's Hello, which lists the repository's
+  tables, once it has applied everything up to the version that Hello names or
+  the leader has nothing more for it; a change pulled before that records the
+  incarnation it carries. A Hello that fails when the loop starts is asked for
+  again once a pull succeeds. A leader that lists no tables records nothing, so
+  there the first change decides.
+* **What a follower takes on trust.** A replica table that held rows before
+  anything recorded its source table cannot be checked: a source table dropped
+  and created again before that contact, or between the follower's position and
+  it with no change of the earlier table left to read, gives the same Hello and
+  the same changes as one that never was. The subscription stays `active` and
+  its `status_message` names those tables. If the source did re-create one, drop
+  and re-create it on the follower and reseed
+  ([guide 09](./09-seed-recovery.md)).
 * **Journal holes can be silent.** Events are queued after version
   publication, outside the commit lock. Concurrent leader writes can journal
   11 before 10; once a follower applies 11, it never asks for 10. Persistence

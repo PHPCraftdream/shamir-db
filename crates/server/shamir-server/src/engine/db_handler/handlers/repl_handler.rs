@@ -20,8 +20,9 @@
 //! arms a shared per-repository visibility wake before the final re-read, then
 //! waits for that wake, a coarse fallback, or the unchanged deadline. A bounded
 //! completion-lag burst and minimum dwell limit wake-driven retries. This is
-//! **not** a subscription — the leader holds no per-follower state, takes no
-//! locks, and never blocks writers. The wait is bounded by `~wait_ms`.
+//! **not** a subscription — the only per-follower state is the follower's
+//! journal hold, and writers are never blocked. The wait is bounded by
+//! `~wait_ms`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,9 +48,11 @@ tokio::task_local! {
 
 use shamir_connect::server::session::Session;
 use shamir_db::access::{Action, ResourcePath};
+use shamir_db::engine::repo::SeedFollower;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::{
-    ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER, REPL_CAP_IDENTITY_FENCE,
+    follower_of, seed_hold_of, ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER,
+    REPL_CAP_IDENTITY_FENCE,
 };
 use shamir_query_types::wire::replicated::{
     ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireReplicatedEvent,
@@ -62,7 +65,7 @@ use shamir_sync::replication::LeaderStreamMetrics;
 use crate::replication::in_process::{
     MAX_PULL_EVENTS, PULL_FALLBACK_STEP, PULL_LAG_BURST, PULL_MIN_PARK_DWELL,
 };
-use crate::replication::source::{authorized_publications, live_schema};
+use crate::replication::source::{advertised_tables, authorized_publications, live_schema};
 
 use crate::db_handler::handler::{session_actor, ShamirDbHandler};
 
@@ -216,6 +219,8 @@ impl ShamirDbHandler {
                     };
                 }
             }
+            // Before `current_version`: see `ReplRepoInfo::tables`.
+            let tables = advertised_tables(instance);
             let current_version = self
                 .db
                 .current_commit_version(db_name, repo_name)
@@ -255,6 +260,7 @@ impl ShamirDbHandler {
                 }
             };
             repos.push(ReplRepoInfo {
+                tables,
                 schema_digest: Some(schema_digest),
                 settled_version: Some(settled_version),
                 publications: publications.clone(),
@@ -350,6 +356,22 @@ impl ShamirDbHandler {
                 leader_epoch: self.leader_epoch,
                 fault_code: WireFaultCode::Validation,
             };
+        }
+        // A follower's first load keeps the journal it still needs in its own
+        // hold, bound to the authenticated account (best-effort: a hold that
+        // is not extended only expires sooner).
+        let (follower_id, node_id) = follower_of(capabilities).unwrap_or_default();
+        let follower = SeedFollower {
+            user_id: session.user_id,
+            user: session.username.clone(),
+            follower_id: follower_id.to_owned(),
+            node_id: node_id.to_owned(),
+        };
+        let tracked = instance
+            .track_journal_hold(&follower, seed_hold_of(capabilities), from_version)
+            .await;
+        if let Err(error) = tracked {
+            tracing::warn!("replication: journal hold for {db}/{repo} failed: {error}");
         }
         // Clamp limit to a non-zero floor so the journal read always has
         // room to return at least one event. A `limit == 0` request is
@@ -472,6 +494,23 @@ impl ShamirDbHandler {
             }
         }
 
+        // The events were read by name: a repository replaced meanwhile has
+        // another dictionary, so serve nothing from it under this one.
+        let still_served = self
+            .db
+            .get_db(db)
+            .and_then(|db| db.get_repo(repo))
+            .is_some_and(|live| Arc::ptr_eq(live.write_domain(), instance.write_domain()));
+        let dictionary = match instance.dictionary_incarnation().await {
+            Ok(dictionary) if still_served => dictionary,
+            _ => {
+                return ReplResponse::Error {
+                    leader_epoch: self.leader_epoch,
+                    fault_code: WireFaultCode::Internal,
+                };
+            }
+        };
+
         let wire_events: Vec<WireReplicatedEvent> =
             jr.0.iter()
                 .map(|event| WireReplicatedEvent {
@@ -492,9 +531,11 @@ impl ShamirDbHandler {
                                 shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
                             },
                             value: change.value.as_ref().map(|value| value.to_vec()),
+                            incarnation: event.event.incarnation_of(&change.table),
                         })
                         .collect(),
                     field_bindings: event.field_bindings.clone(),
+                    dictionary: Some(dictionary),
                 })
                 .collect();
         let events_bytes = match wire_encode(&wire_events) {

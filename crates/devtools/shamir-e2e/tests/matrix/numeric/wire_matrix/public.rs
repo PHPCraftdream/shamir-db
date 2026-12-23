@@ -1,5 +1,8 @@
+use std::rc::Rc;
+
 use futures::StreamExt;
 use shamir_client::builder::batch::Batch;
+use shamir_client::builder::dict::Detached;
 use shamir_client::builder::doc;
 use shamir_client::builder::val::lit_u64;
 use shamir_client::builder::write::{delete, insert, update};
@@ -60,8 +63,9 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
             .select(["sku", "marker", "wide", "payload"]),
     )
     .expect("query build");
+    let read = read.build();
     let response = client
-        .execute_with_touch(db, read.build())
+        .execute(db, read.clone())
         .await
         .expect("filtered projected read succeeds");
     let records = &response.results[&OpSlot(0)].records;
@@ -98,6 +102,35 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         ),
         "select slot 3 is the projected binary 'payload'"
     );
+    // The same read as the application sees it: keyed by names, plus `_id`.
+    let named = client
+        .execute_with_touch(db, read)
+        .await
+        .expect("named projected read succeeds");
+    let rows = &named.results[&OpSlot(0)].records;
+    assert_eq!(rows.len(), 1, "filter selects the seeded row");
+    let QueryRecord::Direct(row @ QueryValue::Map(fields)) = &rows[0] else {
+        panic!(
+            "named read returns a name-keyed Direct row, got {:?}",
+            rows[0]
+        );
+    };
+    assert_eq!(fields.len(), 5, "`_id` and the four columns: {row:?}");
+    assert_eq!(
+        row.get("_id").and_then(QueryValue::as_str),
+        record_id.map(|id| id.to_string()).as_deref(),
+        "`_id` is the source record id"
+    );
+    assert_eq!(row.get("sku"), Some(&QueryValue::Str("a5-row".to_owned())));
+    assert_eq!(
+        row.get("marker"),
+        Some(&QueryValue::Str("seeded".to_owned()))
+    );
+    assert_eq!(row.get("wide"), Some(&QueryValue::from(u64::MAX)));
+    assert_eq!(
+        row.get("payload"),
+        Some(&QueryValue::Bin(vec![0x00, 0x7f, 0xff]))
+    );
     let mut big_read = Batch::new();
     big_read.id(3);
     big_read
@@ -126,10 +159,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         .await
         .expect("cursor yields first page")
         .expect("cursor row");
-    assert_eq!(
-        cursor_field_str(&cursor_row, dict.as_ref(), "sku"),
-        Some("a5-row")
-    );
+    assert_eq!(cursor_row.get_value_str("sku"), Some("a5-row"));
     cursor.close().await.expect("cursor close reaches server");
 
     let mut update_row = Batch::new();
@@ -326,7 +356,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     let mut cursor = client.stream_cursor(
         db,
         Query::from("items")
-            .with_scope(dict.clone())
+            .with_scope(Rc::new(Detached(dict.clone())))
             .where_eq("sku", "a5-no-such-row")
             .build()
             .expect("query build"),
@@ -350,25 +380,5 @@ fn scope_table(client: &Client, db: &str, repo: &str) -> ScopeTable {
     ScopeTable {
         repo: repo.to_string(),
         incarnation: incarnation.to_vec(),
-    }
-}
-
-/// Read a named string field from a cursor-page row: the cursor carries the
-/// numeric id-keyed tag-22 row, resolved through the repo scope dictionary.
-fn cursor_field_str<'a>(
-    record: &'a QueryRecord,
-    dict: &dyn shamir_client::builder::dict::FieldResolver,
-    field: &str,
-) -> Option<&'a str> {
-    match record {
-        QueryRecord::Direct(value) => value.get(field).and_then(|v| v.as_str()),
-        QueryRecord::Full(DVal::Map(fields), _) => {
-            let id = shamir_client::builder::dict::FieldResolver::field(dict, field).ok()?;
-            match fields.get(&id)? {
-                DVal::String(value) => Some(value.as_str()),
-                _ => None,
-            }
-        }
-        _ => None,
     }
 }

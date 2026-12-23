@@ -9,8 +9,10 @@ use zeroize::Zeroizing;
 use crate::common::crypto::{
     constant_time_eq, ed25519_verify_strict, hmac_sha256, sha256, Ed25519Keypair,
 };
-use crate::common::domain_tags::AUTH_KEY_FINGERPRINT_V1;
+use crate::common::domain_tags::{AUTH_KEY_ENROLL_V1, AUTH_KEY_FINGERPRINT_V1};
 use crate::common::error::{Error, Result};
+
+use super::transcript::Transcript;
 
 /// User credential algorithm identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +101,30 @@ pub fn verify_user_signature(
     signature: &UserSignature,
 ) -> bool {
     ed25519_verify_strict(&public_key.0, message, &signature.0)
+}
+
+/// Bytes a new user key signs to prove possession at enrollment.
+///
+/// Layout: tag `AUTH_KEY_ENROLL_V1`, then `bytes(server_identity_pin)`
+/// (SHA-256 of the server identity key of the signer's session),
+/// `bytes(account)`, `bytes(public_key_fingerprint)`, `bytes(challenge_id)`,
+/// `bytes(nonce)`, `u64(expires_at_ns)`.
+pub fn build_auth_key_enrollment_transcript(
+    server_identity_pin: &[u8; 32],
+    account: &str,
+    public_key: &UserPublicKey,
+    challenge_id: &str,
+    nonce: &[u8; 32],
+    expires_at_ns: u64,
+) -> Vec<u8> {
+    let mut t = Transcript::new(AUTH_KEY_ENROLL_V1);
+    t.bytes(server_identity_pin)
+        .bytes(account.as_bytes())
+        .bytes(&public_key.fingerprint())
+        .bytes(challenge_id.as_bytes())
+        .bytes(nonce)
+        .u64(expires_at_ns);
+    t.finish()
 }
 
 /// Kind of holder proof (matches the credential algorithm used to sign).

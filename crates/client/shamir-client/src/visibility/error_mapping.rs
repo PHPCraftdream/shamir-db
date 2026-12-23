@@ -1,7 +1,7 @@
 use shamir_query_types::wire::DbResponse;
 
-use crate::error::render_fault;
-use crate::ClientError;
+use crate::error::{detailed_fault, render_fault};
+use crate::{ClientError, LostOutcome};
 
 /// Map only actual wire fields; generic Error carries no structured positions.
 ///
@@ -25,11 +25,18 @@ pub(crate) fn map_response(response: DbResponse) -> Result<DbResponse, ClientErr
                 requested,
                 visible_through,
                 blocking_version,
+                outcome: LostOutcome::NothingApplied,
             })
         }
         DbResponse::Error { fault } => {
             let (code, message) = render_fault(&fault);
-            Err(ClientError::Db { code, message })
+            Err(ClientError::Db {
+                code,
+                message,
+                fault: detailed_fault(fault),
+                // `ClientError::of_request` knows what was sent.
+                outcome: LostOutcome::NothingApplied,
+            })
         }
         // The two P1/P2 success kinds are accepted BY NAME (not through the
         // catch-all below) and returned unchanged.

@@ -83,7 +83,10 @@ impl<Key: Eq + Hash + Ord + Clone + Serialize + Debug> Serialize for Value<Key> 
             Value::Int(i) => serializer.serialize_i64(*i),
             Value::F64(f) => serializer.serialize_f64(*f),
             Value::Dec(d) => serializer.serialize_str(&d.to_string()),
-            Value::Big(b) => serializer.serialize_str(&b.to_string()),
+            Value::Big(b) => match unsigned_above_i64(b) {
+                Some(n) => serializer.serialize_u64(n),
+                None => serializer.serialize_str(&b.to_string()),
+            },
             Value::Str(s) => serializer.serialize_str(s),
             Value::Bin(b) => serializer.serialize_bytes(b),
             Value::List(l) => {
@@ -109,6 +112,13 @@ impl<Key: Eq + Hash + Ord + Clone + Serialize + Debug> Serialize for Value<Key> 
             }
         }
     }
+}
+
+/// `b` as the unsigned integer above `i64::MAX` it holds, if it is one. Such a
+/// value has one form, the msgpack uint64 a decode reads it from. Any other
+/// `Big` is written as its decimal string.
+pub(crate) fn unsigned_above_i64(b: &BigInt) -> Option<u64> {
+    u64::try_from(b).ok().filter(|n| *n > i64::MAX as u64)
 }
 
 fn parse_key_prefix(key: &str) -> (Option<&str>, &str) {

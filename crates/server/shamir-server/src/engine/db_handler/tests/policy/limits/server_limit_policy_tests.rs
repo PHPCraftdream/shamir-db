@@ -14,9 +14,12 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest};
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::wire::WireFaultCode;
 
 use crate::config::QueryLimitsConfig;
 use crate::db_handler::config::QueryLimitsCap;
+use crate::db_handler::declare_live_scopes;
+use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};
 use crate::version::CURRENT_QUERY_LANG_VERSION;
 
@@ -103,7 +106,8 @@ fn repeated() -> BatchRequest {
     batch.build()
 }
 
-async fn run(handler: &ShamirDbHandler, request: BatchRequest, tx: bool) -> DbResponse {
+async fn run(handler: &ShamirDbHandler, mut request: BatchRequest, tx: bool) -> DbResponse {
+    declare_live_scopes(handler.db(), "app", &mut request).await;
     let session = session();
     if tx {
         let opened = handler
@@ -121,12 +125,11 @@ async fn run(handler: &ShamirDbHandler, request: BatchRequest, tx: bool) -> DbRe
         response
     } else {
         handler
-            .execute(
-                &session,
+            .execute_with_rid(
+                &ExecuteCtx::new(&session, &ConnectionServices::without_push(0), None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 request,
-                &ConnectionServices::without_push(0),
             )
             .await
     }
@@ -162,8 +165,8 @@ fn server_policy_rejects_total_queries_in_execute_and_tx_execute() {
     on_big_stack(server_policy_rejects_total_queries_body);
 }
 
-/// Limit / pagination / work-budget refusals fold onto the shared caller-shape
-/// `Validation` fault (FK1 §15: no per-limit codes exist in the namespace).
+/// Iteration / pagination / work-budget refusals fold onto the shared
+/// caller-shape `Validation` fault; nesting has its own code.
 /// `expected` names the legacy classification only for diagnostics.
 fn assert_code(response: DbResponse, expected: &str) {
     match response {
@@ -171,7 +174,7 @@ fn assert_code(response: DbResponse, expected: &str) {
             let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(
                 fault.code,
-                shamir_query_types::wire::WireFaultCode::Validation,
+                WireFaultCode::Validation,
                 "{expected} must fold onto Validation; got {code}: {message}"
             );
         }
@@ -186,7 +189,17 @@ async fn server_policy_rejects_nesting_body() {
     })
     .await;
     for tx in [false, true] {
-        assert_code(run(&handler, nested(2), tx).await, "nesting_too_deep");
+        match run(&handler, nested(2), tx).await {
+            DbResponse::Error { fault } => {
+                assert_eq!(fault.code, WireFaultCode::NestingTooDeep, "tx={tx}");
+                assert_eq!(
+                    fault.numeric_limit,
+                    Some(1),
+                    "the operator's bound, tx={tx}"
+                );
+            }
+            other => panic!("expected nesting_too_deep, got {other:?}"),
+        }
     }
 }
 

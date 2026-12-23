@@ -34,11 +34,11 @@ use tokio_rustls::TlsConnector;
 
 use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
 use shamir_connect::common::crypto::sha256;
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
-use shamir_scram_test_support::decode_auth_ok;
+use shamir_scram_test_support::{decode_auth_ok, Activation, Binding, HeldSession};
 
 use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
@@ -74,7 +74,7 @@ struct WireClientProof {
 
 async fn roundtrip<R, W>(
     req: &DbRequest,
-    sid: [u8; 32],
+    sid: HeldSession,
     next_rid: &mut u32,
     w: &mut W,
     r: &mut R,
@@ -86,9 +86,9 @@ where
     let bytes = shamir_query_types::wire::codec::wire_encode(req).expect("encode req");
     let rid = *next_rid;
     *next_rid += 1;
-    let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
-    let envelope_bytes = envelope.to_msgpack().expect("envelope encode");
-    write_frame(w, &envelope_bytes).await.expect("send request");
+    write_frame(w, &sid.request(rid, bytes))
+        .await
+        .expect("send request");
     let resp_bytes = tokio::time::timeout(
         Duration::from_secs(10),
         read_frame(r, MAX_FRAME_SIZE_DEFAULT),
@@ -295,19 +295,10 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     // the placeholder pin doesn't match (which it won't, since it's all-
     // zero). The callback receives the real pin as `[u8; 32]` — we record
     // it and treat it as the trust-decision step.
-    // Server is expected to issue a resumption ticket — assert it does so
-    // we don't silently regress §5.4 / SESSION_RESUMPTION wiring.
+    // The session is opened by the activation exchange; no ticket is issued.
     assert!(
-        !ok_wire.resumption_ticket.is_empty(),
-        "server must issue a resumption ticket in auth_ok",
-    );
-    // Ticket expiry is computed by `issue_initial_ticket` from the same
-    // wall-clock as the session expiry; both use a 24h TTL, so they are
-    // ~equal. Just assert the ticket carries a non-zero TTL.
-    assert!(
-        ok_wire.resumption_expires_at_ns >= ok_wire.expires_at_ns
-            || ok_wire.resumption_expires_at_ns > 0,
-        "ticket must carry an expiry timestamp",
+        ok_wire.resumption_ticket.is_empty() && ok_wire.resumption_expires_at_ns == 0,
+        "auth_ok must not carry a resumption ticket",
     );
     let auth_ok = ServerAuthOk {
         server_signature: sig32,
@@ -315,8 +306,8 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
         identity_sig: id_sig,
         session_id,
         expires_at_ns: ok_wire.expires_at_ns,
-        resumption_ticket: Some(ok_wire.resumption_ticket.clone()),
-        resumption_expires_at_ns: Some(ok_wire.resumption_expires_at_ns),
+        resumption_ticket: None,
+        resumption_expires_at_ns: None,
         rotation_in_progress: None,
         kdf_upgrade_required: None,
     };
@@ -343,6 +334,19 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     // Step B: against `prod`, create repo+table, insert, read back.
     // -----------------------------------------------------------------
 
+    let session = Activation::new(
+        &derived.client_key,
+        &am,
+        session_id,
+        Binding {
+            transport: TransportKind::Tcp,
+            mode: BindingMode::TlsExporter,
+            exporter,
+        },
+    )
+    .run(&mut r, &mut w)
+    .await;
+
     let mut next_rid: u32 = 1;
 
     // --- Step A: create `prod` db ---
@@ -354,7 +358,7 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
         db: "default".into(),
         batch: mk_batch.build(),
     };
-    let resp_a = roundtrip(&req_a, session_id, &mut next_rid, &mut w, &mut r).await;
+    let resp_a = roundtrip(&req_a, session, &mut next_rid, &mut w, &mut r).await;
     match resp_a {
         DbResponse::Batch { response } => {
             assert!(response.results.contains_key(&OpSlot(0)), "create_db ok");
@@ -372,7 +376,7 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
         db: "prod".into(),
         batch: work_batch.build(),
     };
-    let resp_b = roundtrip(&req_b, session_id, &mut next_rid, &mut w, &mut r).await;
+    let resp_b = roundtrip(&req_b, session, &mut next_rid, &mut w, &mut r).await;
     match resp_b {
         DbResponse::Batch { response } => {
             assert!(response.results.contains_key(&OpSlot(0)), "create_repo ok");
@@ -421,7 +425,7 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
         db: "prod".into(),
         batch: rw_batch.build(),
     };
-    let resp_c = roundtrip(&req_c, session_id, &mut next_rid, &mut w, &mut r).await;
+    let resp_c = roundtrip(&req_c, session, &mut next_rid, &mut w, &mut r).await;
     match resp_c {
         DbResponse::Batch { response } => {
             let rd = response.results.get(&OpSlot(1)).expect("rd alias");

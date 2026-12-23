@@ -33,6 +33,7 @@ use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::{Session, SessionPermissions, SessionStore};
 
+use crate::db_handler::execute::ExecuteCtx;
 use crate::engine::db_handler::activity::InFlightRequest;
 
 use shamir_db::access::{principal64, Actor};
@@ -450,18 +451,17 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
         // The real write is refused BEFORE execution (the slot gate sits
         // ahead of the budget wait and the engine call).
         let refused = handler
-            .execute(
-                &alice,
+            .execute_with_rid(
+                &ExecuteCtx::new(&alice, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 insert_batch(&handler).await,
-                &conn,
             )
             .await;
         match refused {
             DbResponse::Error { fault } => {
                 let (code, _message) = crate::db_handler::db_fault_parts(&fault);
-                assert_eq!(code, "invalid_request", "expected the fixed busy code");
+                assert_eq!(code, "server_busy", "expected the fixed busy code");
             }
             _ => panic!("a saturated session's write must be refused"),
         }
@@ -479,12 +479,11 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
         // overwrite could otherwise mask an earlier side effect).
         drop(held);
         let empty = handler
-            .execute(
-                &alice,
+            .execute_with_rid(
+                &ExecuteCtx::new(&alice, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 read_batch(&handler).await,
-                &conn,
             )
             .await;
         match empty {
@@ -500,12 +499,11 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
 
         // The same write is now admitted and lands EXACTLY ONE row.
         let admitted = handler
-            .execute(
-                &alice,
+            .execute_with_rid(
+                &ExecuteCtx::new(&alice, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 insert_batch(&handler).await,
-                &conn,
             )
             .await;
         assert!(
@@ -513,12 +511,11 @@ fn real_write_is_refused_before_side_effect_when_session_is_saturated() {
             "the write must be admitted once the slot is free"
         );
         let counted = handler
-            .execute(
-                &alice,
+            .execute_with_rid(
+                &ExecuteCtx::new(&alice, &conn, None),
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 read_batch(&handler).await,
-                &conn,
             )
             .await;
         match counted {

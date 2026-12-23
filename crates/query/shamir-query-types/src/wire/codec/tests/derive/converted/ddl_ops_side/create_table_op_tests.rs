@@ -1,6 +1,6 @@
 use crate::admin::{ConstraintsDto, CreateTableOp, FieldRuleDto, Retention};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![field_id(value)]).unwrap()
@@ -80,7 +80,6 @@ fn create_table_op_minimal_has_exact_numeric_bytes_and_named_refusal() {
         wire_decode::<CreateTableOp>(MINIMAL_NUMERIC).unwrap(),
         value
     );
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -95,7 +94,6 @@ fn create_table_op_fully_populated_has_exact_numeric_bytes_and_named_refusal() {
     let retention = value.retention.as_ref().unwrap();
     assert_eq!(wire_encode(retention).unwrap(), RETENTION_NUMERIC);
     assert_eq!(rmp_serde::to_vec_named(retention).unwrap(), RETENTION_NAMED);
-    assert!(!is_wire_mode());
 }
 
 #[test]
@@ -119,5 +117,4 @@ fn create_table_op_rejects_unknown_member_and_positional_payload() {
         matches!(error, StrictIdsError::PositionalStruct),
         "{error:?}"
     );
-    assert!(!is_wire_mode());
 }

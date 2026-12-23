@@ -1,11 +1,10 @@
 /**
  * Application-schema MIGRATIONS through the Node napi binding
  * (release-1 R1c step 4, design §7.4). Batches are produced ONLY with the
- * typed TypeScript builders; the napi `execute(Buffer)` FFI is exercised
- * as TRANSPORT ONLY.
+ * typed TypeScript builders and go through `execute`.
  *
  * 1. `..._accepts_typed_typescript_built_batch` — a builder-built status
- *    batch through the RAW Buffer FFI agrees with the typed status read.
+ *    batch agrees with the typed status read.
  * 2. `..._error_and_status_round_trip` — applied-prefix status round trip;
  *    client-side `drift` refusal AND the wire-level top-level
  *    `DbResponse::Error` (`schema_migration_checksum_mismatch`, mapped by
@@ -19,9 +18,7 @@
 
 'use strict';
 
-const { encode, decode } = require('@msgpack/msgpack');
 const { ShamirClient, ShamirDbError } = require('shamir-client');
-const native = require('shamir-client/native');
 const { createControlledProxy } = require('../helpers/controlled-proxy');
 const {
   Batch,
@@ -76,17 +73,6 @@ function isMigrationError(e, code) {
 
 function toHex(bytes) {
   return Buffer.from(bytes).toString('hex');
-}
-
-/**
- * The RAW napi `execute(db, Buffer)` FFI — transport only. The batch is
- * a builder-built object; encoding mirrors the wrapper's own contract
- * (`useBigInt64`), nothing is hand-built on the wire.
- */
-async function executeBuffer(client, db, batchObj) {
-  const buf = Buffer.from(encode(batchObj, { useBigInt64: true }));
-  const resp = await bounded(native.ShamirClient.prototype.execute.call(client, db, buf));
-  return decode(resp, { useBigInt64: true });
 }
 
 /** One `create_table` migration body at the given one-based ordinal. */
@@ -169,19 +155,19 @@ module.exports = async function (ctx) {
     assert(st.in_flight === undefined || st.in_flight === null,
       'no unresolved entry on a fresh journal');
 
-    // The SAME read-only op, built by the wire builder, sent through the
-    // RAW Buffer FFI: accepted, and the decoded reply agrees.
+    // The SAME read-only op, built by the wire builder and sent as an
+    // ordinary batch: accepted, and the decoded reply agrees.
     const batch = Batch.create(`st-${db}`)
       .add(STATUS_ALIAS, applicationSchemaStatus({ database_identity: identity }))
       .build();
-    const resp = await executeBuffer(client, db, batch);
+    const resp = await bounded(client.execute(db, batch));
     const record = resp.results[STATUS_ALIAS].records[0];
-    assert(record, 'raw FFI status should return a record');
-    assert(!record.error, 'raw FFI status should not report an error');
+    assert(record, 'builder-batch status should return a record');
+    assert(!record.error, 'builder-batch status should not report an error');
     assertEq(BigInt(record.last_applied_ordinal), 0n,
-      'raw FFI status agrees with the typed client on the journal head');
+      'builder-batch status agrees with the typed client on the journal head');
     assertEq(record.target.database_identity, identity,
-      'raw FFI status echoes the serving identity');
+      'builder-batch status echoes the serving identity');
   });
 
   // ──────────────────────────────────────────────────────────────────
@@ -258,20 +244,9 @@ module.exports = async function (ctx) {
         driftedSubmissions,
       ))
       .build();
-    const driftResp = await executeBuffer(client, db, driftPlanBatch);
-    // Raw FFI: the plan rejection is the TOP-LEVEL error envelope
-    // `{kind:'error',code,message}` — there is no `results` payload.
-    assertEq(driftResp && driftResp.kind, 'error',
-      'the drifted plan is a top-level DbResponse::Error');
-    assertEq(driftResp && driftResp.code, 'schema_migration_checksum_mismatch',
-      'the stable checksum-mismatch code on the wire');
-    assert(String(driftResp && driftResp.message)
-        .includes('redefines applied ordinal'),
-      `diagnostic preserved: ${driftResp && driftResp.message}`);
-
-    // The typed wrapper maps the same raw envelope to `ShamirDbError`
-    // with the stable code (native lib.rs `encode_db_error` → wrapper.js
-    // `decodeOrThrow`) — one execution, no duplicated raw assertion.
+    // The wrapper maps the error envelope to `ShamirDbError` with the
+    // stable code (native lib.rs `encode_db_error` → wrapper.js
+    // `throwIfError`).
     let driftTypedErr = null;
     try {
       await bounded(client.execute(db, driftPlanBatch));
@@ -281,7 +256,7 @@ module.exports = async function (ctx) {
     assert(driftTypedErr instanceof ShamirDbError,
       `expected ShamirDbError, got ${driftTypedErr && driftTypedErr.name}`);
     assertEq(driftTypedErr.code, 'schema_migration_checksum_mismatch',
-      'typed stable code from the raw error envelope');
+      'typed stable code from the error envelope');
 
     // SNAPSHOT: the refusal left the journal untouched (a plan never
     // writes): head still ordinal 1 with the ORIGINAL canonical
@@ -318,90 +293,39 @@ module.exports = async function (ctx) {
       'server code preserved verbatim');
     assertEq(identProbeErr.retryable, false, 'identity mismatch is never retryable');
 
-    // IN-DOUBT through REAL PUBLIC BUILDERS ONLY, no crash seam (fresh
-    // database inside this test): the migration's table already exists, so
-    // the handler's `if_not_exists` succeeds silently while the exact
-    // created-from-absent postcondition FAILS — the server records
-    // started + operation intent + in_doubt with no completion, exactly
-    // like the shamir-db crash seam
-    // (apply_execution_tests.rs `a_failed_postcondition_leaves_started_and_
-    // intent_without_completion_and_is_reported`) but over the real wire.
-    const indoubtDb = await setupDurableDb(client, 'node_mig_indoubt');
-    await bounded(client.execute(indoubtDb,
-      Batch.create(`ct-${indoubtDb}`)
+    // A create over an existing table is refused before anything is
+    // journaled, `if_not_exists` or not; the database is not fenced.
+    const takenDb = await setupDurableDb(client, 'node_mig_taken');
+    await bounded(client.execute(takenDb,
+      Batch.create(`ct-${takenDb}`)
         .add('ct', ddl.createTable('items_rt', { repo: 'main' }))
         .build()));
-    const indoubtSet = new ApplicationMigrationSet([
-      tableBody('node-mig-in-doubt', 1, 'conflicting create', 'items_rt',
+    const takenSet = new ApplicationMigrationSet([
+      tableBody('node-mig-taken', 1, 'create an existing table', 'items_rt',
         { repo: 'main', if_not_exists: true }),
     ]);
-    const indoubtIdentity = await discoverIdentity(client, indoubtSet, indoubtDb);
-    const indoubtMigrations = new ApplicationMigrationClient(
+    const takenIdentity = await discoverIdentity(client, takenSet, takenDb);
+    const takenMigrations = new ApplicationMigrationClient(
       client,
-      { database_identity: indoubtIdentity },
-      indoubtSet,
+      { database_identity: takenIdentity },
+      takenSet,
     );
-    let postcondErr = null;
+    let takenErr = null;
     try {
-      await bounded(indoubtMigrations.applyNext(indoubtDb));
+      await bounded(takenMigrations.applyNext(takenDb));
     } catch (e) {
-      postcondErr = e;
+      takenErr = e;
     }
-    assert(postcondErr, 'the conflicting create must be refused');
-    assert(isMigrationError(postcondErr, 'schema_migration_postcondition_failed'),
-      `expected typed postcondition failure, got ${postcondErr && postcondErr.code}`);
-    assertEq(postcondErr.retryable, false, 'postcondition failure is never retryable');
-
-    // Status reports the typed in-doubt: the stable `server_error` code,
-    // the unresolved in-flight entry with its status, operation index and
-    // the recorded postcondition evidence, and an EMPTY applied prefix.
-    const indoubtSt = await bounded(indoubtMigrations.status(indoubtDb));
-    assertEq(indoubtSt.server_error, 'schema_migration_in_doubt',
-      'status fails closed with the stable in-doubt code');
-    const flight = indoubtSt.in_flight;
-    assert(flight, 'the unresolved in-flight entry is reported');
-    assertEq(flight.migrationId, 'node-mig-in-doubt', 'in-flight id');
-    assertEq(BigInt(flight.ordinal), 1n, 'in-flight ordinal');
-    assertEq(flight.status, 'in_doubt', 'in-flight status');
-    assertEq(BigInt(flight.operationIndex), 0n, 'in-flight operation index');
-    assert(String(flight.inDoubtReason).includes('postcondition'),
-      `evidence names the failed postcondition: ${flight.inDoubtReason}`);
-    assert(Array.isArray(indoubtSt.applied) && indoubtSt.applied.length === 0,
+    assert(takenErr, 'a create over an existing table must be refused');
+    assert(isMigrationError(takenErr, 'server'),
+      `expected a server refusal, got ${takenErr && takenErr.code}`);
+    assertEq(takenErr.serverCode, 'exists', 'server code preserved verbatim');
+    const takenSt = await bounded(takenMigrations.status(takenDb));
+    assert(!takenSt.server_error, 'no journal error after the refusal');
+    assert(takenSt.in_flight === undefined || takenSt.in_flight === null,
+      'nothing was journaled');
+    assert(Array.isArray(takenSt.applied) && takenSt.applied.length === 0,
       'nothing was applied');
-
-    // PLAN REFUSAL during the unresolved window: the real server refuses
-    // every plan while the journal is unresolved with the top-level
-    // `DbResponse::Error` envelope carrying the stable
-    // `schema_migration_in_doubt` code (plan.rs unresolved check), asserted
-    // through the RAW Buffer FFI first.
-    const emptyPredecessor = { ordinal: 0, checksum: new Array(32).fill(0) };
-    const indoubtPlanBatch = Batch.create(PLAN_ALIAS)
-      .add(PLAN_ALIAS, applicationSchemaPlan(
-        { database_identity: indoubtIdentity },
-        emptyPredecessor,
-        indoubtSet.entries.map(({ body, checksum }) =>
-          schemaMigrationSubmission(body, checksum)),
-      ))
-      .build();
-    const indoubtPlanResp = await executeBuffer(client, indoubtDb, indoubtPlanBatch);
-    assertEq(indoubtPlanResp && indoubtPlanResp.kind, 'error',
-      'the plan during the unresolved window is a top-level DbResponse::Error');
-    assertEq(indoubtPlanResp && indoubtPlanResp.code, 'schema_migration_in_doubt',
-      'the stable in-doubt code on the wire');
-
-    // The typed wrapper maps the SAME envelope to `ShamirDbError` with the
-    // stable code (native lib.rs `encode_db_error` → wrapper.js
-    // `decodeOrThrow`).
-    let indoubtTypedErr = null;
-    try {
-      await bounded(client.execute(indoubtDb, indoubtPlanBatch));
-    } catch (e) {
-      indoubtTypedErr = e;
-    }
-    assert(indoubtTypedErr instanceof ShamirDbError,
-      `expected ShamirDbError, got ${indoubtTypedErr && indoubtTypedErr.name}`);
-    assertEq(indoubtTypedErr.code, 'schema_migration_in_doubt',
-      'typed stable in-doubt code from the raw error envelope');
 
     // Honest boundary: the unsupported-operation code cannot be PROVOKED
     // here — it requires an OLD REAL PEER server or a SCRIPTED TLS PEER,

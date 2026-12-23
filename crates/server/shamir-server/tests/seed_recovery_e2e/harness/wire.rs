@@ -320,6 +320,8 @@ pub async fn delete_row(admin: &Client, table: &str, id: &str) {
 }
 
 /// Full row set of `table`, sorted by `id` — the convergence comparator.
+/// Each row keeps the `_id` the client adds: a follower must hold the
+/// leader's records, not copies of their fields.
 pub async fn read_rows(client: &Client, table: &str) -> Vec<QueryValue> {
     let mut batch = Batch::new();
     batch.id(11);
@@ -346,6 +348,10 @@ pub async fn read_rows(client: &Client, table: &str) -> Vec<QueryValue> {
                     "leader read must arrive as a name-keyed Direct row after client de-interning, got {record:?}"
                 );
             };
+            assert!(
+                value.get("_id").is_some(),
+                "leader row carries no `_id`: {value:?}"
+            );
             value.clone()
         })
         .collect();
@@ -425,6 +431,7 @@ pub fn synthetic_hello(
     ReplResponse::Hello {
         leader_epoch: 1,
         repos: vec![ReplRepoInfo {
+            tables: Vec::new(),
             db: DB.to_string(),
             repo: REPO.to_string(),
             current_version: settled_version,

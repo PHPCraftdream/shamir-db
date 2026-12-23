@@ -5,7 +5,7 @@
 //! Mapping evidence (all OBSERVED on this branch):
 //! - `state status` / `version show` → the typed top-level
 //!   `DbRequest::Status` (wire `db_message.rs`) through the SDK's
-//!   `Client::status` (`client/api/admin.rs`); the reply is
+//!   `Client::status` (`client/api/admin/operations.rs`); the reply is
 //!   `DbResponse::Status { status: OperatorStatus }`. The observed format
 //!   epoch and stamp outcome were captured by the server LAUNCHER at boot;
 //!   the shell never reads the data directory.
@@ -122,15 +122,16 @@ pub(in crate::shell) enum StateCommand {
         table: String,
         rows: u64,
     },
-    /// `data get DB REPO TABLE KEY --scope HEX` — the P2 exact-key point
+    /// `data get DB REPO TABLE KEY [SCOPE]` — the P2 exact-key point
     /// read; KEY is Base58 and SCOPE is the 32-hex-digit §B.6 dictionary
-    /// fence, both validated before any connection.
+    /// fence (learned by the client when omitted), both validated before any
+    /// connection.
     Get {
         db: String,
         repo: String,
         table: String,
         key: String,
-        scope: String,
+        scope: Option<String>,
     },
 }
 
@@ -177,7 +178,11 @@ impl StateCommand {
                     .map(|_| ())
                     .map_err(|_| ShellError::InvalidRecordId)?;
                 // The §B.6 scope fence: exactly 32 hex digits → 16 bytes.
-                parse_scope_hex(scope).map(|_| ())
+                scope
+                    .as_deref()
+                    .map(parse_scope_hex)
+                    .transpose()
+                    .map(|_| ())
             }
             _ => Ok(()),
         }
@@ -273,12 +278,26 @@ impl StateCommand {
                 // validate() already parsed this key; the parse is repeated
                 // here because `key` is owned text and validate borrows.
                 let id: RecordId = key.parse().map_err(|_| ShellError::InvalidRecordId)?;
-                let incarnation = parse_scope_hex(scope)?;
-                let record = client.get_record(db, repo, table, id, incarnation).await?;
+                let record = match scope {
+                    Some(scope) => {
+                        let incarnation = parse_scope_hex(scope)?;
+                        // Fetched before the read: names fetched after it
+                        // could belong to another dictionary.
+                        let dictionary = client.dump_repo(db, repo).await;
+                        let record = client.get_record(db, repo, table, id, incarnation).await?;
+                        dictionary?;
+                        record
+                    }
+                    None => client
+                        .sdk()
+                        .get_record_named(db, repo, table, id)
+                        .await
+                        .map_err(request_error)?,
+                };
                 let payload = match record {
                     QueryRecord::Direct(qv) => value(&qv)?,
                     QueryRecord::Full(dval, _) => {
-                        client.dump_repo(db, repo).await?;
+                        client.refresh_repo(db, repo).await?;
                         let qv = dval_to_named(client, db, repo, &dval)?;
                         value(&qv)?
                     }
@@ -348,7 +367,7 @@ impl StateCommand {
 /// Extract the one-op batch result as an owned, unprojected
 /// [`QueryResult`]. A missing or skipped op slot is a protocol mismatch,
 /// reported as `Server` without echoing peer-supplied detail.
-fn take_result(response: BatchResponse, slot: u64) -> Result<QueryResult, ShellError> {
+pub(super) fn take_result(response: BatchResponse, slot: u64) -> Result<QueryResult, ShellError> {
     let mut results = response.results;
     let result = results.get_mut(&OpSlot(slot)).ok_or(ShellError::Server)?;
     if result.skipped {

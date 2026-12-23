@@ -1,19 +1,18 @@
 //! Frame decoding and the background reader task for the rid-demux mux.
 
-use std::io::Cursor;
 use std::sync::Arc;
 
-use rmpv::Value;
-use serde::Deserialize;
 use tokio::sync::oneshot;
 
 use shamir_connect::common::envelope::{ROLE_ERROR, ROLE_PUSH, ROLE_RESPONSE};
+use shamir_connect::common::msgpack_reader::MsgpackReader;
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 
 use shamir_query_types::subscription_wire::{decode_push, PushKind as WirePushKind};
 use shamir_transport_tcp::framing::{read_frame_into, FrameError, MAX_FRAME_SIZE_DEFAULT};
 
 use crate::error::{ClientError, CloseCause};
+use crate::LostOutcome;
 
 use super::lifecycle::{Lifecycle, LifecycleHooks, ShutdownGuard};
 
@@ -45,35 +44,27 @@ enum DemuxResult {
 const MAX_FRAME_DEPTH: usize = 8;
 
 fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
-    // Bound the nesting BEFORE the recursive value decode below, so a peer
-    // cannot drive the reader into unbounded recursion.
-    if shamir_connect::common::msgpack_extent::depth_exceeds(buf, buf.len(), MAX_FRAME_DEPTH) {
+    if shamir_connect::common::msgpack_extent::depth_exceeds(buf, buf.len(), MAX_FRAME_DEPTH)
+        || shamir_connect::common::msgpack_extent::scan(buf) != Some(buf.len())
+    {
         return None;
     }
-    let mut decoder = rmp_serde::Deserializer::new(Cursor::new(buf));
-    let value = Value::deserialize(&mut decoder).ok()?;
-    if decoder.get_ref().position() != buf.len() as u64 {
-        return None;
-    }
-    let fields = value.as_array()?;
-    let role = fields.first()?.as_u64()?;
+    // Typed borrowed reads: a hostile element count costs no memory.
+    let mut fields = MsgpackReader::new(buf);
+    let len = fields.array_len()?;
+    let role = fields.uint()?;
     match role {
-        role if role == u64::from(ROLE_RESPONSE) && fields.len() == 3 => {
-            let rid = decode_optional_rid(&fields[1])?;
-            let Value::Binary(payload) = &fields[2] else {
-                return None;
-            };
-            Some(DemuxResult::Response {
-                rid,
-                payload: payload.clone(),
-            })
+        role if role == u64::from(ROLE_RESPONSE) && len == 3 => {
+            let rid = decode_optional_rid(&mut fields)?;
+            let payload = fields.bin()?.to_vec();
+            Some(DemuxResult::Response { rid, payload })
         }
-        role if role == u64::from(ROLE_ERROR) && fields.len() == 3 => {
-            let rid = decode_optional_rid(&fields[1])?;
-            let error = fields[2].as_str()?.to_owned();
+        role if role == u64::from(ROLE_ERROR) && len == 3 => {
+            let rid = decode_optional_rid(&mut fields)?;
+            let error = fields.str()?.to_owned();
             Some(DemuxResult::Error { rid, error })
         }
-        role if role == u64::from(ROLE_PUSH) && fields.len() == 2 => {
+        role if role == u64::from(ROLE_PUSH) && len == 2 => {
             // Decode the push root from the ORIGINAL bytes: re-encoding the
             // parsed value would launder non-canonical identifier encodings.
             let payload = buf.strip_prefix(&[0x92, ROLE_PUSH][..])?;
@@ -103,15 +94,14 @@ fn push_root_to_envelope(
     }
 }
 
-fn decode_optional_rid(value: &rmpv::Value) -> Option<Option<u32>> {
-    match value {
-        rmpv::Value::Nil => Some(None),
-        rmpv::Value::Integer(number) => number
-            .as_u64()
-            .and_then(|rid| u32::try_from(rid).ok())
-            .map(Some),
-        _ => None,
+fn decode_optional_rid(fields: &mut MsgpackReader<'_>) -> Option<Option<u32>> {
+    if fields.nil() {
+        return Some(None);
     }
+    fields
+        .uint()
+        .and_then(|rid| u32::try_from(rid).ok())
+        .map(Some)
 }
 
 /// Await the reader task's response for `rid`, optionally bounded by a
@@ -146,7 +136,7 @@ pub(crate) async fn await_pending_response(
             r = rx => r,
             cause = state.closed_wait() => {
                 state.pending.map.remove_sync(&rid);
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(cause, LostOutcome::Unknown));
             }
         },
         Some(d) => tokio::select! {
@@ -155,12 +145,12 @@ pub(crate) async fn await_pending_response(
                 Ok(res) => res,
                 Err(_elapsed) => {
                     state.pending.map.remove_sync(&rid);
-                    return Err(ClientError::RequestTimeout(d));
+                    return Err(ClientError::RequestTimeout(d, LostOutcome::Unknown));
                 }
             },
             cause = state.closed_wait() => {
                 state.pending.map.remove_sync(&rid);
-                return Err(ClientError::ConnectionClosed(cause));
+                return Err(ClientError::ConnectionClosed(cause, LostOutcome::Unknown));
             }
         },
     };
@@ -169,6 +159,7 @@ pub(crate) async fn await_pending_response(
         // oneshot sender was dropped — reader task died.
         Err(_) => Err(ClientError::ConnectionClosed(
             state.cause().unwrap_or(CloseCause::ReaderCancelled),
+            LostOutcome::Unknown,
         )),
     }
 }
@@ -229,7 +220,13 @@ pub(crate) async fn reader_task<R>(
 
         let (rid, outcome) = match result {
             DemuxResult::Response { rid, payload } => (rid, Ok(payload)),
-            DemuxResult::Error { rid, error } => (rid, Err(ClientError::Server { code: error })),
+            DemuxResult::Error { rid, error } => {
+                let refusal = ClientError::Server {
+                    code: error,
+                    outcome: LostOutcome::Unknown,
+                };
+                (rid, Err(refusal))
+            }
             DemuxResult::Push(_) => unreachable!(),
         };
 

@@ -15,6 +15,7 @@ use shamir_types::core::interner::InternerKey;
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::{admin_typed_result, dto_from_storage, index2_kind};
 use super::schema_codec::dto_list_from_catalogue;
+use super::scope_pin::NameHeld;
 
 fn err_code(code: &str, msg: impl Into<String>) -> BatchError {
     BatchError::QueryError {
@@ -49,6 +50,7 @@ impl ShamirAdminExecutor {
         let db = &self.db_name;
 
         // Authz: Action::Read on the table (introspection).
+        let held = NameHeld::observe(&self.actor, self.live_repo(repo), table);
         self.shamir
             .authorize_access(
                 &self.actor,
@@ -218,6 +220,12 @@ impl ShamirAdminExecutor {
             None => Some(None),
         };
         let mode = Some(Some(meta.mode as u32));
+
+        // Everything above was read by name.
+        held.require(self.live_repo(repo), table)?;
+        // Names above came from the live repo: it must be the declared one.
+        self.pinned
+            .require_live(self.shamir.get_db(db).as_ref(), repo)?;
 
         // ── Compose final response ───────────────────────────────────
         admin_typed_result(TypedReplyDto::DescribeTable(DescribeTableReceipt {

@@ -12,6 +12,9 @@ pub(super) enum Frame {
 pub(super) type NumericPush = SubscriptionPush;
 pub(super) type Stash = Vec<(Vec<u8>, Frame)>;
 
+/// More pushes than any leg provokes ahead of one reply.
+const PUSH_LIMIT: usize = 64;
+
 pub(super) fn grant_prefix() -> Vec<u8> {
     vec![0x81, 0x09]
 }
@@ -52,6 +55,10 @@ pub(super) fn next_frame(
     if !stash.is_empty() {
         return Ok(stash.remove(0));
     }
+    read_frame(raw)
+}
+
+fn read_frame(raw: &mut RawNative) -> Result<(Vec<u8>, Frame), String> {
     let payload = raw.recv_frame()?;
     let frame = classify(&payload)?;
     Ok((payload, frame))
@@ -62,8 +69,19 @@ pub(super) fn next_reply(
     stash: &mut Stash,
     rid: u32,
 ) -> Result<Vec<u8>, String> {
-    loop {
-        let (payload, frame) = next_frame(raw, stash)?;
+    reply_past_pushes(|| read_frame(raw), stash, rid)
+}
+
+/// Read until the reply of `rid`, stashing the pushes ahead of it. The stash
+/// holds pushes only, so it is not read back here. Bounded: a loop that never
+/// returns outlives the test's own timeout on its blocking thread.
+pub(super) fn reply_past_pushes(
+    mut read: impl FnMut() -> Result<(Vec<u8>, Frame), String>,
+    stash: &mut Stash,
+    rid: u32,
+) -> Result<Vec<u8>, String> {
+    while stash.len() < PUSH_LIMIT {
+        let (payload, frame) = read()?;
         match frame {
             Frame::Reply { rid: got, res } if got == u64::from(rid) => return Ok(res),
             Frame::Reply { rid: got, .. } => {
@@ -72,6 +90,7 @@ pub(super) fn next_reply(
             Frame::Push(_) => stash.push((payload, frame)),
         }
     }
+    Err(format!("no reply rid {rid} behind {PUSH_LIMIT} pushes"))
 }
 
 pub(super) fn next_push(

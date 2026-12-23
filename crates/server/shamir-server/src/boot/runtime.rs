@@ -5,6 +5,7 @@
 //! arbitrary shutdown future. Only the shutdown trigger differs between
 //! modes; the boot + graceful-drain logic is identical.
 
+use shamir_types::core::own_frame::on_heap;
 #[cfg(test)]
 use std::future::Future;
 #[cfg(test)]
@@ -98,8 +99,7 @@ pub async fn serve(
         bootstrap,
         ..launcher
     };
-    let handle = launcher
-        .launch()
+    let handle = on_heap(|| launcher.launch())
         .await
         .map_err(|e| anyhow::anyhow!("server boot failed: {e}"))?;
 
@@ -113,7 +113,7 @@ pub async fn serve(
     shutdown.await;
     tracing::info!("shutting down");
 
-    let report = drain_server(handle, drain_deadline()).await;
+    let report = on_heap(|| drain_server(handle, drain_deadline())).await;
     crate::observability::record_shutdown(&report);
     Ok(report)
 }

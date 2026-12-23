@@ -8,7 +8,7 @@
 # crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/
 # wire_dictionary_ledger/removal_register/manifest.rs (fn expected_slots):
 #   DbRequest, DbResponse   EXPLICIT production ids: live `wire_codec(id = N)`
-#                           tags (23 + 28 ids) plus the reserved tombstones
+#                           tags (27 + 31 ids) plus the reserved tombstones
 #                           DbRequest 13–16 and DbResponse 7–10 (old role
 #                           names kept); NOT declaration order;
 #   ReplyRecord             ReplyTypeId discriminants, id 3 reserved;
@@ -50,6 +50,10 @@ DbRequest	28	ListAuthKeys	live
 DbRequest	29	BeginAuthKeyEnrollment	live
 DbRequest	30	AddAuthKey	live
 DbRequest	31	RevokeAuthKey	live
+DbRequest	32	Logout	live
+DbRequest	33	KickSessions	live
+DbRequest	34	OpenRestSession	live
+DbRequest	35	IssueRestNonces	live
 DbResponse	0	Pong	live
 DbResponse	1	VisibilityObserved	live
 DbResponse	2	AsOfVisibilityTimeout	live
@@ -82,6 +86,9 @@ DbResponse	28	AuthKeysListed	live
 DbResponse	29	AuthKeyEnrollmentChallenge	live
 DbResponse	30	AuthKeyAdded	live
 DbResponse	31	AuthKeyRevoked	live
+DbResponse	32	SessionsEnded	live
+DbResponse	33	RestSessionOpened	live
+DbResponse	34	RestNoncesIssued	live
 GrantResult	0	ExportStartReceipt	reserved
 GrantResult	1	ExportStatusReceipt	reserved
 GrantResult	2	ExportCancelReceipt	reserved
@@ -136,6 +143,7 @@ SubscriptionKeyRecord	1	op	live
 SubscriptionKeyRecord	2	key	live
 SubscriptionKeyRecord	3	commit_version	live
 SubscriptionKeyRecord	4	source_ordinal	live
+SubscriptionKeyRecord	5	incarnation	live
 SubscriptionPush	0	kind	live
 SubscriptionPush	1	sub	live
 SubscriptionPush	2	seq	live
@@ -147,5 +155,6 @@ SubscriptionRecord	2	key	live
 SubscriptionRecord	3	value	live
 SubscriptionRecord	4	commit_version	live
 SubscriptionRecord	5	source_ordinal	live
+SubscriptionRecord	6	incarnation	live
 UnsubscribeGrant	0	unsubscribe_grant	live
 UnsubscribeGrant	1	sub_id	live

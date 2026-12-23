@@ -180,19 +180,6 @@ export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
   deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>',
   nil_preserving_query_result_value: 'Option<QueryResultValue>',
 };
-// Round numeric-fkts27 mirror (of `../pinned-member-facts.ts`): the
-// artifact-refusal serde pair on the function/validator `source`/`wasm`
-// members (function_ops.rs 11-32, validator_ops.rs 8-29) rides its exact
-// `Type.member` seed set — a PRESENT artifact is refused on the wire path,
-// the member is admitted only absent; any other member key or hook value
-// fails closed.
-export const ARTIFACT_REFUSAL_SERIALIZE_WITH = 'serialize_artifact_refusal';
-export const ARTIFACT_REFUSAL_DESERIALIZE_WITH = 'deserialize_artifact_refusal';
-export const ARTIFACT_REFUSAL_MEMBER_KEYS: ReadonlySet<string> = new Set([
-  'CreateFunctionOp.source', 'CreateFunctionOp.wasm',
-  'CheckFunctionSpec.source', 'CheckFunctionSpec.wasm',
-  'CreateValidatorOp.source', 'CreateValidatorOp.wasm',
-]);
 // Round batch-l O8 mirror (of `PINNED_WRITE_SLOT_OPERAND_HELPERS` in
 // `../pinned-member-facts.ts`): the CLOSED write-slot operand helper pairs
 // (`types.rs` 102-103/146-147/186-194; operand.rs 23 + the literal
@@ -401,8 +388,7 @@ export function sliceSelection(
                   PINNED_DESERIALIZE_WITH[fact.value ?? ''] === field.type ||
                   (PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`] !== undefined &&
                     PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`]![0] === field.type &&
-                    PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`]![2] === fact.value) ||
-                  (fact.value === ARTIFACT_REFUSAL_DESERIALIZE_WITH && ARTIFACT_REFUSAL_MEMBER_KEYS.has(`${name}.${field.wire}`))) &&
+                    PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`]![2] === fact.value)) &&
                 (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') || fieldRidesOptionalBin(field, `${name}.${field.wire}`) || fieldRidesPinnedWith(field) ||
                   // Round C4f: the closed base58 `RecordId` member forms are
                   // pinned byte rules (scalars/record_id_string.rs and the
@@ -676,7 +662,7 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // lineage-id member (repl_response_tests.rs Hello goldens); the five
   // adapter-owned C4l types mirror the `../nested-seeds.ts` additions
   // (`batch_response_tests.rs`, `schema_migration_*_tests.rs` literals).
-  'ReplRepoInfo',
+  'ReplRepoInfo', 'ReplTableInfo',
   'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp',
   'InsertConflict', // round numeric-fktsgen: target is the Vec<IdPath> widening.
 ]);
@@ -891,12 +877,7 @@ export function memberAdmissible<F extends {
     // member); any other one fails closed.
     if (
       fact.name === 'serialize_with' &&
-      !(fact.value === 'serde_bytes::serialize' && field.type === 'Vec<u8>') &&
-      // Round numeric-fkts27 mirror: the artifact-refusal write hook VALUE is
-      // admissible here (memberAdmissible carries no member key; the exact
-      // `Type.member` key gate lives in `memberTag`/`../generate-nested.ts`
-      // and in the `sliceSelection` struct gate above).
-      fact.value !== ARTIFACT_REFUSAL_SERIALIZE_WITH
+      !(fact.value === 'serde_bytes::serialize' && field.type === 'Vec<u8>')
     ) {
       return false;
     }

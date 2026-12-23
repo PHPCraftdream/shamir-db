@@ -152,13 +152,14 @@ pub(crate) use exec::exec_scope;
 use exec::{batch_execute, batch_validate, execution_deadline, executor_traits, interactive_tx};
 pub use fk::reverse_fk_scan::build_reverse_fk_entries;
 use fk::{fk_actions, fk_on_update, fk_restrict};
-use runner::{param_subst, query_runner, query_value_serializer, result_size};
+use runner::{param_subst, query_runner, result_size};
 // Only the executor (which actually drives a TableManager) lives here.
 // DTOs, the topological planner, and the `$query` reference parser are
 // all pure-data and live in `shamir-query-types::batch` — re-exported
 // here so callers keep using `shamir_db::query::batch::*` paths.
-pub use authorized::{AccessGate, Authorized};
+pub use authorized::{registration_changed, AccessGate, Authorized};
 pub use batch_execute::execute_batch;
+pub use control::scope_fence::check_field_scopes;
 pub use exec_scope::ExecScope;
 pub use execution_deadline::ExecutionDeadline;
 pub use executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker, TableResolver};

@@ -14,10 +14,10 @@ use crate::batch::EdgeKind;
 use crate::batch::{BatchResponse, TransactionInfo, VisibilityState};
 use crate::read::{DdlOpKind, DdlOpState, DdlOpStatus, FieldId, QueryRecord, QueryResult};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::{
-    CursorId, DbResponse, OperatorStatus, ReplResponse, StatusReplication, StatusRepository,
-    StatusRole, StatusStampOutcome, StatusWal,
+    CursorId, DbResponse, OperatorStatus, ReplResponse, SessionsEnded, StatusReplication,
+    StatusRepository, StatusRole, StatusStampOutcome, StatusWal,
 };
 use crate::write::DVal;
 use shamir_collections::TMap;
@@ -138,6 +138,9 @@ fn variant_name(response: &DbResponse) -> &'static str {
         DbResponse::AuthKeyEnrollmentChallenge { .. } => "AuthKeyEnrollmentChallenge",
         DbResponse::AuthKeyAdded { .. } => "AuthKeyAdded",
         DbResponse::AuthKeyRevoked { .. } => "AuthKeyRevoked",
+        DbResponse::SessionsEnded(_) => "SessionsEnded",
+        DbResponse::RestSessionOpened { .. } => "RestSessionOpened",
+        DbResponse::RestNoncesIssued { .. } => "RestNoncesIssued",
     }
 }
 
@@ -358,6 +361,30 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             31,
             DbResponse::AuthKeyRevoked { kid: "k-1".into() },
         ),
+        (
+            "SessionsEnded",
+            32,
+            DbResponse::SessionsEnded(SessionsEnded { count: 2 }),
+        ),
+        (
+            "RestSessionOpened",
+            33,
+            DbResponse::RestSessionOpened {
+                handle: vec![1; 32],
+                generation: 2,
+                generation_nonce: vec![3; 32],
+                certificate_sha256: vec![4; 32],
+                expires_at_ns: 5000,
+            },
+        ),
+        (
+            "RestNoncesIssued",
+            34,
+            DbResponse::RestNoncesIssued {
+                nonces: vec![9; 64],
+                ttl_ms: 30_000,
+            },
+        ),
     ]
 }
 
@@ -379,7 +406,7 @@ const BLOCKED: &[&str] = &[];
 // ---------------------------------------------------------------------------
 
 #[test]
-fn db_response_numeric_oracle_exhaustive_all_28_variants() {
+fn db_response_numeric_oracle_exhaustive_all_31_variants() {
     assert_eq!(
         BLOCKED.len(),
         0,
@@ -387,7 +414,7 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
     );
 
     let table = samples();
-    assert_eq!(table.len(), 28, "DbResponse must keep 28 variants");
+    assert_eq!(table.len(), 31, "DbResponse must keep 31 variants");
 
     let mut failures: Vec<String> = Vec::new();
 
@@ -785,6 +812,5 @@ fn db_response_refuses_historical_token_frames_as_invalid_identifiers() {
             typed_error_contract::matches(&error, Expected::InvalidIdentifier),
             "historical response frame {bytes:02x?}: expected InvalidIdentifier, got {error:?}"
         );
-        assert!(!is_wire_mode(), "wire mode left installed after refusal");
     }
 }

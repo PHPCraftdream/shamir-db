@@ -33,7 +33,7 @@ fn fast_kdf() -> KdfConfig {
     }
 }
 
-fn make_config(temp: &TempDir) -> Config {
+pub(super) fn make_config(temp: &TempDir) -> Config {
     let data_dir: PathBuf = temp.path().to_path_buf();
     Config {
         data_dir: data_dir.clone(),
@@ -54,6 +54,7 @@ fn make_config(temp: &TempDir) -> Config {
             path: None,
             kdf_override: None,
             browser_origin_allowlist: vec![],
+            authority: None,
         }],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),

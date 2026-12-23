@@ -3,10 +3,10 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use shamir_connect::common::envelope::RequestEnvelopeView;
+use shamir_connect::common::proof_envelope::ProofRequestFrame;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::db_message::DbRequest;
-use shamir_query_types::wire::preflight::BodyCodec;
+use shamir_query_types::wire::preflight::check_numeric_root;
 
 use crate::common::{boot, create_db_and_items, options};
 
@@ -46,12 +46,14 @@ async fn wire_matrix_public_client_post_auth_requests_are_numeric() {
             if client_reader.read_exact(&mut frame).is_err() {
                 break;
             }
-            if let Ok(view) = RequestEnvelopeView::from_msgpack(&frame) {
-                let body = view.req;
-                let codec = shamir_query_types::wire::preflight::sniff_root(&body)
-                    .expect("DB body root is classified");
-                assert_eq!(codec, BodyCodec::Numeric, "public dial emits numeric only");
-                let _: DbRequest = wire_decode(&body).expect("strict numeric DB request");
+            if let Ok(request) = ProofRequestFrame::from_msgpack(&frame) {
+                let body = &request.envelope().body;
+                assert_eq!(
+                    check_numeric_root(body),
+                    Ok(()),
+                    "public dial emits numeric only"
+                );
+                let _: DbRequest = wire_decode(body).expect("strict numeric DB request");
                 request_capture
                     .lock()
                     .expect("capture lock")
@@ -106,8 +108,8 @@ async fn wire_matrix_public_client_post_auth_requests_are_numeric() {
     assert!(requests.len() >= 3, "post-auth DB requests were captured");
     for body in requests.iter() {
         assert_eq!(
-            shamir_query_types::wire::preflight::sniff_root(body),
-            Ok(BodyCodec::Numeric),
+            check_numeric_root(body),
+            Ok(()),
             "public client request root is numeric"
         );
         let _: DbRequest = wire_decode(body).expect("numeric DB request decodes strictly");

@@ -193,6 +193,7 @@ fn reply_control_mapping_bytes_are_identical_to_legacy_projection_in_range() {
         actor: Actor::User(42),
         timestamp_ns: 1_000,
         changes: vec![ChangesSinceRecordChange {
+            incarnation: None,
             table: "items".to_string(),
             key: vec![0u8, 1, 2, 3],
             op: ChangeOpKind::Put,

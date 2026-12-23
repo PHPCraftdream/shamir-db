@@ -13,10 +13,10 @@
 use std::sync::Arc;
 
 use shamir_db::{ShutdownReport, ShutdownWaitStage};
+use shamir_server_security::background::BackgroundJobs;
 use shamir_sync::durability::tx::tx_registry::{ReaperTask, TxRegistry};
 
 use shamir_connect::server::audit_chain::{AuditChain, AuditChainWriter};
-use shamir_connect::server::durable_counters::FjallConsumedCounters;
 use shamir_connect::server::lockout::InMemoryLockoutStore;
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
 
@@ -31,7 +31,7 @@ use crate::db_handler::{CancelRefusalAudit, MutationTasks, ShamirDbHandler};
 use crate::scheduler::Scheduler;
 use crate::server::boot_error::BootError;
 use crate::server::server_handle::{
-    report_store_release_outcome, DataDirLock, MetaSnapshotTask, Settlement,
+    report_store_release_outcome, settle_removals, DataDirLock, MetaSnapshotTask, Settlement,
 };
 use crate::server::server_handle::{ProducerSettlement, ProducerStatus};
 use crate::server::server_launcher::audit_teardown::{teardown_audit, AuditTeardown};
@@ -102,7 +102,6 @@ pub(super) struct RollbackDrops {
     pub(super) online_export: Option<Arc<OnlineExport>>,
     pub(super) meta: Arc<ServerMetaStore>,
     pub(super) user_dir: Arc<FjallUserDirectory>,
-    pub(super) counters: Arc<FjallConsumedCounters>,
     pub(super) lockout: Arc<InMemoryLockoutStore>,
     pub(super) rate_limit: Arc<InMemoryRateLimiter>,
 }
@@ -121,7 +120,6 @@ impl Drop for RollbackDrops {
             &self.online_export,
             &self.meta,
             &self.user_dir,
-            &self.counters,
             &self.lockout,
             &self.rate_limit,
         );
@@ -139,6 +137,7 @@ pub(super) struct RollbackSettlement<'a> {
     pub(super) meta_snapshot_task: Option<MetaSnapshotTask>,
     pub(super) cursor_reaper: Option<crate::cursor_registry::CursorReaperTask>,
     pub(super) owned_tracker: Arc<MutationTasks>,
+    pub(super) background_jobs: Arc<BackgroundJobs>,
     pub(super) drops: RollbackDrops,
     pub(super) lock: DataDirLock,
     pub(super) connections_settled: bool,
@@ -151,6 +150,7 @@ pub(super) struct RollbackSettlement<'a> {
 /// The ONE settlement for a failed launch.
 pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) -> RollbackTail {
     r.cancel_refusal_audit.close();
+    r.background_jobs.close();
     let mut settlement = Settlement::Settled;
     teardown_audit(
         AuditTeardown {
@@ -230,6 +230,26 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) -> RollbackTa
             .await,
         );
     drop(owned_tracker);
+    let jobs_deadline = tokio::time::Instant::now() + ROLLBACK_WORKER_DRAIN;
+    if let Err(left) = r.background_jobs.settle(jobs_deadline).await {
+        r.cleanup
+            .add_error(format!("background jobs still running: {left}"));
+        r.cleanup.record_expired_owner_wait(
+            ShutdownWaitStage::BackgroundJobsDrain,
+            ROLLBACK_WORKER_DRAIN,
+        );
+        settlement = settlement.worst(Settlement::Unsettled(
+            ShutdownWaitStage::BackgroundJobsDrain,
+        ));
+    }
+    let removals = settle_removals(
+        &r.drops.shamir,
+        jobs_deadline,
+        ROLLBACK_WORKER_DRAIN,
+        &mut r.cleanup,
+    )
+    .await;
+    settlement = settlement.worst(removals);
     settlement = settlement.worst(join_cursor_reaper(r.cursor_reaper.take(), &mut r.cleanup).await);
     let RollbackSettlement {
         stage,

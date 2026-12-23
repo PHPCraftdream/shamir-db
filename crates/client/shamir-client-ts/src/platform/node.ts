@@ -3,7 +3,7 @@
  *
  * Wraps:
  *   - node:crypto   → hmacSha256 / sha256 / randomBytes / timingSafeEqual
- *   - argon2-browser → argon2id (works in Node via WASM)
+ *   - argon2-browser's WASM → argon2id (`./connect/argon2-node.ts`)
  *   - ws            → openSocket
  *
  * `openIpcSocket` (below `NodePlatform`) is a Node-only ADDITION to this
@@ -17,11 +17,11 @@
 import { createHash, createHmac, timingSafeEqual, randomBytes } from 'node:crypto';
 import { createConnection, type Socket as NetSocket } from 'node:net';
 import WebSocket from 'ws';
-import argon2 from 'argon2-browser';
-import type { Platform, Socket, Argon2Params } from '../core/support/platform.js';
-import { ARGON2_VERSION_13 } from '../core/protocol/scram.js';
+import type { Platform, Socket } from '../core/support/platform.js';
 import { MAX_FRAME_SIZE_DEFAULT } from '../core/protocol/framing.js';
 import { ShamirDbError } from '../core/support/errors.js';
+import { argon2idNode } from './connect/argon2-node.js';
+import { pinnedRestFetch } from './connect/rest-fetch.js';
 
 export class NodeSocket implements Socket {
   private readonly ws: WebSocket;
@@ -96,25 +96,7 @@ export const NodePlatform: Platform = {
     return timingSafeEqual(a, b);
   },
 
-  async argon2id(
-    password: Uint8Array,
-    salt: Uint8Array,
-    p: Argon2Params,
-  ): Promise<Uint8Array> {
-    // argon2-browser types omit `version` but the runtime accepts it.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await (argon2.hash as any)({
-      pass: password,
-      salt,
-      time: p.time,
-      mem: p.memoryKb,
-      parallelism: p.parallelism,
-      hashLen: 32,
-      type: argon2.ArgonType.Argon2id,
-      version: ARGON2_VERSION_13,
-    });
-    return new Uint8Array(result.hash as Uint8Array);
-  },
+  argon2id: argon2idNode,
 
   async openSocket(
     url: string,
@@ -140,6 +122,8 @@ export const NodePlatform: Platform = {
   },
 
   openIpcSocket,
+
+  restFetch: pinnedRestFetch,
 };
 
 /**

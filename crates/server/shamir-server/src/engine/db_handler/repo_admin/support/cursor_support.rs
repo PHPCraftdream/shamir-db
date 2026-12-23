@@ -11,6 +11,7 @@ use shamir_db::query::batch::BatchError;
 use shamir_query_types::read::ScopeTable;
 
 use super::operator_state::table_unavailable_error;
+use super::scope_fence::dictionary_mismatch;
 
 /// Resolve `(db_name, query.from.repo)` down to a `RepoInstance`, mirroring
 /// `tx_begin_as`'s `db.get_db(...)`/`db.get_repo(...)` idiom exactly
@@ -111,15 +112,13 @@ pub(super) async fn authorize_cursor_read(
 
 /// FK1 §B.6 — validate the mandatory scope fence of a single-repo root
 /// (`CreateCursor` / `GetRecord`): exactly one declared scope, naming THIS
-/// request's target repo, whose dictionary incarnation matches the live
-/// repo fence. Checked BEFORE execution, under the repo's lifecycle write
-/// admission (the same fence `execute` binds), so a stale `Inc` from a
-/// replaced/reseeded dictionary is refused up front.
-pub(super) async fn validate_scope_fence(
+/// request's target repo, whose dictionary incarnation is the live one
+/// (`dictionary_mismatch` otherwise). Returns that incarnation.
+pub(super) fn validate_scope_fence(
     repo: &RepoInstance,
     repo_name: &str,
     scopes: &[ScopeTable],
-) -> Result<(), BatchError> {
+) -> Result<[u8; 16], BatchError> {
     let deny = |msg: String| BatchError::QueryError {
         alias: String::new(),
         message: msg,
@@ -136,19 +135,8 @@ pub(super) async fn validate_scope_fence(
             scopes[0].repo
         )));
     }
-    let permit = repo
-        .write_domain()
-        .admit()
-        .await
-        .map_err(|e| deny(format!("scope fence admission failed: {e}")))?;
-    let fence = repo
-        .dictionary_incarnation_admitted(&permit)
-        .await
-        .map_err(|e| deny(format!("scope fence unavailable: {e}")))?;
-    if scopes[0].incarnation.as_slice() != fence.incarnation {
-        return Err(deny(
-            "scope fence incarnation does not match the live repository dictionary".to_string(),
-        ));
-    }
-    Ok(())
+    repo.write_domain()
+        .current_dictionary_incarnation()
+        .filter(|live| live.as_slice() == scopes[0].incarnation.as_slice())
+        .ok_or_else(|| dictionary_mismatch(repo_name))
 }

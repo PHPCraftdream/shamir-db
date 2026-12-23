@@ -3,18 +3,29 @@
 //! Kept in a separate unpublished crate so neither production dependency
 //! edges nor the `shamir-connect` public API need test-only additions.
 
+mod session;
+
+pub use session::{Activation, Binding, HeldSession};
+
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use shamir_connect::common::activation::ActivationClient;
 use shamir_connect::common::auth_message::{AuthMessage, AuthMessageInputs};
+use shamir_connect::common::handle::SessionIdentity;
 use shamir_connect::common::identity::{
     build_challenge_identity_input, build_identity_input, verify_challenge_identity,
     verify_identity, ChallengeIdentityTransport,
 };
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::{build_client_proof, build_server_signature, DerivedKeys};
+use shamir_connect::common::transcript::SessionBindingProfile;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::frames::activation::{
+    ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+};
+use shamir_connect::frames::session::{listener_profile_name, SESSION_AUDIENCE};
 
 const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
 
@@ -110,13 +121,15 @@ async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Vec
 
 /// Perform a v2 SCRAM exchange over a caller-provided async byte stream.
 ///
-/// `exporter` is the connection's TLS exporter for TCP/native WSS.
+/// `exporter` is the connection's TLS exporter for TCP/native WSS. Returns the
+/// activated session; requests on it start at request id 1.
 pub async fn v2_scram_exchange<S>(
     stream: &mut S,
     username: &str,
     password: &[u8],
     exporter: [u8; 32],
-) where
+) -> HeldSession
+where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let client_nonce = [0x53; 32];
@@ -266,5 +279,63 @@ pub async fn v2_scram_exchange<S>(
         &identity_input,
         &identity_sig
     ));
-    assert_eq!(application_frames, 4, "hello, challenge, proof, auth_ok");
+    let session_identity = SessionIdentity::from_bytes(session_id);
+    let activation =
+        ActivationClient::from_auth_message(&derived.client_key, auth_message.as_bytes())
+            .expect("derive activation holder key");
+    let profile = SessionBindingProfile::new(
+        listener_profile_name(TransportKind::Tcp).to_owned(),
+        TransportKind::Tcp,
+        BindingMode::TlsExporter,
+        exporter,
+    );
+
+    let challenge_bytes = read_frame(stream).await.expect("read activation challenge");
+    application_frames += 1;
+    let challenge =
+        ActivationChallengeFrame::decode(&challenge_bytes).expect("decode activation challenge");
+    assert_eq!(
+        challenge.session_identity, session_identity,
+        "activation challenge binds the auth_ok session id"
+    );
+    let mac = activation.confirm(
+        &challenge.challenge.challenge,
+        &session_identity,
+        SESSION_AUDIENCE,
+        None,
+        &profile,
+    );
+    let confirm = ActivationConfirmFrame {
+        challenge: challenge.challenge.challenge,
+        mac,
+    };
+    let confirm_bytes = confirm.encode().expect("encode activation confirm");
+    write_frame(stream, &confirm_bytes)
+        .await
+        .expect("write activation confirm");
+    application_frames += 1;
+
+    let grant_bytes = read_frame(stream).await.expect("read activation grant");
+    application_frames += 1;
+    let grant = ActivationGrantFrame::decode(&grant_bytes).expect("decode activation grant");
+    assert_ne!(
+        grant.session.handle.as_bytes(),
+        &[0u8; 32],
+        "activation grant carries a non-zero session handle"
+    );
+    assert_ne!(
+        grant.session.internal_identity.as_bytes(),
+        &[0u8; 32],
+        "activation grant carries a non-zero family identity"
+    );
+    assert_eq!(
+        application_frames, 7,
+        "hello, challenge, proof, auth_ok, activation challenge, activation confirm, activation grant"
+    );
+    let binding = Binding {
+        transport: TransportKind::Tcp,
+        mode: BindingMode::TlsExporter,
+        exporter,
+    };
+    Activation::new(&derived.client_key, &auth_message, session_id, binding).grant(&grant_bytes)
 }

@@ -58,8 +58,11 @@ call_suffix        = "(", [ argument_list ], ")" ;
 field_suffix       = ".", identifier ;
 index_suffix       = "[", expression, "]" ;
 argument_list      = expression, { ",", expression }, [ "," ] ;
-primary            = identifier | integer | float | string | bytes | boolean
-                   | "null" | "(", expression, ")" | list_literal | record_literal ;
+primary            = identifier | qualified_name | integer | float | string | bytes | boolean
+                   | "null" | "(", expression, ")" | list_literal | record_literal
+                   | lambda ;
+lambda             = ( "||" | "|", [ identifier, { ",", identifier } ], "|" ), expression ;
+qualified_name     = ( identifier | "null" ), "::", identifier ;
 boolean            = "true" | "false" ;
 list_literal       = "[", [ argument_list ], "]" ;
 record_literal     = "{", [ field_value, { ",", field_value }, [ "," ] ], "}" ;
@@ -112,11 +115,11 @@ Integer syntax forbids leading zeroes except `0`; for floats this restriction ap
 | 8 | `||` | left, short-circuit |
 | 9 (lowest) | `?:` | right |
 
-Assignment is a statement, not an expression. Parentheses group. Calls are only direct named calls: parser requires the call target be an identifier, so functions are not values and `f()()`/`(f)(x)` are rejected.
+Assignment is a statement, not an expression. Parentheses group. Calls are only direct named calls: parser requires the call target be an identifier or a `folder::name` funclib builtin (section 4), so functions are not values and `f()()`/`(f)(x)` are rejected.
 
 Simple statements, including `return`, `break`, `continue`, `throw`, declarations, assignments, and expression statements, end in `;`. `if`/`else`, `while`, and `for` require blocks. `else` accepts only a block or another `if`; it cannot directly contain an unbraced statement. A block itself may be a statement. `for (i in start..end)` is a half-open integer range: evaluate `start`, then `end`, exactly once, left-to-right, before entering the loop. For `for (i in start..end)`, range variable `i` is immutable and the half-open loop performs zero iterations when `start >= end`. Range bounds have identical i32 or i64 type; the loop increments by one, and continue executes that increment. Before increment, if current equals end minus one, exit instead; this prevents signed overflow at the upper bound. A list continue advances to the next element; a while continue rechecks its condition. Break exits only the innermost loop. Every condition is bool; operands and conditions evaluate left-to-right, with short-circuit logical operators. `for (item in list)` evaluates the list once, takes a lexical immutable snapshot/view, iterates in index order, and binds a fresh immutable item in a per-iteration scope; nested shadowing is legal. Lists are fixed-size immutable values, so iteration cannot be invalidated.
 
-**Deliberately absent:** closures/function values, classes, modules/imports, generics, type inference for function signatures, dynamic types/`any`, exceptions/try-catch, `do` expressions, switch, mutation of record/list elements, comprehensions, macros, recursion, indirect calls, arbitrary pointer operations, implicit casts, and mutable aggregates. `throw` is terminal and does not unwind/catch; it raises a user-visible error.
+**Deliberately absent:** function values and closures (a lambda is not a value: section 2, "Lambdas"), classes, modules/imports, generics, type inference for function signatures, dynamic types/`any`, exceptions/try-catch, `do` expressions, switch, mutation of record/list elements, comprehensions, macros, recursion, indirect calls, arbitrary pointer operations, implicit casts, and mutable aggregates. `throw` is terminal and does not unwind/catch; it raises a user-visible error.
 
 ## 2. Type system, flow analysis, and numeric semantics
 
@@ -148,7 +151,67 @@ Procedure entries may declare bare `-> null`, which the compiler emits as `proce
 
 `Batch`, `Request`, and `Response` are opaque stage-2 values. They cannot be optional, list elements, record fields, wire parameters, or generic entry values; only matching stage/effect builtins may produce/consume them. Functions may accept/return opaque values internally when their stage/effects permit it. `T?` admits implicit injection from `T` and `null` only; no numeric promotion.
 
-Typed output rejects non-finite floats (kind 3); finite negative zero is normalized. Runtime decoding is bounded to 32 containers as required by the SDK. `+` is numeric only; list/string/bytes concatenation is absent. `len(string|bytes|list)` returns `i32`; string length is UTF-8 byte count. Empty list literals require an expected list type. There is no implicit numeric promotion. Integer literals default to i64; an explicit `i32` or `i64` suffix selects that type, and an expected type may select i32 when the unsuffixed literal is representable. No implicit conversion except injection `T -> T?` and `null -> T?`. Explicit conversions only: `i32 -> i64`, `i32 -> f64`, `i64 -> f64` via named cast builtins `to_i64(i32)->i64`, `to_f64_i32(i32)->f64`, `to_f64_i64(i64)->f64`; they are not implicit and i64 conversion may round. Reverse casts are checked builtins `to_i32(i64)->i32`, `to_i32_f64(f64)->i32`, `to_i64_f64(f64)->i64`; reject nonintegral, NaN, infinities, and values outside [-2^31,2^31) and [-2^63,2^63), with exclusive upper bounds. The exact negative MIN literal is accepted in unary context. Numeric `+` and `-` are supported; `%` is integers only; `!` is bool; conditions require bool. There are no implicit numeric promotions; common numeric operators require identical operand types. Equality of optional values is permitted only when underlying types support equality; `null` compares only against optional/null. Structural/list equality is deep and type-identical. Ordering exists only for same-type numeric values and strings (lexicographic UTF-8 bytes); bool, bytes, optional, list, record ordering is a type error.
+Typed output rejects non-finite floats (kind 3); finite negative zero is normalized. Runtime decoding is bounded to 32 containers as required by the SDK. `+` adds numbers, or joins two strings, two byte strings or two lists of one element type (section 2, "Strings" and "Lists"). `len(string|bytes|list)` returns `i32`; a string's length is its count of Unicode code points. Empty list literals require an expected list type. There is no implicit numeric promotion. Integer literals default to i64; an explicit `i32` or `i64` suffix selects that type, and an expected type may select i32 when the unsuffixed literal is representable. No implicit conversion except injection `T -> T?` and `null -> T?`. Explicit conversions only: `i32 -> i64`, `i32 -> f64`, `i64 -> f64` via named cast builtins `to_i64(i32)->i64`, `to_f64_i32(i32)->f64`, `to_f64_i64(i64)->f64`; they are not implicit and i64 conversion may round. Reverse casts are checked builtins `to_i32(i64)->i32`, `to_i32_f64(f64)->i32`, `to_i64_f64(f64)->i64`; reject nonintegral, NaN, infinities, and values outside [-2^31,2^31) and [-2^63,2^63), with exclusive upper bounds. The exact negative MIN literal is accepted in unary context. Numeric `+` and `-` are supported; `%` is integers only; `!` is bool; conditions require bool. There are no implicit numeric promotions; common numeric operators require identical operand types. Equality of optional values is permitted only when underlying types support equality; `null` compares only against optional/null. Structural/list equality is deep and type-identical. Ordering exists only for same-type numeric values and strings (lexicographic UTF-8 bytes); bool, bytes, optional, list, record ordering is a type error.
+
+### Strings
+
+The language has one string unit, the Unicode code point. This replaced the UTF-8 byte unit of the first release (a breaking change: recompiled sources that used `len` for byte sizes must use `strings::byte_length`). Nothing is normalized and there is no grapheme or `char` type: `"é"` has length 1, `"e\u{301}"` has length 2.
+
+| Expression | Operands | Result |
+|---|---|---|
+| `a + b` | two `string` or two `bytes` | the same type, at most 1 MiB; a larger result raises kind 2 `size` before anything is allocated |
+| `len(s)` | `string` | `i32` code points (`len(bytes)` stays the byte count) |
+| `s[i]` | `string`, `i32` | `string` of the one code point at `i`; `i` outside `0..len(s)` raises kind 2 `bound` |
+| `slice(s, start, len)` | `string`, `i32`, `i32` | `string`; a `start` past the end is empty, a long `len` stops at the end, a negative argument raises kind 2 `range` (the rules of `strings::substring`, which takes `i64`) |
+
+Mixing families (`string + bytes`, `string + i64`, `string + string?`) is `T003`. `slice` and `reverse` also take lists (below); the builtin names of this and the next section are reserved. A concatenation or any other computed string is never a literal table or alias (`T012`).
+
+These run in the guest without a host import. Each is linear in the bytes it walks or copies, and every byte is paid for in fuel (the copies are loops, not `memory.copy`), so indexing inside a loop over the same string is quadratic in its length.
+
+### Lists
+
+Lists stay immutable: every operation returns a new list and leaves its arguments unchanged. An element is copied shallowly, which immutability makes safe.
+
+| Expression | Operands | Result |
+|---|---|---|
+| `a + b` | two `[T]` | the elements of `a`, then of `b` |
+| `push(a, v)` | `[T]`, `T` | `a` with `v` appended (`a + [v]`) |
+| `slice(a, start, len)` | `[T]`, `i32`, `i32` | the rules of the string `slice`: a `start` past the end is empty, a long `len` stops at the end, a negative argument raises kind 2 `range` |
+| `set_at(a, i, v)` | `[T]`, `i32`, `T` | a copy with element `i` replaced; `i` outside `0..len(a)` raises kind 2 `bound` |
+| `reverse(a)` | `[T]` | the elements in reverse order; `reverse(string)` reverses code points, as `strings::reverse` does |
+| `sort(a)` | `[T]`, `T` one of `i32`, `i64`, `f64`, `string` | ascending and stable; strings by UTF-8 bytes; NaN after every number, `-0.0` equal to `0.0`. Another element type is `T003`. More than 100,000 elements raises kind 2 `size` before anything is allocated |
+| `keys(r)` | a record | `[string]` of its field names in UTF-8 byte order, omitted optional fields included |
+
+The `T` of `v` follows the usual assignment rules (`i64` into `[i64?]`, `null` into an optional list). An empty list literal takes its type from the expected result or from the other operand on its left (`[] + a` needs an annotation, `a + []` does not).
+
+These run in the guest without a host import. The work is linear in the elements copied (`sort`: `O(n log n)`), paid in fuel by loops. List lengths have no cap of their own: allocation stops at the guest memory ceiling, where the call fails with the allocation trap, a compute error.
+
+`push` gives its result spare capacity (twice the length, at least 4) and keeps, in front of the region, the number of elements written into it. Appending to the longest list over a region with room writes in place and allocates only the list cell; appending to any shorter one, or to a full region, copies. A write only ever lands in a slot that no existing list reaches, so every version keeps its value, and a loop `a = push(a, v)` allocates `O(n)` cells in all (at most about 100 bytes an element, against about `8n^2` bytes when every push copied). Other operations, `a + [v]` among them, always copy.
+
+### Lambdas
+
+`|a, b| expression` is allowed only as a direct argument of the four builtins below; anywhere else, parentheses included, it is `T001`. It is not a value: it cannot be bound, returned, stored or passed on. Parameters have no annotations; they take their types from the builtin. The body extends as far as an expression can, and `||` or `| |` is the empty parameter list, which no builtin accepts (`T004`). In operator position `||` stays logical or; a single `|` is not an operator.
+
+| Call | Lambda | Result |
+|---|---|---|
+| `map(a, |x| y)` | `T -> U` | `[U]`; `U` is taken from the expected list type if there is one, and cannot be `null` or opaque |
+| `filter(a, |x| c)` | `T -> bool` | `[T]`, the elements for which `c` holds |
+| `fold(a, init, |acc, x| y)` | `(A, T) -> A` | `A`: the expected result type if `init` fits it (so `null` can start a `T?`), else the type of `init` |
+| `sort_by(a, |x, y| c)` | `(T, T) -> i32` | `[T]`; `c < 0` puts `x` before `y`. Stable; at most 100,000 elements, as `sort` |
+
+**Captures.** A body reads the bindings of the enclosing function and of enclosing lambdas. A captured binding never changes: reading a `let` that any statement of the function assigns again is `T001`. Nothing is mutated through a capture.
+
+**Purity.** A body may not call a database, batch, stored-call or validator builtin, nor a function with such effects (`T007`). Pure functions, funclib builtins and other combinators are fine. Lambdas nest at most 8 deep (`B001`).
+
+**Code.** A lambda is compiled to a function of its own, `(captures, parameters...) -> result`, and called directly by a generated helper that loops over the list; there is no function value, table or `call_indirect`. The captured values are copied once per call into one block of cells (an aggregate capture copies the 16-byte cell, not the data). `map` and `filter` allocate their result once; `sort_by` is the merge sort of `sort` with the lambda as its comparison. A comparison that is not a consistent order yields a fixed but unspecified permutation. Each lambda and its helper count against the 384 defined functions and the code budget (`B001`). Every element costs fuel. In a recursive function a lambda counts against the recursion depth of 128.
+
+### Recursion (off by default)
+
+`CompileOptions::allow_recursion` is off, so a call cycle is `T008`. With it on, at most 128 recursive frames (lambdas of recursive functions included) are active, the 129th raising kind 2 `call depth exceeded`, and the compiler refuses a recursive frame it estimates above 2,048 bytes (`B001`). The engine grants 512 KiB of Wasm stack (`WasmEngine::MAX_WASM_STACK_BYTES`) on both tiers and reports a native stack overflow as `wasm stack exhausted`.
+
+**Stack bound.** The compiler estimates the frame of every emitted function (16 bytes per parameter, local, scratch and temporary, plus 384 bytes) and refuses (`B001`, naming the function) a module whose heaviest chain of non-recursive frames, plus 128 of its largest recursive frames when it recurses, exceeds `max_stack_bytes` (448 KiB, leaving 64 KiB of the engine stack to the entry wrapper and runtime helpers); a lambda adds 512 bytes for the helper that calls it. Modules compiled before the bound are not re-checked when loaded.
+
+**CI evidence** (`shamir-wasm-host`, `tests/runtime/lang/control/recursion/`, and one test in `procedures/`): for direct recursion with the most live locals or parameters the frame ceiling admits, mutual recursion and recursion through a lambda, 128 frames succeed and 129 are refused, on both tiers, also on an engine with half the stack; so do 28-helper chains above and below a recursion, and guest helpers, `scalar_call`, `raise_error` and `db_get` at its bottom; on a 16 KiB stack the same frames end in the stack error; the longest admitted chain of 250-local functions runs on both tiers. The pull request matrix runs these in debug; the `recursion-release` job of `ci.yml` (weekly and manual runs, never the pull request matrix) runs them in the release profile on Linux, Windows and macOS, and the merge gate fails such a run when a leg is missing. A green run does not show every admitted frame shape: the frame figures are estimates, not measured bounds on native frames.
 
 ### Definite initialization, returns, scope, and mutation
 
@@ -172,7 +235,7 @@ Calls are only direct named calls. `fn` declarations are ordinary pure-or-effect
 | validator (MVP) | `@entry validator name(record: { ... }?, old_record: { ... }?) -> Validation { ... }` | pure computation; validator constructors only |
 | `procedure` (stage 2, implemented at `Stage::Procedures`) | `@entry procedure name(p: T, ...) -> T { ... }` | database and typed batch builtins only |
 
-Every helper is declared with `fn name(...) -> T`; helpers have no entry annotation. Effects are inferred from reachable calls. Entry kind is a capability ceiling; validator entries may call constructors and pure helpers, procedure entries may call pure helpers and procedure builtins, scalar entries only pure builtins. Calling another marked entry is rejected. No other native `FnEntry` is implicitly available; scalar user-function resolution uses the existing resolver catalog, which must be explicitly registered by the integration. No builtin name is made an external function import. Recursion is rejected by call-graph cycle detection. Procedure entries compile at `Stage::Procedures`; standalone `CompileOptions::default()` remains `Stage::Mvp`. The DB `FunctionSource::Shamir` create and check paths explicitly set `Stage::Procedures` (`crates/engine/shamir-db/src/shamir_db/shamir_db/db/function/facade/source_gate.rs`, `facade/check.rs`).
+Every helper is declared with `fn name(...) -> T`; helpers have no entry annotation. Effects are inferred from reachable calls. Entry kind is a capability ceiling; validator entries may call constructors and pure helpers, procedure entries may call pure helpers and procedure builtins, scalar entries only pure builtins. Calling another marked entry is rejected. No other native `FnEntry` is implicitly available; scalar user-function resolution uses the existing resolver catalog, which must be explicitly registered by the integration. No builtin name is made an external function import. Recursion is rejected by call-graph cycle detection unless `allow_recursion` is set (section 2, "Recursion"). Procedure entries compile at `Stage::Procedures`; standalone `CompileOptions::default()` remains `Stage::Mvp`. The DB `FunctionSource::Shamir` create and check paths explicitly set `Stage::Procedures` (`crates/engine/shamir-db/src/shamir_db/shamir_db/db/function/facade/source_gate.rs`, `facade/check.rs`).
 
 Stage-2 checked `call` is a procedure-only intrinsic taking a compile-time target name and a named argument record. The compiler checks the record against the target's persisted compiler-emitted signature; arguments must contain exactly the declared names and types, and nullable parameters are still required to be present (they may contain nil). Procedure entries carry a canonical signature descriptor in `CompiledModule.signature`; scalar and validator entries carry `None`. Creation persists a procedure descriptor as `call_signature` MessagePack `Bin` alongside its artifact, and the compiler catalog includes only eligible stored Shamir procedures with coherent artifact metadata. Missing catalog/signature metadata fails closed. The `call_checked` host path shares the stage-2a nested-call runtime path and decodes the returned bytes with the shared guest codec. An actual encoded MessagePack nil is a valid nullable result; a missing/zero packed host result raises kind 4 (host-contract failure), not nil.
 
@@ -217,6 +280,7 @@ The host imports are exactly the signatures registered in `crates/wasm/shamir-wa
 | `db_dictionary(i32,i32)->i64` | out window `(ptr,cap)` -> encoded `DictionarySnapshot` (`{1:BIN16 Inc, 2:watermark, 3:[[id,name]…]}`), async | guest field-name resolution |
 | `db_touch_fields(i32,i32,i32,i32)->i64` | names blob (MessagePack array of names) + out window -> updated snapshot payload, async | guest field-name minting |
 | `db_refresh(i64,i32,i32)->i64` | since watermark + out window -> snapshot delta payload, async | guest unknown-id refresh |
+| `scalar_call(i32,i32,i32,i32)->i64` | canonical `folder/name` + MessagePack argument array -> packed MessagePack scalar; async | qualified builtins only |
 | `raise_error(i32,i32,i32)->()` | kind, message pointer/length; terminal | generated wrapper/runtime only |
 | `http_fetch(i32,i32)->i64` | msgpack request -> packed `[ok,payload]`; async; headers are pair lists `[name,value]` to preserve duplicates | not exposed |
 
@@ -295,6 +359,155 @@ response_inserted(Response, string) -> [{...}]?  // same projection/context rule
 `Scalar` and `ScalarRecord` are metanotation from the preceding table and cannot be written as type names. Result descriptors for both response projections use the same contextual expected-type rule as direct DB builtins: the `Response` and alias are projected without remembering an operation kind; both use the same optional-list-of-record shape and an absent or invalid descriptor is `T010`. `request` passes the immutable typed plan through unchanged; alias uniqueness and the 50-operation cap are checked by the append helper. `db_execute` accepts only `Request`; it does not accept bytes, maps, BatchRequest-like records, or the Rust SDK builder value. Opaque types are never generic entry values or documents. Only read, insert, count-only update and count-only delete batch operations are supported (update/delete: PROC-2c stage 1, see `shamir-lang-call-refs-addendum.md` section 4). `query_ref_field` is a checker-supported intrinsic, not a source-declarable type signature; it yields a compile-time typed marker only in the annotated-const-record/direct-read-equality-or-insert subset in the preceding table. Its source form is illustrated in the source block above.
 
 The language DB bridge is compiler-owned typed-plan lowering, not construction of a Rust SDK builder value or arbitrary raw BatchRequest maps/bytes. Native SDK `Batch` methods are `.query(alias, Query)` (not `.read`) and `.insert(alias, Insert)`; the compiler plan retains query operations in insertion order, permits at most 50 operations, and validates each appended alias as a unique ASCII identifier of 1–64 bytes (invalid or duplicate aliases raise kind 2). `batch_id` sets the request ID from the initial `0` to the trailing ASCII decimal-digit value of the supplied string (a string with no trailing digits reads as 0). The WASM runtime serializes the lowered typed builder representation as numeric MessagePack wire (`BatchRequest`/`BatchResponse`/DTOs keyed by unsigned integers and op slots; DVal documents use canonical `K(F)` BIN keys; returned rows are converted to language-visible field names through the guest dictionary). The oracle is native Rust builder construction followed by `to_msgpack` (numeric wire); direct raw-JSON construction is not an example or oracle. The direct `db_query`/`db_get` bridge remains the intentional exception: scalar/equality predicates use `QueryValue` for this WASM bridge.
+
+### Qualified funclib builtins
+
+A funclib function is called as `folder::name(args)` (`strings::lower(s)`; `null` is accepted as a folder although it is a keyword). The qualified form is the only form: there are no bare aliases, `len` and the other language primitives are unchanged, and a qualified name is not a value and never a literal table name (`T012`). The call is pure, so every entry kind and helper may use it.
+
+The compiler's checked-in signature table (`SCALAR_SIGNATURES`, `sem/check/builtins/scalar/signature.rs`) is the whole callable set. The canonical registry name is the stable identity; no numeric builtin ids exist.
+
+| Call | Arguments | Result |
+|---|---|---|
+| `strings::byte_length(s)` | `string` | `i64`, the UTF-8 byte length |
+| `strings::length(s)` | `string` | `i64`, the code points |
+| `strings::contains(s, needle)`, `starts_with`, `ends_with` | `string`, `string` | `bool` |
+| `strings::index_of(s, needle)` | `string`, `string` | `i64`, the code point position, or `-1` |
+| `strings::lower(s)`, `upper` | `string` | `string`, at most 1 MiB |
+| `strings::trim(s)`, `ltrim`, `rtrim`, `reverse` | `string` | `string` |
+| `strings::substring(s, start, len)` | `string`, `i64`, `i64` | `string`; a negative argument is kind 2 |
+| `strings::concat(a, ...)` | one or more `string` | `string`, at most 1 MiB |
+| `strings::replace(s, from, to)` | three `string` | `string`, at most 1 MiB; an empty `from` matches between every two code points |
+| `strings::split(s, sep)` | `string`, `string` | `[string]`, at most 100,000 pieces; an empty `sep` is kind 2 |
+| `strings::repeat(s, n)` | `string`, `i64` | `string`, at most 1 MiB; negative `n` is kind 2 |
+| `strings::pad_left(s, width, pad)`, `pad_right` | `string`, `i64`, `string` | `string`, at most 1 MiB; `width` counts code points; `pad` must be one code point |
+| `validate::is_email(s)`, `is_url`, `is_uuid`, `is_ipv4`, `is_phone` | `string` | `bool` |
+| `math::abs(a)`, `neg`, `sign` | `i64` | `i64`; `abs` and `neg` of the minimum are kind 2 |
+| `math::mod(a, b)` | `i64`, `i64` | `i64`, the remainder with the sign of `a`; `b = 0` is kind 2; `mod(MIN, -1)` is 0 (the operator `%` raises there) |
+| `math::ceil(x)`, `floor`, `trunc`, `round` | `f64` | `i64`; `round` takes halves away from zero; a result outside `i64` is kind 2 |
+| `math::sqrt(x)` | `f64` | `f64`; a negative `x` is kind 2 |
+| `math::min(a, ...)`, `max` | one or more of one type, `i64` or `f64` | that type, one of the arguments |
+| `math::clamp(x, lo, hi)` | three of one type, `i64` or `f64` | that type; `lo > hi` is kind 2 |
+| `math::between(x, lo, hi)` | three of one type, `i64` or `f64` | `bool`, bounds included; `lo > hi` is kind 2 |
+
+**Math rules.** The registry computes in decimals; the language has none, so a decimal result is turned into the declared `i64` or `f64` only when that keeps its value, and the call is refused (`out_of_range`) otherwise.
+
+* Determinism. Enabled: decimal and integer arithmetic, `compare` (exact over floats) and `sqrt`, which IEEE 754 requires to be correctly rounded. `pow`, `exp`, `ln` and `log` call the platform math library, whose precision Rust does not specify, so they stay staged although the registry flags them deterministic.
+* Exactness. A decimal holds 28 places, so funclib keeps a nonzero float result below `1e-11` in magnitude as a float (`sqrt` of a tiny argument among them), and `floor` and `ceil` keep the sign of an argument whose decimal form is zero. `abs`, `neg` and `sign` take only `i64` here: for floats use `x < 0.0 ? -x : x` and comparisons.
+* NaN and infinities never cross the ABI: the guest encoder rejects them with kind 3 (`guest codec: nonfin`) and the host refuses them in a hand-written module. Negative zero travels as zero.
+* Numeric type. `i64` or `f64` is chosen by the first argument (another type is `T003`); the others must match it, with no implicit conversion. `round` with decimal places and `log` with a base are not available.
+* Bounded results. Each answer is one number or one boolean.
+
+
+The five `validate` predicates match a fixed internal pattern with a linear-time engine over at most 1 MiB, so their work is bounded and their answer depends only on the input. The exclusion of regular expressions covers patterns supplied by the caller: `validate::matches` and the `strings` regex family take one and stay excluded.
+
+Arguments are non-optional and never converted: a `T?` value must be unwrapped first (`unwrap` raises kind 2 on null), and the host refuses a nil argument of a hand-written module with kind 2 `null_argument`. No enabled function takes a `bool`; the kind exists in the ABI and both checkers. A variadic builtin (`strings::concat`, `math::min`, `math::max`) takes its fixed parameters and any number more of the last kind.
+
+Diagnostics: unknown folder or name `N001`; a registered name that is not enabled `N003`, with the reason from the ledger; wrong argument count `T004`; wrong argument type `T001` or `T002`; a numeric builtin given neither `i64` nor `f64` `T003`; a qualified name that is not called `T004`.
+
+**Ledger.** `SCALAR_LEDGER` (`sem/check/builtins/scalar/ledger.rs`) lists every other registry name as staged or excluded with a reason. A host test fails on a registry name in neither table, on a listed name the registry lacks, on an enabled entry whose arity or purity flags differ, and on an impure or nondeterministic function that is not excluded. Staged: `math::pow`, `exp`, `ln`, `log`, the civil-calendar part of `datetime`, `null`, `arrays`, `cast`, the other non-regex `validate`, `encode`, `object`, most of `text`. Excluded: regular expressions, `datetime::now`/`age`, `gen`, `crypto`, `value_nav`, the `text` similarity functions.
+
+**What each staged function waits for.** One row per registry name the ledger stages.
+
+| Function | Waits for |
+|---|---|
+| `math::pow` | a platform-independent implementation: it calls the platform math library |
+| `math::exp` | a platform-independent implementation: it calls the platform math library |
+| `math::ln` | a platform-independent implementation: it calls the platform math library |
+| `math::log` | a platform-independent implementation: it calls the platform math library |
+| `datetime::to_epoch_s` | the civil calendar wave: a signature over `i64` epoch milliseconds |
+| `datetime::to_epoch_ms` | the civil calendar wave: a signature over `i64` epoch milliseconds |
+| `datetime::from_epoch_ms` | the civil calendar wave: a signature over `i64` epoch milliseconds |
+| `datetime::from_epoch_s` | the civil calendar wave: a signature over `i64` epoch milliseconds and its overflow refusal |
+| `datetime::parse_rfc3339` | the civil calendar wave: a signature over `i64` epoch milliseconds and a review of the accepted forms |
+| `datetime::format_rfc3339` | the civil calendar wave: a signature over `i64` epoch milliseconds and a result bound |
+| `datetime::parse` | a work bound for a caller-supplied `strftime` pattern |
+| `datetime::format` | an output bound for a caller-supplied `strftime` pattern |
+| `datetime::year` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::month` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::day` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::hour` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::minute` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::second` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::weekday` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::is_weekend` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::add_secs` | the civil calendar wave: a signature over `i64` epoch milliseconds and the overflow rules |
+| `datetime::add_days` | the civil calendar wave: a signature over `i64` epoch milliseconds and the overflow rules |
+| `datetime::diff_secs` | the civil calendar wave: a signature over `i64` epoch milliseconds and the rounding rule |
+| `datetime::start_of_day` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::start_of_week` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::start_of_month` | the civil calendar wave: a signature over `i64` epoch milliseconds and the year range |
+| `datetime::truncate` | the civil calendar wave: a signature over `i64` epoch milliseconds and the set of unit names |
+| `null::coalesce` | optional parameters (`T?`) in signatures, variadic |
+| `null::if_null` | optional parameters (`T?`) in signatures |
+| `null::nullif` | an optional result and the meaning of equality across types |
+| `null::is_null` | nothing to add: the language has `is_null`; to be excluded or aliased |
+| `arrays::length` | a decision: the language has `len` |
+| `arrays::get` | a decision: the language has `a[i]` |
+| `arrays::slice` | a decision: the language has the builtin of the same name |
+| `arrays::sort` | a decision: the language has the builtin of the same name |
+| `arrays::sort_desc` | list parameters in the ABI (today `reverse(sort(a))`) |
+| `arrays::contains` | list parameters and an equality rule that matches `==` |
+| `arrays::index_of` | list parameters and an equality rule that matches `==` |
+| `arrays::distinct` | list parameters and an equality rule that matches `==` |
+| `arrays::first` | list parameters and a generic element type; an empty list is an error |
+| `arrays::last` | list parameters and a generic element type; an empty list is an error |
+| `arrays::flatten` | nested list parameters and a generic element type |
+| `arrays::join` | a `[string]` parameter and an output bound |
+| `arrays::sum` | list parameters and a numeric result for a decimal |
+| `arrays::avg` | list parameters and a numeric result for a decimal |
+| `arrays::min` | list parameters (today `fold` with `math::min`) |
+| `arrays::max` | list parameters (today `fold` with `math::min`) |
+| `cast::to_int` | the conversion review: accepted source types and text forms |
+| `cast::to_bool` | the conversion review: accepted source types and text forms |
+| `cast::parse_int` | the conversion review: accepted text forms and range |
+| `cast::to_float` | a float form of a decimal result that keeps its value |
+| `cast::to_dec` | a float form of a decimal result that keeps its value |
+| `cast::parse_float` | a float form of a decimal result that keeps its value |
+| `cast::to_string` | the conversion review: the text form of each type |
+| `cast::try_cast` | a result type that does not depend on a run-time string |
+| `validate::is_ipv6` | a review of accepted forms and work bound |
+| `validate::luhn` | a review of accepted forms and work bound |
+| `validate::in_range` | a numeric signature and the decimal exactness rule |
+| `validate::is_json` | a bound on JSON nesting and parse work |
+| `validate::is_empty` | parameters of more than one type |
+| `validate::len_between` | a review of its bound errors |
+| `encode::base64_enc` | a `bytes` parameter and an output ratio bound |
+| `encode::base64url_enc` | a `bytes` parameter and an output ratio bound |
+| `encode::hex_enc` | a `bytes` parameter and an output ratio bound |
+| `encode::base32_enc` | a `bytes` parameter and an output ratio bound |
+| `encode::base64_dec` | a `bytes` result in the ABI |
+| `encode::base64url_dec` | a `bytes` result in the ABI |
+| `encode::hex_dec` | a `bytes` result in the ABI |
+| `encode::base32_dec` | a `bytes` result in the ABI |
+| `encode::url_encode` | an output amplification bound |
+| `encode::html_escape` | an output amplification bound |
+| `encode::json_escape` | an output amplification bound |
+| `encode::url_decode` | a review of malformed input |
+| `encode::to_json` | a parameter of any type and an output bound |
+| `encode::parse_json` | a typed result: the language has no dynamic value |
+| `object::keys` | nothing to add: the language has `keys`; to be excluded or aliased |
+| `object::values` | a result type for record values of different types |
+| `object::entries` | a result type for record values of different types |
+| `object::has_key` | a record parameter |
+| `object::get_path` | a typed navigation model |
+| `object::merge` | a static rule for the record type of the result |
+| `object::pick` | a static rule for the record type of the result |
+| `object::omit` | a static rule for the record type of the result |
+| `text::normalize_nfc` | a fuel model and an expansion bound |
+| `text::normalize_nfkc` | a fuel model and an expansion bound |
+| `text::slugify` | a fuel model and an output bound |
+| `text::word_count` | a fuel model |
+| `text::truncate_ellipsis` | a signature review of its length rule |
+
+**ABI.** `shamir_host.scalar_call(name_ptr, name_len, args_ptr, args_len) -> i64` is imported only by a module that calls a qualified builtin; admission checks that exact signature.
+
+* Name: the canonical UTF-8 `folder/name`, at most 64 bytes.
+* Arguments: one MessagePack array, at most 1 MiB, with exactly the declared count (for a variadic builtin at least that many, at most 100,000) of `str`, integer (any width that fits `i64`), finite float64 or `bool` values, and no trailing bytes; the numbers of one `min`, `max`, `clamp` or `between` call are all integers or all floats. The guest encodes it in the shared argument buffer; a longer list is the encoder's kind-3 error.
+* Result: `(ptr << 32) | len` of one MessagePack `str`, integer, float64, `bool` or array of `str` written through `shamir_alloc`; never zero. The guest decodes it and checks its type (kind 3 on a mismatch).
+* Errors: a refusal by the host or by the function is `guest invalid argument: <name>: <code>`, the kind-2 form, with a funclib code (`arity`, `type_mismatch`, `out_of_range`, `decode_failed`, `unknown_function`) or `null_argument`. A name outside the allowlist is reported as `scalar_call: unknown_function`. Pointers or lengths outside the limits are a compute error prefixed `scalar_call:`.
+* Fuel: the host takes `100 + args_len` before reading the arguments and the result bound before running the function: the exact result length for `concat`, `repeat`, `replace` and padding; the input length for the trims, `reverse` and `substring`; twice it for `lower`, three times for `upper`; the pieces and their headers for `split`; 9 for a number and 1 for a boolean. A result that cannot fit its ceiling is refused (`out_of_range`) before it is built. Not enough fuel is the ordinary fuel-exhaustion failure.
+
+The host (`shamir-wasm-host`, `builtin/scalar_call/`) keeps its own allowlist over `static_builtin()` and checks name, lengths, encoding, arity, argument types, registry purity and the result type itself; it trusts nothing the compiler checked.
 
 ### Typed builder plan semantics
 
@@ -459,9 +672,9 @@ crates/wasm/shamir-lang/
 
 ## 7. Bounds, work accounting, and crash safety
 
-Compiler hard limits and lowerable options are the named `CompileLimits` fields below; all are `usize` except `compile_fuel: u64`. Hard ceilings are: `max_source_bytes=1048576`, `max_tokens=200000`, `max_ast_nodes=200000`, `max_ast_depth=128`, `max_type_depth=128`, `max_functions=256`, `max_locals_per_function=1024`, `max_parameters=32`, `max_record_fields=128`, `max_single_literal_bytes=65536`, `max_total_literal_bytes=4194304`, `max_static_bytes=4194304`, `max_output_bytes=8388608`, `max_runtime_bytes=65536`, `max_function_body_bytes=1048576`, `max_ir_nodes_per_function=500000`, `max_ir_nodes=200000`, `max_call_chain=64`, `compile_fuel=20000000`. The per-function IR-node cap is compiler `B001`; emitted operator cap is a separate admission limit (default 500,000). Compiler self-admission failures return `CompileError::Admission` without a stable diagnostic code; the host compile adapter renders them as `B002`. Apply source limits to all declarations, including dead code. Options are clamped to hard ceilings and must be positive in production; test builds may exercise zero rejection cases. Diagnostics are fixed at 64 items and 1,024 bytes/message, not options.
+Compiler hard limits and lowerable options are the named `CompileLimits` fields below; all are `usize` except `compile_fuel: u64`. Hard ceilings are: `max_source_bytes=1048576`, `max_tokens=200000`, `max_ast_nodes=200000`, `max_ast_depth=128`, `max_type_depth=128`, `max_functions=256`, `max_locals_per_function=1024`, `max_parameters=32`, `max_record_fields=128`, `max_single_literal_bytes=65536`, `max_total_literal_bytes=4194304`, `max_static_bytes=4194304`, `max_output_bytes=8388608`, `max_runtime_bytes=65536`, `max_function_body_bytes=1048576`, `max_ir_nodes_per_function=500000`, `max_ir_nodes=200000`, `max_call_chain=64`, `max_recursive_frame_bytes=2048`, `max_stack_bytes=458752`, `compile_fuel=20000000`. The per-function IR-node cap is compiler `B001`; emitted operator cap is a separate admission limit (default 500,000). Compiler self-admission failures return `CompileError::Admission` without a stable diagnostic code; the host compile adapter renders them as `B002`. Apply source limits to all declarations, including dead code. Options are clamped to hard ceilings and must be positive in production; test builds may exercise zero rejection cases. Diagnostics are fixed at 64 items and 1,024 bytes/message, not options.
 
-Generated-module hard constraints (separate from source limits): at most 384 defined functions including ABI functions, 512 types, 4,096 locals, params+results <=33, 6 imports, 3 exports (memory is not a function), 2 globals; no tables, elements, or start; one active data segment; block depth <=256. Guard before allocation/codegen and retain the function-body bound. Runtime-free admission still rejects unsupported Wasm reference-type features; this scalar read-reference subset does not use Wasm reference types.
+Generated-module hard constraints (separate from source limits): at most 384 defined functions including ABI functions, 512 types, 4,096 locals, params+results <=33, 10 imports (`raise_error`, three direct DB operations, `db_execute`, `call_checked`, `scalar_call`, three dictionary imports), 3 exports (memory is not a function), 2 globals; no tables, elements, or start; one active data segment; block depth <=256. Guard before allocation/codegen and retain the function-body bound. Runtime-free admission still rejects unsupported Wasm reference-type features; this scalar read-reference subset does not use Wasm reference types.
 
 Runtime fixed caps: input/output 8 MiB; string/bin 1 MiB each; cumulative map-key bytes 64 KiB; containers, list entries, and map entries each 100,000; total cells 1,000,000; depth 32 including envelope. Guest memory max 1,024 pages (64 MiB), including static data. Wire parameter type depth is <=30 containers: the standard facade envelope carries every positional value twice (numeric key and the redundant `args` list), so the deepest placement is envelope (1) + `args` list (1) + value (<=30) = 32; the cap of 32 is never raised to absorb it. Result type depth <=32 (the result root is the only container level it adds). Admission's observed default caps are separately authoritative:
 
@@ -492,7 +705,7 @@ Admission feature profile allows MVP, mutable globals, saturating float conversi
 | functions / locals / parameters | `max_functions` / `max_locals_per_function` / `max_parameters` | before append |
 | record fields | `max_record_fields` | before AST/type allocation |
 | generated functions / types / locals | 384 / 512 / 4,096 | before emission |
-| params+results / imports / exports / globals | 33 / 6 / 3 / 2 | source validation/emission |
+| params+results / imports / exports / globals | 33 / 10 / 3 / 2 | source validation/emission |
 | block depth / tables / elements / start | 256 / 0 / 0 / absent | before emission/admission |
 | literals: single / total | 65,536 / 4 MiB | before growth/append |
 | static data / output / runtime code / body | 4 MiB / 8 MiB / 64 KiB / 1 MiB | before layout/write/emission |
@@ -521,6 +734,7 @@ Cumulative heap allocations never reset/free. Exact base addresses and minimum p
 | `P003` | syntax | malformed statement/expression |
 | `N001` | unresolved name | unknown local/function/field |
 | `N002` | duplicate binding | same-scope declaration |
+| `N003` | builtin not enabled | registered funclib name outside the signature table |
 | `T001` | type mismatch | expression/argument/return |
 | `T002` | conversion | unsupported cast |
 | `T003` | operation | invalid operator/type |

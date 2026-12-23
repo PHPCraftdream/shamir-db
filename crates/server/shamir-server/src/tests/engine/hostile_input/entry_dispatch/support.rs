@@ -13,7 +13,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::preflight::{decode_db_response, BodyCodec};
+use shamir_query_types::wire::preflight::decode_db_response;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::db_handler::ShamirDbHandler;
@@ -73,10 +73,7 @@ pub(crate) async fn dispatch(
     .await;
     match dispatched {
             Ok(Ok(bytes)) => {
-                let (response, codec) = decode_db_response(&bytes)
-                    .expect("numeric handler response must decode as DbResponse");
-                assert_eq!(codec, BodyCodec::Numeric, "native entrance is numeric-only");
-                response
+                decode_db_response(&bytes).expect("numeric handler response must decode as DbResponse")
             }
         Ok(Err(error)) => panic!(
             "case {case}: dispatch transport error: {error}; hex {}",

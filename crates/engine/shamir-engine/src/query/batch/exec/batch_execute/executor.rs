@@ -27,6 +27,7 @@ use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
+use shamir_types::core::own_frame::on_heap;
 #[cfg(test)]
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::common::{new_map, TMap};
@@ -326,28 +327,34 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
         if depth == 0 && !request.transactional {
             validate_abort_on_skip_scope(&request.queries)?;
         }
-        let mut plan = plan_and_validate_with_metadata(request, resolver, scope, metadata).await?;
+        let mut plan =
+            on_heap(|| plan_and_validate_with_metadata(request, resolver, scope, metadata)).await?;
 
         // 3. Execute — branch on transactional.
         let (mut all_results, mut tx_info) = if request.transactional {
-            execute_transactional_impl(
-                request, &mut plan, resolver, admin, invoker, &actor, db_name, depth, params, scope,
-            )
+            on_heap(|| {
+                execute_transactional_impl(
+                    request, &mut plan, resolver, admin, invoker, &actor, db_name, depth, params,
+                    scope,
+                )
+            })
             .await?
         } else {
-            let r = crate::query::batch::receipts::execute_plan(
-                &mut plan,
-                &request.queries,
-                resolver,
-                admin,
-                invoker,
-                &actor,
-                db_name,
-                depth,
-                params,
-                scope,
-                request.visibility_wait,
-            )
+            let r = on_heap(|| {
+                crate::query::batch::receipts::execute_plan(
+                    &mut plan,
+                    &request.queries,
+                    resolver,
+                    admin,
+                    invoker,
+                    &actor,
+                    db_name,
+                    depth,
+                    params,
+                    scope,
+                    request.visibility_wait,
+                )
+            })
             .await?;
             (r, None)
         };
@@ -356,7 +363,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
         // commit is known, retain its disposition and expose a durability error
         // in transaction metadata rather than replacing the receipt.
         if let Err(flush_error) =
-            flush_if_synced_durability(request, resolver, db_name, scope, depth).await
+            on_heap(|| flush_if_synced_durability(request, resolver, db_name, scope, depth)).await
         {
             if request.transactional {
                 if let Some(info) = tx_info.as_mut() {
@@ -449,24 +456,28 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
 
         // 3. Execute — branch on transactional.
         let (mut all_results, mut tx_info) = if request.transactional {
-            execute_transactional_impl(
-                request, plan, resolver, admin, invoker, &actor, db_name, depth, params, scope,
-            )
+            on_heap(|| {
+                execute_transactional_impl(
+                    request, plan, resolver, admin, invoker, &actor, db_name, depth, params, scope,
+                )
+            })
             .await?
         } else {
-            let r = crate::query::batch::receipts::execute_plan(
-                plan,
-                &request.queries,
-                resolver,
-                admin,
-                invoker,
-                &actor,
-                db_name,
-                depth,
-                params,
-                scope,
-                request.visibility_wait,
-            )
+            let r = on_heap(|| {
+                crate::query::batch::receipts::execute_plan(
+                    plan,
+                    &request.queries,
+                    resolver,
+                    admin,
+                    invoker,
+                    &actor,
+                    db_name,
+                    depth,
+                    params,
+                    scope,
+                    request.visibility_wait,
+                )
+            })
             .await?;
             (r, None)
         };
@@ -479,7 +490,7 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
         // the sync diagnostic in the optional error field. Non-transactional
         // batches have no transaction metadata, so their sync failure propagates.
         if let Err(flush_error) =
-            flush_if_synced_durability(request, resolver, db_name, scope, depth).await
+            on_heap(|| flush_if_synced_durability(request, resolver, db_name, scope, depth)).await
         {
             if request.transactional {
                 if let Some(info) = tx_info.as_mut() {

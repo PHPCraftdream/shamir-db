@@ -6,10 +6,17 @@
 //! `impl Batch` surface, no behavior change. Wiring lives in `batch.rs`
 //! via `#[path = "op/ddl_entries.rs"] mod ddl_entries;`.
 
+use shamir_query_types::batch::BatchOp;
+
 use super::super::handle::Handle;
 use super::super::into_batch_op::IntoBatchOp;
 use super::super::try_into_batch_op::TryIntoBatchOp;
 use super::super::Batch;
+use crate::ddl::{
+    AddSchemaRuleBuilder, CreateIndex, CreateIndexBuildError, CreateTable, RemoveSchemaRuleBuilder,
+    SetTableSchemaBuilder,
+};
+use crate::dict::{Detached, DictError, FieldResolver};
 use crate::write::BuilderError;
 
 impl Batch {
@@ -47,11 +54,36 @@ impl Batch {
         self.add_entry(alias, op.into_batch_op(), true)
     }
 
+    // ── DDL with field names ──────────────────────────────────────
+    //
+    // A built DDL op carries field ids and no dictionary, and a server refuses
+    // field ids of an undeclared repo (`unknown_repo_scope`). Terminals
+    // therefore refuse a repo dictionary; these entries lower and declare in
+    // one step.
+
+    /// Register an op lowered through `scope` and declare that dictionary.
+    fn add_lowered(&mut self, alias: String, op: BatchOp, scope: &dyn FieldResolver) -> Handle {
+        let handle = self.add_entry(alias, op, true);
+        self.attach_scope_tables(scope.scope_tables());
+        handle
+    }
+
     // ── DDL: table ────────────────────────────────────────────────
 
     /// Create a table.
     pub fn create_table(&mut self, alias: impl Into<String>, op: impl IntoBatchOp) -> Handle {
         self.add_entry(alias, op.into_batch_op(), true)
+    }
+
+    /// [`Batch::create_table`] for a schema lowered through `scope`
+    /// (`field(..).build(scope)`): declares that dictionary with the op.
+    pub fn create_table_scoped(
+        &mut self,
+        alias: impl Into<String>,
+        op: CreateTable,
+        scope: &dyn FieldResolver,
+    ) -> Handle {
+        self.add_lowered(alias.into(), op.build(), scope)
     }
 
     /// Drop a table.
@@ -78,6 +110,37 @@ impl Batch {
     /// Create an index on a table.
     pub fn create_index(&mut self, alias: impl Into<String>, op: impl IntoBatchOp) -> Handle {
         self.add_entry(alias, op.into_batch_op(), true)
+    }
+
+    /// [`Batch::create_index`] from the builder: lowers its field paths through
+    /// `scope` and declares that dictionary.
+    pub fn try_create_index(
+        &mut self,
+        alias: impl Into<String>,
+        op: CreateIndex,
+        scope: &dyn FieldResolver,
+    ) -> Result<Handle, CreateIndexBuildError> {
+        let built = op.build(&Detached(scope))?;
+        Ok(self.add_lowered(alias.into(), built, scope))
+    }
+
+    /// [`Batch::try_create_index`] for any terminal of the builder, the typed
+    /// ones included: `lower` gets the scope to pass to it, and this entry
+    /// declares that dictionary.
+    ///
+    /// ```ignore
+    /// batch.try_create_index_with("i", &dict, |scope| {
+    ///     create_index("by_email", "users").hash(scope, vec![vec!["email".into()]])
+    /// })?;
+    /// ```
+    pub fn try_create_index_with(
+        &mut self,
+        alias: impl Into<String>,
+        scope: &dyn FieldResolver,
+        lower: impl FnOnce(&dyn FieldResolver) -> Result<BatchOp, CreateIndexBuildError>,
+    ) -> Result<Handle, CreateIndexBuildError> {
+        let built = lower(&Detached(scope))?;
+        Ok(self.add_lowered(alias.into(), built, scope))
     }
 
     /// Drop an index from a table.
@@ -307,26 +370,51 @@ impl Batch {
         self.add_entry(alias, op.into_batch_op(), true)
     }
 
+    /// [`Batch::set_table_schema`] for rules lowered through `scope`
+    /// (`field(..).build(scope)`): declares that dictionary with the op.
+    pub fn set_table_schema_scoped(
+        &mut self,
+        alias: impl Into<String>,
+        op: SetTableSchemaBuilder,
+        scope: &dyn FieldResolver,
+    ) -> Handle {
+        self.add_lowered(alias.into(), op.build(), scope)
+    }
+
     /// Add (or replace by path) a single rule in a table's schema.
     pub fn add_schema_rule(&mut self, alias: impl Into<String>, op: impl IntoBatchOp) -> Handle {
         self.add_entry(alias, op.into_batch_op(), true)
     }
 
-    /// Fallible mirror of [`Batch::add_schema_rule`]: build `op` and add it,
-    /// returning a typed error if [`crate::ddl::AddSchemaRuleBuilder`] is
-    /// missing its `.rule(...)`.
+    /// Fallible mirror of [`Batch::add_schema_rule`]: build `op` through
+    /// `scope`, declare that dictionary and add the op, returning a typed
+    /// error if [`crate::ddl::AddSchemaRuleBuilder`] is missing its
+    /// `.rule(...)`.
     pub fn try_add_schema_rule(
         &mut self,
         alias: impl Into<String>,
-        op: crate::ddl::AddSchemaRuleBuilder,
-        scope: &dyn crate::dict::FieldResolver,
+        op: AddSchemaRuleBuilder,
+        scope: &dyn FieldResolver,
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry(alias, op.build(scope)?, true))
+        let built = op.build(&Detached(scope))?;
+        Ok(self.add_lowered(alias.into(), built, scope))
     }
 
     /// Remove a rule from a table's schema by path.
     pub fn remove_schema_rule(&mut self, alias: impl Into<String>, op: impl IntoBatchOp) -> Handle {
         self.add_entry(alias, op.into_batch_op(), true)
+    }
+
+    /// [`Batch::remove_schema_rule`] from the builder: lowers its path through
+    /// `scope` and declares that dictionary.
+    pub fn try_remove_schema_rule(
+        &mut self,
+        alias: impl Into<String>,
+        op: RemoveSchemaRuleBuilder,
+        scope: &dyn FieldResolver,
+    ) -> Result<Handle, DictError> {
+        let built = op.build(&Detached(scope))?;
+        Ok(self.add_lowered(alias.into(), built, scope))
     }
 
     /// Read a table's declarative schema (introspection).

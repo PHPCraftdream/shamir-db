@@ -143,13 +143,14 @@ async fn with_version_read_and_expected_version_write_e2e() {
     // Row unchanged after the rejected attempt.
     let mut check_b = Batch::new();
     check_b.id(6);
-    check_b.query(
-        "g",
-        Query::from("kv")
-            .with_scope(dict.clone())
-            .where_(filter::eq(dict.as_ref(), "id", "row1").expect("filter"))
-            .unwrap_build(),
-    );
+    check_b
+        .try_query(
+            "g",
+            Query::from("kv")
+                .with_scope(dict.clone())
+                .where_eq("id", "row1"),
+        )
+        .expect("query build");
     let resp = client
         .execute_with_touch("default", check_b.build())
         .await

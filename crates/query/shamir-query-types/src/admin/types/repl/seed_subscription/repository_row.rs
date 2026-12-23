@@ -25,9 +25,7 @@ pub enum SeedInstallationState {
 /// wire; absent facts are PRESENT NIL (`Option::None` serializes as `c0`),
 /// and the declaration order below IS the numeric member order (0..22).
 /// Positions and epochs are u64-EXACT: the typed form writes an exact
-/// msgpack uint64, never through `QueryValue` (whose `Big` leaf serializes
-/// as a decimal string). Only the legacy QueryValue producer record lowers
-/// such a leaf, and the strict typed decode refuses that shape.
+/// msgpack uint64, never through `QueryValue`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeedRepositoryLiveStatus {

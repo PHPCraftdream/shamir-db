@@ -65,6 +65,10 @@ pub(in crate::sem::check) fn check_expression(
         ExprKind::Call { arguments, .. } => {
             check_call(c, frame, id, span, &arguments, expected, depth)
         }
+        ExprKind::Qualified { folder, name } => {
+            builtins::reject_scalar_value(c, &folder, &name, span)
+        }
+        ExprKind::Lambda { .. } => builtins::reject_lambda(c, span),
         ExprKind::Field { target, name } => {
             let target_span = expr_span(c, target);
             let t = check_expression(c, frame, None, target, next);
@@ -95,18 +99,18 @@ pub(in crate::sem::check) fn check_expression(
             let i32_ty = primitive_type(c, "i32");
             let it = check_expression(c, frame, Some(i32_ty), index, next);
             if !c.types.is_error(it) && it != i32_ty {
-                report(c, "T001", "list index must be i32".to_string(), index_span);
+                report(c, "T001", "index must be i32".to_string(), index_span);
                 return error_type(c);
             }
             if c.types.is_error(t) {
                 error_type(c)
-            } else if let Some(TypeData::List(elem)) = c.types.data(t) {
+            } else if let Some(elem) = builtins::element_type(c, t) {
                 elem
             } else {
                 report(
                     c,
                     "T003",
-                    "list indexing requires a list".to_string(),
+                    "indexing requires a list or a string".to_string(),
                     target_span,
                 );
                 error_type(c)
@@ -139,6 +143,8 @@ pub(in crate::sem::check) fn check_constant_expression(
         in_entry: false,
         kind: None,
         flow_reported: false,
+        lambda_depth: 0,
+        lambda_locals: BTreeMap::new(),
     };
     check_expression(c, &mut frame, expected, id, 0)
 }
@@ -475,7 +481,9 @@ fn check_unary(
                     | ExprKind::Conditional { .. }
                     | ExprKind::Call { .. }
                     | ExprKind::Field { .. }
-                    | ExprKind::Index { .. } => None,
+                    | ExprKind::Index { .. }
+                    | ExprKind::Lambda { .. }
+                    | ExprKind::Qualified { .. } => None,
                 },
                 None => None,
             };
@@ -586,6 +594,9 @@ fn check_arithmetic(
     let rt = check_expression(c, frame, Some(lt), right, depth);
     if c.types.is_error(lt) || c.types.is_error(rt) {
         return lt;
+    }
+    if op == BinaryOp::Add && builtins::concatenates(c, lt) {
+        return builtins::check_concat(c, lt, rt, right_span);
     }
     if !c.types.is_numeric(lt) {
         report(
@@ -849,6 +860,9 @@ fn check_call(
         }
         Some(Callee::Builtin(bid)) => {
             builtins::check_builtin_call(c, frame, bid, id, arguments, expected, depth)
+        }
+        Some(Callee::Scalar(signature)) => {
+            builtins::check_scalar_call(c, frame, signature, span, arguments, depth)
         }
         Some(Callee::Error) | None => {
             for &argument in arguments {

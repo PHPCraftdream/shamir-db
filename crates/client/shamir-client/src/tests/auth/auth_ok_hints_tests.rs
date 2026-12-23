@@ -4,16 +4,26 @@
 mod unix_tests {
     use zeroize::Zeroizing;
 
-    use crate::client::transport::{WireAuthInit, WireAuthOk, WireChallenge, WireClientProof};
+    use crate::client::transport::{WireAuthInit, WireChallenge, WireClientProof};
     use crate::{Client, ClientError, ConnectLocalOptions};
     use shamir_connect::client::rotation::ROTATION_MAX_TRANSITION_NS;
     use shamir_connect::common::crypto::{sha256, Ed25519Keypair};
+    use shamir_connect::common::handle::{
+        ConnectionNonce, Generation, GenerationNonce, SessionHandle, SessionIdentity,
+    };
     use shamir_connect::common::identity::build_identity_input;
     use shamir_connect::common::kdf_params::KdfParams;
     use shamir_connect::common::rotation::build_rotation_proof_input;
     use shamir_connect::common::scram::{build_client_proof, DerivedKeys};
+    use shamir_connect::common::transcript::SessionBindingProfile;
     use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
     use shamir_connect::common::username::NormalizedUsername;
+    use shamir_connect::common::wire::RotationInProgressWire;
+    use shamir_connect::frames::activation::{
+        ActivationChallengeFrame, ActivationConfirmFrame, ActivationGrantFrame,
+    };
+    use shamir_connect::frames::session::{listener_profile_name, SessionGrant, SESSION_AUDIENCE};
+    use shamir_connect::server::activation::{ActivationBinding, ActivationServer};
     use shamir_connect::server::rotation::ServerIdentityState;
     use shamir_connect::server::{
         AuthInitView, IdentitySnapshot, ListenerPolicy, ProofOutcome, ServerHandshake,
@@ -78,6 +88,97 @@ mod unix_tests {
         resumption_ticket: Vec<u8>,
         resumption_expires_at_ns: u64,
         server_query_version: u8,
+    }
+
+    /// Positional mirror of the full auth_ok wire shape (the production
+    /// `WireAuthOk` cannot be struct-literalized from tests).
+    #[derive(serde::Serialize)]
+    struct AuthOkWire {
+        #[serde(with = "serde_bytes")]
+        server_signature: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        server_pub_key: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        identity_sig: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        session_id: Vec<u8>,
+        expires_at_ns: u64,
+        #[serde(with = "serde_bytes")]
+        resumption_ticket: Vec<u8>,
+        resumption_expires_at_ns: u64,
+        server_query_version: u8,
+        rotation_in_progress: Option<RotationInProgressWire>,
+        kdf_upgrade_required: Option<bool>,
+        dictionaries: Vec<shamir_connect::common::wire::RepoDictionarySnapshot>,
+    }
+
+    /// Lane-2 activation exchange after a successful auth_ok write
+    /// (challenge → confirm → grant), so the client can finish the
+    /// handshake.
+    async fn run_activation<R, W>(
+        reader: &mut R,
+        writer: &mut W,
+        auth_ok_session_id: [u8; 32],
+        client_key: &[u8; 32],
+        auth_message: &shamir_connect::common::AuthMessage,
+    ) where
+        R: AsyncReadExt + Unpin,
+        W: AsyncWriteExt + Unpin,
+    {
+        let activation_identity = SessionIdentity::from_bytes(auth_ok_session_id);
+        let profile = SessionBindingProfile::new(
+            listener_profile_name(TransportKind::Unix).to_owned(),
+            TransportKind::Unix,
+            BindingMode::None,
+            [0u8; 32],
+        );
+        let now_ns = now_ns();
+        let mut activation = ActivationServer::new();
+        let challenge = activation
+            .begin(
+                client_key,
+                auth_message.as_bytes(),
+                &ActivationBinding {
+                    session_identity: &activation_identity,
+                    audience: SESSION_AUDIENCE,
+                    origin: None,
+                    profile: &profile,
+                },
+                now_ns,
+            )
+            .expect("activation begin");
+        write_frame(
+            writer,
+            &ActivationChallengeFrame {
+                challenge,
+                session_identity: activation_identity,
+            }
+            .encode()
+            .expect("encode activation challenge"),
+        )
+        .await;
+        let confirm = ActivationConfirmFrame::decode(&read_frame(reader).await)
+            .expect("decode activation confirm");
+        activation
+            .confirm(&confirm.challenge, &confirm.mac, now_ns)
+            .expect("activation confirm");
+        let grant = SessionGrant {
+            internal_identity: SessionIdentity::try_generate().expect("internal identity"),
+            handle: SessionHandle::try_generate().expect("session handle"),
+            generation: Generation::INITIAL,
+            generation_nonce: GenerationNonce::try_generate().expect("generation nonce"),
+            connection_nonce: ConnectionNonce::try_generate().expect("connection nonce"),
+            expires_at_ns: now_ns.saturating_add(3_600_000_000_000),
+            server_query_version: 0,
+            dictionaries: Vec::new(),
+        };
+        write_frame(
+            writer,
+            &ActivationGrantFrame { session: grant }
+                .encode()
+                .expect("encode activation grant"),
+        )
+        .await;
     }
 
     async fn spawn_fake_server(
@@ -274,8 +375,16 @@ mod unix_tests {
                     &rmp_serde::to_vec(&legacy).expect("serialize legacy auth_ok"),
                 )
                 .await;
+                run_activation(
+                    &mut reader,
+                    &mut writer,
+                    auth_ok.session_id,
+                    &client_keys.client_key,
+                    &auth_message,
+                )
+                .await;
             } else {
-                let typed = WireAuthOk {
+                let typed = AuthOkWire {
                     server_signature: auth_ok.server_signature.to_vec(),
                     server_pub_key: auth_ok.server_pub_key.to_vec(),
                     identity_sig: auth_ok.identity_sig.to_vec(),
@@ -296,6 +405,16 @@ mod unix_tests {
                     &rmp_serde::to_vec(&typed).expect("serialize auth_ok"),
                 )
                 .await;
+                if matches!(mode, "hints" | "eight-field") {
+                    run_activation(
+                        &mut reader,
+                        &mut writer,
+                        auth_ok.session_id,
+                        &client_keys.client_key,
+                        &auth_message,
+                    )
+                    .await;
+                }
             }
         });
         (ready_rx, task)
@@ -309,6 +428,7 @@ mod unix_tests {
             accept_new_host: pin.is_none(),
             trusted_pin: pin,
             connect_timeout: None,
+            handshake_timeout: None,
             request_timeout: None,
         })
         .await
@@ -369,16 +489,14 @@ mod unix_tests {
         wait_ready(ready).await;
         let result = connect(path, Some(sha256(&old.public_bytes()))).await;
         match result {
-            Err(ClientError::IdentityRotationPending {
-                previous_pin,
-                new_pin,
-                transition_until_ns,
-            }) => {
-                assert_eq!(previous_pin, sha256(&old.public_bytes()));
-                assert_eq!(new_pin, sha256(&current.public_bytes()));
-                assert!(transition_until_ns > 0);
+            Err(ClientError::ServerIdentityChanged(change)) => {
+                assert_eq!(change.presented_pin, Some(sha256(&current.public_bytes())));
+                let rotation = change.rotation.expect("a verified pending rotation");
+                assert_eq!(rotation.previous_pin, sha256(&old.public_bytes()));
+                assert_eq!(rotation.new_pin, sha256(&current.public_bytes()));
+                assert!(rotation.transition_until_ns > 0);
             }
-            other => panic!("expected IdentityRotationPending, got {:?}", other.err()),
+            other => panic!("expected a pending rotation, got {:?}", other.err()),
         }
         server.await.expect("rotation server completed");
         let path = temp
@@ -420,18 +538,12 @@ mod unix_tests {
                 sha256(&old.public_bytes())
             };
             let result = connect(path, Some(pin)).await;
-            assert!(!matches!(
-                &result,
-                Err(ClientError::IdentityRotationPending { .. })
-            ));
+            let Err(ClientError::ServerIdentityChanged(change)) = &result else {
+                panic!("{name}: got {:?}", result.as_ref().err());
+            };
+            assert!(change.rotation.is_none(), "{name}: {change:?}");
             if name == "unrelated" {
-                assert!(matches!(
-                    &result,
-                    Err(ClientError::Handshake { context, .. })
-                        if context.contains("server_identity_changed")
-                ));
-            } else {
-                assert!(matches!(&result, Err(ClientError::Handshake { .. })));
+                assert!(change.context.contains("server_identity_changed"));
             }
             server.await.expect("server completed");
         }

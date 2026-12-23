@@ -2,6 +2,7 @@ use shamir_connect::server::session::Session;
 use shamir_db::query::batch::{BatchError, BatchOp, BatchRequest};
 use shamir_query_types::batch::{BatchTreeVisitor, IsolationLevel, VisibilityWait};
 use shamir_types::access::{Action, ResourcePath};
+use shamir_types::core::own_frame::on_heap;
 use std::sync::Arc;
 
 use crate::tx_registry::{InteractiveTx, TxAbortRelease, TxRegistryError};
@@ -11,6 +12,7 @@ use super::admin::{check_destructive_hmacs, is_coarse_admin_gate_exempt};
 use super::handler::{
     DbResponse, ParkedCommitCleanup, ShamirDbHandler, INTERACTIVE_TX_MAX_LIFETIME,
 };
+use super::scope_fence;
 
 use crate::db_handler::config::NodeMode;
 
@@ -54,7 +56,7 @@ impl ShamirDbHandler {
             .db
             .get_db(db_name)
             .and_then(|db| db.get_repo(repo_name));
-        super::activity::tx_abort_release(repo)
+        super::activity::tx_abort_release(repo, Arc::clone(&self.background_jobs))
     }
 
     /// Phase B BEGIN — open an interactive tx, park it in the registry bound
@@ -161,7 +163,10 @@ impl ShamirDbHandler {
             db_name.to_string(),
             repo_name.to_string(),
             INTERACTIVE_TX_MAX_LIFETIME,
-            super::activity::tx_abort_release(Some(repo.clone())),
+            super::activity::tx_abort_release(
+                Some(repo.clone()),
+                Arc::clone(&self.background_jobs),
+            ),
         )
         .with_bound_repo(repo);
         // The release-tail owner is bound by the registry at registration
@@ -185,6 +190,11 @@ impl ShamirDbHandler {
             ),
             Err(_) => {
                 crate::db_handler::db_error_response("tx_error", "could not register transaction")
+            }
+            // The session ended while the transaction was opening.
+            Ok(_) if session.is_ended() => {
+                drop(self.tx_registry.remove_for_session(&session.session_id));
+                crate::db_handler::db_error_response("access_denied", "the session ended")
             }
             Ok(_) => DbResponse::TxOpened {
                 tx_handle: handle,
@@ -238,20 +248,22 @@ impl ShamirDbHandler {
         batch: BatchRequest,
         ctx: &super::execute::ExecuteCtx<'_>,
     ) -> DbResponse {
-        self.tx_execute_inner(
-            session,
-            query_version,
-            db_name,
-            tx_handle,
-            batch,
-            (ctx.client_rid(), ctx.codec()),
-        )
+        on_heap(|| {
+            self.tx_execute_inner(
+                session,
+                query_version,
+                db_name,
+                tx_handle,
+                batch,
+                ctx.client_rid(),
+            )
+        })
         .await
     }
 
     /// The tx-execute body, parameterized directly: the rid-carrying entry
-    /// (above) reads both transport-scoped values (`client_rid`, `codec`)
-    /// from the dispatch ctx, the legacy test entry passes the numeric default.
+    /// (above) reads the transport request id from the dispatch ctx, the
+    /// legacy test entry passes none.
     async fn tx_execute_inner(
         &self,
         session: &Session,
@@ -259,9 +271,8 @@ impl ShamirDbHandler {
         db_name: &str,
         tx_handle: u64,
         batch: BatchRequest,
-        transport: (Option<u32>, shamir_query_types::wire::preflight::BodyCodec),
+        client_rid: Option<u32>,
     ) -> DbResponse {
-        let (client_rid, codec) = transport;
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return crate::db_handler::db_error_response(
                 "unsupported_query_version",
@@ -386,13 +397,20 @@ impl ShamirDbHandler {
             );
         }
 
+        // Missing scopes are refused before any admission.
+        let actor = super::handler::session_actor(session);
+        if let Some(refusal) = scope_fence::preflight(&self.db, db_name, &actor, &batch).await {
+            return refusal;
+        }
+        let batch = scope_fence::with_control_fences(&batch, None).unwrap_or(batch);
+
         // Take admission after preflight and before acquiring the tx context.
         // Share the leaf classification with stateless Execute, not its
         // backup-control exemption: TxExecute previously enrolled CancelBackup.
         // Commit takes its own admission when staged writes land.
-        let maintenance = if BatchTreeVisitor::new(&batch.queries)
-            .any(|visit| super::execute::op_needs_maintenance_admission(&visit.entry.op))
-        {
+        let writes = BatchTreeVisitor::new(&batch.queries)
+            .any(|visit| super::execute::op_needs_maintenance_admission(&visit.entry.op));
+        let maintenance = if writes {
             self.maintenance_admission().await
         } else {
             None
@@ -459,6 +477,21 @@ impl ShamirDbHandler {
                 format!("handle pinned to db '{}', got '{}'", it.db(), db_name),
             );
         }
+        // Before the binding check: a client holding the replaced repository's
+        // dictionary must learn that it is stale.
+        if let Some((refusal, repo_gone)) = scope_fence::stale_tx_scope(
+            &self.db,
+            db_name,
+            it.repo(),
+            &batch.scopes,
+            it.bound_repo(),
+        ) {
+            if repo_gone {
+                self.tx_registry.remove_owned(tx_handle, &it);
+            }
+            drop(it);
+            return refusal;
+        }
         if let Some(reason) = super::tx_binding::tx_execute_binding_refusal(
             &self.db,
             db_name,
@@ -481,8 +514,6 @@ impl ShamirDbHandler {
         } else {
             None
         };
-        let spawn_owned = slot.is_some();
-        let actor = super::handler::session_actor(session);
         let repo_observer = self
             .audit
             .as_ref()
@@ -490,19 +521,15 @@ impl ShamirDbHandler {
         let db = Arc::clone(&self.db);
         let tx_registry = Arc::clone(&self.tx_registry);
         let policy = self.execution_policy();
-        let admin_codec = shamir_db::AdminReplyCodec::from_body_codec(codec);
         let max_tx_bytes = self.tx_limits.max_tx_bytes;
-        // The options value is built OUTSIDE the engine call so the lock
-        // body stays one call; the codec remains an immutable per-request
-        // selection carried by the options, never a global.
         let execute = async move {
             let (_slot, _maintenance, _in_flight, _lease) = (slot, maintenance, _in_flight, _lease);
             let exec = {
                 let mut guard = it.ctx().lock().await;
                 match guard.as_mut() {
                     Some(tx) => {
-                        let r = db
-                            .tx_execute_with_options(
+                        let r = on_heap(|| {
+                            db.tx_execute_with_options(
                                 actor,
                                 it.db(),
                                 &batch,
@@ -511,10 +538,10 @@ impl ShamirDbHandler {
                                     policy,
                                     deadline_cap: Some(it.remaining_lifetime()),
                                     repo_admin_observer: repo_observer,
-                                    admin_codec,
                                 },
                             )
-                            .await;
+                        })
+                        .await;
                         // Measure staged size INSIDE the same lock as the engine call.
                         r.map(|resp| (resp, guard.as_ref().map_or(0, |tx| tx.staged_bytes())))
                     }
@@ -557,9 +584,10 @@ impl ShamirDbHandler {
             }
         };
 
-        if spawn_owned {
-            // Admin can write directly, not just stage changes. The task owns
-            // admission and the bounded slot through execution and cleanup.
+        if writes {
+            // A write runs on a task shutdown waits for: the connection's
+            // request task is aborted. Admin writes directly, not just stages.
+            // The task owns admission and the slot through execution.
             // fire-and-forget: detached by design if the reply waiter is dropped.
             match self.owned_mutation_tasks().spawn(execute) {
                 Some(worker) => worker.await.unwrap_or_else(|_| {
@@ -790,18 +818,7 @@ impl ShamirDbHandler {
         tx_handle: u64,
         batch: BatchRequest,
     ) -> DbResponse {
-        // Legacy test entry: numeric codec, identical semantics.
-        self.tx_execute_inner(
-            session,
-            query_version,
-            db_name,
-            tx_handle,
-            batch,
-            (
-                None,
-                shamir_query_types::wire::preflight::BodyCodec::Numeric,
-            ),
-        )
-        .await
+        self.tx_execute_inner(session, query_version, db_name, tx_handle, batch, None)
+            .await
     }
 }

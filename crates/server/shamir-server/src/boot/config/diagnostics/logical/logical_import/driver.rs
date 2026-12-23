@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use sha2::Digest;
 use shamir_db::{database_name_refusal_rule, DbError, ShamirDb, SystemStoreConfig};
 use shamir_server_security::user_directory::FjallUserDirectory;
+use shamir_sync::backup::open_source_file;
 use shamir_sync::format_stamp::{inspect, StampState};
 use std::io::Read;
 use tokio_util::sync::CancellationToken;
@@ -49,6 +50,9 @@ fn reject_reserved_name(name: &str) -> Result<(), LogicalImportError> {
 pub struct ImportReport {
     /// Effective imported database name (after `--as-db`).
     pub database: String,
+    /// Server-wide access entries the artifact carries, restored and
+    /// verified (`root://`, `fn://`, `compiler://`).
+    pub access_settings: Vec<String>,
     /// Portable items observed in the artifact.
     pub items: u64,
     /// Artifact size in bytes.
@@ -339,7 +343,10 @@ async fn import_into_stage(
         ),
     );
     released?;
-    progress("validated against the artifact");
+    progress(&format!(
+        "validated against the artifact; server-wide access settings restored: [{}]",
+        access_names(preflight).join(", ")
+    ));
     let epoch = match inspect(stage.path()) {
         StampState::Valid(stamp) => stamp.format_epoch(),
         _ => {
@@ -378,6 +385,7 @@ async fn import_into_stage(
     // (The flush-and-drop above already ran: see the durability invariant.)
     Ok(ImportReport {
         database: db_name,
+        access_settings: access_names(preflight),
         items: preflight.report.items,
         bytes: preflight.report.bytes,
         published: true,
@@ -517,6 +525,7 @@ async fn retry_existing(
     ImportStage::sync_existing_target(&args.target)?;
     Ok(Some(ImportReport {
         database: db_name,
+        access_settings: access_names(&preflight),
         items: preflight.report.items,
         bytes: preflight.report.bytes,
         published: false,
@@ -555,7 +564,7 @@ fn target_owner_ids(
 /// Lowercase hex SHA-256 over the whole artifact file (streamed, bounded by
 /// the cancellation reader).
 fn artifact_sha256(input: &Path, cancel: &CancellationToken) -> Result<String, LogicalImportError> {
-    let file = std::fs::File::open(input)?;
+    let file = open_source_file(input)?;
     let mut hasher = sha2::Sha256::new();
     let mut reader = CancelledRead::new(file, cancel.clone());
     let mut chunk = [0u8; 64 * 1024];
@@ -571,6 +580,14 @@ fn artifact_sha256(input: &Path, cancel: &CancellationToken) -> Result<String, L
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn access_names(preflight: &Preflight) -> Vec<String> {
+    preflight
+        .access
+        .iter()
+        .map(|setting| setting.resource().to_owned())
+        .collect()
 }
 
 fn progress(message: &str) {

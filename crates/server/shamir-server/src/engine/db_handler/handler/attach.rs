@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use shamir_connect::server::session::SessionStore;
+
 use super::super::config::SlowQueryConfig;
 use super::core::ShamirDbHandler;
 use super::export_activity::ExportActivityProjection;
@@ -45,6 +47,32 @@ impl ShamirDbHandler {
     /// byte-identical to the pre-gate code.
     pub(crate) fn with_maintenance_gate(mut self, gate: MaintenanceGate) -> Self {
         self.maintenance = Some(gate);
+        self
+    }
+
+    /// Share the process-local session family store with the connection
+    /// layer. Called once from the server boot path.
+    pub fn with_session_family_store(
+        mut self,
+        store: Arc<shamir_connect::server::family::store::SessionFamilyStore>,
+    ) -> Self {
+        self.family_store = Some(store);
+        self.watch_revocations();
+        self
+    }
+
+    /// Give this handler access to the server-wide [`SessionStore`], so that
+    /// logout, kick, revocations and `ChangePasswordVerify` (spec §12.5.3) can
+    /// end sessions.
+    /// Without this, `SessionStore` — which is owned by the connection/
+    /// server layer and passed to `dispatch_request_view` as its own
+    /// parameter, not through the `RequestHandler` trait — is unreachable
+    /// from inside `handle`. Default `None`: the credential update in
+    /// `ChangePasswordVerify` still lands, but the session-kill step is
+    /// skipped.
+    pub fn with_session_store(mut self, session_store: Arc<SessionStore>) -> Self {
+        self.session_store = Some(session_store);
+        self.watch_revocations();
         self
     }
 

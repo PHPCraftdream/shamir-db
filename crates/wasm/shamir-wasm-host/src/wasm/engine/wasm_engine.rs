@@ -230,6 +230,22 @@ impl WasmEngine {
         })
     }
 
+    /// Test-only: a production engine whose two tiers get `bytes` of Wasm
+    /// stack, to measure what recursion needs.
+    #[cfg(test)]
+    pub(crate) fn build_with_wasm_stack(bytes: usize) -> FnResult<Self> {
+        Self::build_with_engine_factory(
+            None,
+            WasmEngineOptions::default(),
+            Self::spawn_epoch_ticker,
+            |config| {
+                let mut config = config.clone();
+                config.max_wasm_stack(bytes);
+                Engine::new(&config)
+            },
+        )
+    }
+
     fn build_with_engine_factory(
         cache_dir: Option<PathBuf>,
         options: WasmEngineOptions,

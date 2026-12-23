@@ -21,14 +21,14 @@ pub use crate::auth::auth_key::{AuthKeyAlgorithm, AuthKeyView};
 mod tests;
 
 pub use db_message::{
-    error_code, DbRequest, DbResponse, OperatorStatus, StatusReplication, StatusRepository,
-    StatusRole, StatusStampOutcome, StatusWal, CURRENT_QUERY_LANG_VERSION,
+    error_code, DbRequest, DbResponse, OperatorStatus, SessionsEnded, StatusReplication,
+    StatusRepository, StatusRole, StatusStampOutcome, StatusWal, CURRENT_QUERY_LANG_VERSION,
 };
-pub use repl::{ReplRepoInfo, ReplRequest, ReplResponse};
+pub use repl::{ReplRepoInfo, ReplRequest, ReplResponse, ReplTableInfo};
 pub use replicated::repl;
 pub use scalars::change_password_secrets;
-pub use scalars::change_password_secrets::ChangePasswordSecrets;
+pub use scalars::change_password_secrets::{ActiveKeysChoice, ChangePasswordSecrets};
 pub use scalars::cursor_id;
 pub use scalars::cursor_id::CursorId;
 pub use scalars::record_id_string;
-pub use scalars::wire_fault::{WireFault, WireFaultCode};
+pub use scalars::wire_fault::{nesting_limit_in, WireFault, WireFaultCode, NESTING_LIMIT_MARKER};

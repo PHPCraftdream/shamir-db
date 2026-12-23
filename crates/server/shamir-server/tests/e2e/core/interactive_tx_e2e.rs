@@ -491,7 +491,7 @@ async fn interactive_tx_foreign_session_rejected_wire() {
     match res3 {
         DbResponse::Error { fault } => {
             let (code, _) = shamir_server::db_handler::db_fault_parts(&fault);
-            assert_eq!(code, "invalid_request")
+            assert_eq!(code, "tx_not_found")
         }
         other => panic!("expected tx_not_found, got {:?}", other),
     }

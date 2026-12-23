@@ -71,11 +71,81 @@ pub enum WireFaultCode {
     IndexDrainInProgress = 57,
     ServerShuttingDown = 58,
     ResultTooLarge = 59,
+    SchemaMigrationInProgress = 60,
+    SchemaMigrationInDoubt = 61,
+    SchemaMigrationChecksumMismatch = 62,
+    SchemaMigrationGap = 63,
+    SchemaMigrationPredecessorMismatch = 64,
+    SchemaMigrationFollowerReadOnly = 65,
+    SchemaMigrationDurabilityUnavailable = 66,
+    SchemaMigrationPostconditionFailed = 67,
+    SchemaMigrationIdentityMismatch = 68,
+    SchemaMigrationOperationDeferred = 69,
+    ServerBusy = 70,
+    UserExists = 71,
+    TxNotFound = 72,
+    TxTooLarge = 73,
+    TxHandleConflict = 74,
+    Timeout = 75,
+    LockTimeout = 76,
+    ReadOnlyReplica = 77,
+    OnlineBackupFollowerReadOnly = 78,
+    PermissionDenied = 79,
+    HmacRequired = 80,
+    HmacMismatch = 81,
+    InvalidOwner = 82,
+    BackupInvalidDestination = 83,
+    BackupIoError = 84,
+    NestingTooDeep = 85,
+    MissingRequired = 86,
+    TypeMismatch = 87,
+    OutOfRange = 88,
+    NotInEnum = 89,
+    WrongLength = 90,
+    TooShort = 91,
+    TooLong = 92,
+    NullNotAllowed = 93,
+    BadFormat = 94,
+    CompareViolation = 95,
+    FkRequiresIndex = 96,
+    UniqueRequiresIndex = 97,
+    RenameIndexFailed = 98,
+    CrossFamilyCollision = 99,
+    RepositoryReplaced = 100,
+    GatewayOpDisallowed = 101,
+    InvalidUsername = 102,
+    TxAlreadyOpen = 103,
+    TxWrongDb = 104,
+    TxWrongRepo = 105,
+    UnknownRepoScope = 106,
+    BufferConfigNoEffect = 107,
+    CursorIdConflict = 108,
+    UnsupportedQueryVersion = 109,
+    TransactionAborted = 110,
 }
 
 impl WireFaultCode {
+    /// Highest registered number.
+    pub const MAX_NUMBER: u64 = 110;
+
+    /// Whether member 4 (`op_trace`) may name the refused operation: the
+    /// ambiguous output, and the operation whose repository has no scope.
+    pub const fn names_an_operation(self) -> bool {
+        matches!(self, Self::AmbiguousOutput | Self::UnknownRepoScope)
+    }
+
+    /// Every registered code, in number order.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..=Self::MAX_NUMBER).filter_map(Self::from_number)
+    }
+
+    /// The code a stable label names.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::all().find(|code| code.label() == label)
+    }
+
     /// The variant for a numeric code; `None` for an unregistered number.
-    pub fn from_number(n: u64) -> Option<Self> {
+    pub const fn from_number(n: u64) -> Option<Self> {
         match n {
             0 => Some(Self::InvalidRequest),
             1 => Some(Self::UnknownFieldId),
@@ -137,6 +207,57 @@ impl WireFaultCode {
             57 => Some(Self::IndexDrainInProgress),
             58 => Some(Self::ServerShuttingDown),
             59 => Some(Self::ResultTooLarge),
+            60 => Some(Self::SchemaMigrationInProgress),
+            61 => Some(Self::SchemaMigrationInDoubt),
+            62 => Some(Self::SchemaMigrationChecksumMismatch),
+            63 => Some(Self::SchemaMigrationGap),
+            64 => Some(Self::SchemaMigrationPredecessorMismatch),
+            65 => Some(Self::SchemaMigrationFollowerReadOnly),
+            66 => Some(Self::SchemaMigrationDurabilityUnavailable),
+            67 => Some(Self::SchemaMigrationPostconditionFailed),
+            68 => Some(Self::SchemaMigrationIdentityMismatch),
+            69 => Some(Self::SchemaMigrationOperationDeferred),
+            70 => Some(Self::ServerBusy),
+            71 => Some(Self::UserExists),
+            72 => Some(Self::TxNotFound),
+            73 => Some(Self::TxTooLarge),
+            74 => Some(Self::TxHandleConflict),
+            75 => Some(Self::Timeout),
+            76 => Some(Self::LockTimeout),
+            77 => Some(Self::ReadOnlyReplica),
+            78 => Some(Self::OnlineBackupFollowerReadOnly),
+            79 => Some(Self::PermissionDenied),
+            80 => Some(Self::HmacRequired),
+            81 => Some(Self::HmacMismatch),
+            82 => Some(Self::InvalidOwner),
+            83 => Some(Self::BackupInvalidDestination),
+            84 => Some(Self::BackupIoError),
+            85 => Some(Self::NestingTooDeep),
+            86 => Some(Self::MissingRequired),
+            87 => Some(Self::TypeMismatch),
+            88 => Some(Self::OutOfRange),
+            89 => Some(Self::NotInEnum),
+            90 => Some(Self::WrongLength),
+            91 => Some(Self::TooShort),
+            92 => Some(Self::TooLong),
+            93 => Some(Self::NullNotAllowed),
+            94 => Some(Self::BadFormat),
+            95 => Some(Self::CompareViolation),
+            96 => Some(Self::FkRequiresIndex),
+            97 => Some(Self::UniqueRequiresIndex),
+            98 => Some(Self::RenameIndexFailed),
+            99 => Some(Self::CrossFamilyCollision),
+            100 => Some(Self::RepositoryReplaced),
+            101 => Some(Self::GatewayOpDisallowed),
+            102 => Some(Self::InvalidUsername),
+            103 => Some(Self::TxAlreadyOpen),
+            104 => Some(Self::TxWrongDb),
+            105 => Some(Self::TxWrongRepo),
+            106 => Some(Self::UnknownRepoScope),
+            107 => Some(Self::BufferConfigNoEffect),
+            108 => Some(Self::CursorIdConflict),
+            109 => Some(Self::UnsupportedQueryVersion),
+            110 => Some(Self::TransactionAborted),
             _ => None,
         }
     }
@@ -204,6 +325,57 @@ impl WireFaultCode {
             Self::IndexDrainInProgress => "index_drain_in_progress",
             Self::ServerShuttingDown => "server_shutting_down",
             Self::ResultTooLarge => "result_too_large",
+            Self::SchemaMigrationInProgress => "schema_migration_in_progress",
+            Self::SchemaMigrationInDoubt => "schema_migration_in_doubt",
+            Self::SchemaMigrationChecksumMismatch => "schema_migration_checksum_mismatch",
+            Self::SchemaMigrationGap => "schema_migration_gap",
+            Self::SchemaMigrationPredecessorMismatch => "schema_migration_predecessor_mismatch",
+            Self::SchemaMigrationFollowerReadOnly => "schema_migration_follower_read_only",
+            Self::SchemaMigrationDurabilityUnavailable => "schema_migration_durability_unavailable",
+            Self::SchemaMigrationPostconditionFailed => "schema_migration_postcondition_failed",
+            Self::SchemaMigrationIdentityMismatch => "schema_migration_identity_mismatch",
+            Self::SchemaMigrationOperationDeferred => "schema_migration_operation_deferred",
+            Self::ServerBusy => "server_busy",
+            Self::UserExists => "user_exists",
+            Self::TxNotFound => "tx_not_found",
+            Self::TxTooLarge => "tx_too_large",
+            Self::TxHandleConflict => "tx_handle_conflict",
+            Self::Timeout => "timeout",
+            Self::LockTimeout => "lock_timeout",
+            Self::ReadOnlyReplica => "read_only_replica",
+            Self::OnlineBackupFollowerReadOnly => "online_backup_follower_read_only",
+            Self::PermissionDenied => "permission_denied",
+            Self::HmacRequired => "hmac_required",
+            Self::HmacMismatch => "hmac_mismatch",
+            Self::InvalidOwner => "invalid_owner",
+            Self::BackupInvalidDestination => "backup_invalid_destination",
+            Self::BackupIoError => "backup_io_error",
+            Self::NestingTooDeep => "nesting_too_deep",
+            Self::MissingRequired => "missing_required",
+            Self::TypeMismatch => "type_mismatch",
+            Self::OutOfRange => "out_of_range",
+            Self::NotInEnum => "not_in_enum",
+            Self::WrongLength => "wrong_length",
+            Self::TooShort => "too_short",
+            Self::TooLong => "too_long",
+            Self::NullNotAllowed => "null_not_allowed",
+            Self::BadFormat => "bad_format",
+            Self::CompareViolation => "compare_violation",
+            Self::FkRequiresIndex => "fk_requires_index",
+            Self::UniqueRequiresIndex => "unique_requires_index",
+            Self::RenameIndexFailed => "rename_index_failed",
+            Self::CrossFamilyCollision => "cross_family_collision",
+            Self::RepositoryReplaced => "repository_replaced",
+            Self::GatewayOpDisallowed => "gateway_op_disallowed",
+            Self::InvalidUsername => "invalid_username",
+            Self::TxAlreadyOpen => "tx_already_open",
+            Self::TxWrongDb => "tx_wrong_db",
+            Self::TxWrongRepo => "tx_wrong_repo",
+            Self::UnknownRepoScope => "unknown_repo_scope",
+            Self::BufferConfigNoEffect => "buffer_config_no_effect",
+            Self::CursorIdConflict => "cursor_id_conflict",
+            Self::UnsupportedQueryVersion => "unsupported_query_version",
+            Self::TransactionAborted => "transaction_aborted",
         }
     }
 }
@@ -219,72 +391,10 @@ impl<'de> Deserialize<'de> for WireFaultCode {
         impl<'de> Visitor<'de> for V {
             type Value = WireFaultCode;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("fault code 0..=59")
+                f.write_str("a registered fault code")
             }
             fn visit_u64<E: de::Error>(self, n: u64) -> Result<Self::Value, E> {
-                match n {
-                    0 => Ok(WireFaultCode::InvalidRequest),
-                    1 => Ok(WireFaultCode::UnknownFieldId),
-                    2 => Ok(WireFaultCode::DictionaryMismatch),
-                    3 => Ok(WireFaultCode::AccessDenied),
-                    4 => Ok(WireFaultCode::InternerQuotaExceeded),
-                    5 => Ok(WireFaultCode::BadSlot),
-                    6 => Ok(WireFaultCode::Validation),
-                    7 => Ok(WireFaultCode::UniqueViolation),
-                    8 => Ok(WireFaultCode::FkViolation),
-                    9 => Ok(WireFaultCode::UnsupportedOperation),
-                    10 => Ok(WireFaultCode::Internal),
-                    11 => Ok(WireFaultCode::ConflictingBinding),
-                    12 => Ok(WireFaultCode::MissingBinding),
-                    13 => Ok(WireFaultCode::AmbiguousOutput),
-                    14 => Ok(WireFaultCode::WalDurability),
-                    15 => Ok(WireFaultCode::TxConflict),
-                    16 => Ok(WireFaultCode::VersionConflict),
-                    17 => Ok(WireFaultCode::WalRequiresReopen),
-                    18 => Ok(WireFaultCode::WalOutcomeUnknown),
-                    19 => Ok(WireFaultCode::WalRetentionExceeded),
-                    20 => Ok(WireFaultCode::CommitAdmissionRefused),
-                    21 => Ok(WireFaultCode::Cancelled),
-                    22 => Ok(WireFaultCode::MigrationFrozen),
-                    23 => Ok(WireFaultCode::CallInTxNotSupported),
-                    24 => Ok(WireFaultCode::UnboundParam),
-                    25 => Ok(WireFaultCode::TxExpired),
-                    26 => Ok(WireFaultCode::SkipAborted),
-                    27 => Ok(WireFaultCode::AsOfFutureVersion),
-                    28 => Ok(WireFaultCode::AsOfReopenRequired),
-                    29 => Ok(WireFaultCode::VisibilityFutureVersion),
-                    30 => Ok(WireFaultCode::VisibilityWaitInvalid),
-                    31 => Ok(WireFaultCode::WriteCommittedVisibilityPending),
-                    32 => Ok(WireFaultCode::ResyncRequired),
-                    33 => Ok(WireFaultCode::AsOfVisibilityTimeout),
-                    34 => Ok(WireFaultCode::CursorExpired),
-                    35 => Ok(WireFaultCode::CursorLimitExceeded),
-                    36 => Ok(WireFaultCode::CursorPageTooLarge),
-                    37 => Ok(WireFaultCode::CursorTemporalNotSupported),
-                    38 => Ok(WireFaultCode::UnknownDb),
-                    39 => Ok(WireFaultCode::UnknownRepo),
-                    40 => Ok(WireFaultCode::UnknownTable),
-                    41 => Ok(WireFaultCode::CursorNotFound),
-                    42 => Ok(WireFaultCode::NotFound),
-                    43 => Ok(WireFaultCode::AlreadyExists),
-                    44 => Ok(WireFaultCode::StillReferenced),
-                    45 => Ok(WireFaultCode::OnlineExportNotFound),
-                    46 => Ok(WireFaultCode::OnlineExportUnavailable),
-                    47 => Ok(WireFaultCode::OnlineExportAlreadyRunning),
-                    48 => Ok(WireFaultCode::OnlineExportScopeUnavailable),
-                    49 => Ok(WireFaultCode::BackupAlreadyRunning),
-                    50 => Ok(WireFaultCode::BackupUnavailable),
-                    51 => Ok(WireFaultCode::MigrationRestartRequired),
-                    52 => Ok(WireFaultCode::MigrationStateChanged),
-                    53 => Ok(WireFaultCode::MigrationResidualLag),
-                    54 => Ok(WireFaultCode::ReplicationDestinationBound),
-                    55 => Ok(WireFaultCode::ReplicationDestinationQuarantined),
-                    56 => Ok(WireFaultCode::PendingCreationBarrier),
-                    57 => Ok(WireFaultCode::IndexDrainInProgress),
-                    58 => Ok(WireFaultCode::ServerShuttingDown),
-                    59 => Ok(WireFaultCode::ResultTooLarge),
-                    _ => Err(E::custom("unknown fault code")),
-                }
+                WireFaultCode::from_number(n).ok_or_else(|| E::custom("unknown fault code"))
             }
         }
         // `deserialize_u64` keeps exact MessagePack marker provenance under
@@ -293,6 +403,19 @@ impl<'de> Deserialize<'de> for WireFaultCode {
         // supports; `deserialize_any` is a postcard `WontImplement`.
         d.deserialize_u64(V)
     }
+}
+
+/// Text before the bound in every server nesting refusal.
+pub const NESTING_LIMIT_MARKER: &str = "nesting limit ";
+
+/// The bound a server nesting refusal names (WireFault member 9); digits only.
+pub fn nesting_limit_in(message: &str) -> Option<u64> {
+    let start = message.rfind(NESTING_LIMIT_MARKER)? + NESTING_LIMIT_MARKER.len();
+    let rest = &message[start..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// Maximum leaf faults in WireFault member 10.
@@ -512,6 +635,14 @@ impl WireFault {
             faults: None,
         }
     }
+    /// `leaves`, at most as many as member 10 carries, under `code`.
+    pub fn nested(code: WireFaultCode, mut leaves: Vec<WireFault>) -> Self {
+        leaves.truncate(MAX_LEAF_FAULTS);
+        Self {
+            faults: (!leaves.is_empty()).then_some(leaves),
+            ..Self::code(code)
+        }
+    }
     fn validate(&self) -> Result<(), &'static str> {
         if let Some(children) = &self.faults {
             if children.is_empty() || children.len() > MAX_LEAF_FAULTS {
@@ -529,10 +660,11 @@ impl WireFault {
         {
             return Err("ambiguous output requires op trace and column");
         }
-        if self.code != WireFaultCode::AmbiguousOutput
-            && (self.op_trace.is_some() || self.column.is_some())
-        {
-            return Err("op trace and column are only valid for ambiguous output");
+        if self.code != WireFaultCode::AmbiguousOutput && self.column.is_some() {
+            return Err("column is only valid for ambiguous output");
+        }
+        if !self.code.names_an_operation() && self.op_trace.is_some() {
+            return Err("op trace is only valid where the fault names an operation");
         }
         if self.code == WireFaultCode::AmbiguousOutput && self.path.is_some() {
             return Err("ambiguous output has no field path");

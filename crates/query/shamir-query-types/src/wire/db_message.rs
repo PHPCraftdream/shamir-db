@@ -13,7 +13,9 @@ use crate::auth::auth_key::{AuthKeyAlgorithm, AuthKeyView};
 use crate::batch::{
     BatchRequest, BatchResponse, IsolationLevel, TransactionInfo, VisibilityState, VisibilityWait,
 };
-use crate::durability::DurabilityOverride;
+pub use crate::durability::{
+    OperatorStatus, StatusReplication, StatusRepository, StatusRole, StatusStampOutcome, StatusWal,
+};
 use crate::read::{QueryRecord, QueryResult, ReadQuery, ScopeTable};
 use crate::wire::repl::{ReplRequest, ReplResponse};
 use crate::wire::scalars::change_password_secrets::ChangePasswordSecrets;
@@ -45,7 +47,9 @@ use shamir_types::types::record_id::RecordId;
 /// ShapeStatsReset, `14` Error, `15` TxOpened, `16` TxBatch, `17` TxCommitted,
 /// `18` TxRolledBack, `19` Repl, `20` ChangePasswordChallenge, `21`
 /// ChangePasswordOk, `22` CursorPage, `23` CursorClosed, `24` DdlOpStatus, `25`
-/// CancelOutcome, `26` Status, `27` Record; `Error` is flat `{14: <WireFault>}`.
+/// CancelOutcome, `26` Status, `27` Record, `28`–`31` auth keys, `32`
+/// SessionsEnded, `33` RestSessionOpened, `34` RestNoncesIssued; `Error` is
+/// flat `{14: <WireFault>}`.
 pub const CURRENT_QUERY_LANG_VERSION: u32 = 5;
 
 fn deserialize_tx_isolation<'de, D>(deserializer: D) -> Result<Option<IsolationLevel>, D::Error>
@@ -68,7 +72,7 @@ fn default_query_version() -> u32 {
 /// variant.
 #[derive(Debug, Clone, WireCodec)]
 #[rustfmt::skip]
-#[serde(remote = "Self", tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate", explicit_ids, reserved(13, 14, 15, 16))]
 #[allow(clippy::large_enum_variant)] // dispatch enum: rarely on the stack; mirrors BatchOp::Read(ReadQuery)
 pub enum DbRequest {
@@ -212,11 +216,11 @@ pub enum DbRequest {
     },
     /// Step 2 of `changePassword` (spec §12.5): submit the SCRAM proof
     /// recovered from the OLD password plus the NEW credential material
-    /// (already derived client-side — the server only verifies the old
-    /// proof and persists the new material verbatim). On success the
-    /// server persists the new credentials, bumps
-    /// `tickets_invalid_before_ns`, and kills every other live session for
-    /// this user (spec §12.5.3).
+    /// (already derived client-side, persisted verbatim) and the mandatory
+    /// [`ActiveKeysChoice`](crate::wire::ActiveKeysChoice). On success the
+    /// server persists the credentials and the choice atomically, bumps
+    /// `tickets_invalid_before_ns`, and ends every session of this user
+    /// (spec §12.5.3).
     #[wire_codec(id = 10)] ChangePasswordVerify(ChangePasswordSecrets),
 
     /// Grant or revoke superuser status on an existing SCRAM-directory
@@ -389,7 +393,7 @@ pub enum DbRequest {
         challenge_id: String,
         /// The raw public-key bytes (msgpack `bin` on the wire).
         #[serde(with = "serde_bytes")] public_key: Vec<u8>,
-        /// The signature over the enrollment challenge (msgpack `bin`).
+        /// The new key's signature over the enrollment transcript (`bin`).
         #[serde(with = "serde_bytes")] signature: Vec<u8> },
     /// Revoke an auth key; replies [`DbResponse::AuthKeyRevoked`].
     #[wire_codec(id = 31)] RevokeAuthKey {
@@ -397,6 +401,31 @@ pub enum DbRequest {
         for_user: Option<String>,
         /// The key identifier to revoke.
         kid: String },
+    /// End the caller's own session family; replies [`DbResponse::SessionsEnded`]
+    /// and the server then closes the connection.
+    #[wire_codec(id = 32)] Logout {
+        /// Also end every other session of the caller's user.
+        other_sessions: bool },
+    /// Superuser: end a user's sessions; replies [`DbResponse::SessionsEnded`].
+    #[wire_codec(id = 33)] KickSessions {
+        /// Target username.
+        user: String,
+        /// One session, by its `ListActivity` session handle; `None` ends all.
+        session: Option<u64>,
+        /// Hex-encoded HMAC-SHA256 tag over the canonical form, always required.
+        hmac: Option<String>,
+    },
+    /// Open the REST session of this connection's session family; replies
+    /// [`DbResponse::RestSessionOpened`]. Refused over REST itself.
+    #[wire_codec(id = 34)] OpenRestSession {
+        /// The HTTPS authority (`host[:port]`) the client will dial; it must
+        /// be the configured one.
+        authority: String },
+    /// Issue one-use nonces for that REST session; replies
+    /// [`DbResponse::RestNoncesIssued`]. Refused over REST itself.
+    #[wire_codec(id = 35)] IssueRestNonces {
+        /// Nonces wanted, 1..=32; fewer are issued when fewer slots are free.
+        count: u32 },
 }
 
 /// Fixed 16-byte msgpack `bin` codec for [`RecordId`] on the wire.
@@ -425,7 +454,7 @@ pub enum DbRequest {
 /// bytes, by the numeric preflight walker (`wire::preflight::numeric_caps`
 /// refuses anything but bin-8 (`0xc4`) with exactly 16 payload bytes at
 /// `GetRecord.key`). This visitor keeps the length/type-shape rejection
-/// (STR, integer arrays, wrong widths) and the wire-mode decode stays
+/// (STR, integer arrays, wrong widths) and the numeric decode stays
 /// authoritative for everything else.
 mod record_id_wire {
     use super::RecordId;
@@ -627,10 +656,7 @@ mod scope_table_wire {
 /// (`{14: {…}}` around the fields), while FK1 §A.15 pins `Error` to the
 /// flat external form `{14: <WireFault>}` (e.g. internal Fault code 10 =
 /// `81 0e 81 00 0a`). Every non-`Error` arm below is byte-for-byte the
-/// shape the derive generated, and named mode is implemented BY HAND in
-/// `db_response_named` (the scanner rejects a hand-written
-/// `serde(remote)` mirror and unregistered `serde_bytes` helper
-/// attributes, so the named form is written out explicitly).
+/// shape the derive generated.
 #[derive(Debug, Clone)]
 pub enum DbResponse {
     /// Reply to [`DbRequest::Ping`].
@@ -817,7 +843,7 @@ pub enum DbResponse {
     AuthKeyEnrollmentChallenge {
         /// Identifier of the pending enrollment challenge.
         challenge_id: String,
-        /// The challenge bytes to sign.
+        /// 32 bytes covered by the enrollment transcript, never signed alone.
         nonce: Vec<u8>,
         /// When the challenge expires, ns since the Unix epoch.
         expires_at_ns: u64,
@@ -832,166 +858,46 @@ pub enum DbResponse {
         /// The revoked key identifier.
         kid: String,
     },
+    /// Reply to [`DbRequest::Logout`] and [`DbRequest::KickSessions`].
+    SessionsEnded(SessionsEnded),
+    /// Reply to [`DbRequest::OpenRestSession`]. The handle works only on the
+    /// REST listener and only for the current session generation.
+    RestSessionOpened {
+        /// REST session handle (32 bytes).
+        handle: Vec<u8>,
+        /// Session generation bound into every request proof.
+        generation: u64,
+        /// Generation nonce bound into every request proof (32 bytes).
+        generation_nonce: Vec<u8>,
+        /// SHA-256 of the DER certificate the REST listener serves.
+        certificate_sha256: Vec<u8>,
+        /// Absolute end of the session, ns since the Unix epoch.
+        expires_at_ns: u64,
+    },
+    /// Reply to [`DbRequest::IssueRestNonces`].
+    RestNoncesIssued {
+        /// The nonces, 32 bytes each, concatenated.
+        nonces: Vec<u8>,
+        /// Lifetime of each nonce in milliseconds.
+        ttl_ms: u32,
+    },
+}
+
+/// How many sessions a logout or a kick ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionsEnded {
+    /// Number of session families ended.
+    pub count: u32,
 }
 
 // --- FW-3 (FK1 §A.15): hand-written WireCodec for `DbResponse`. ---
 // Implementation lives in private path modules to keep this file
 // under the 1000-line budget; paths resolve relative to
-// `db_message.rs`. No visibility or behavior change.
+// `db_message.rs`.
 #[path = "preflight/reply/db_response_codec.rs"]
 mod db_response_codec;
-
-// Named-mode codec for `DbResponse` (manual `serde(remote)`-equivalent,
-// tag = "kind", snake_case): reachable only when wire mode is OFF.
-#[path = "preflight/reply/db_response_named.rs"]
-mod db_response_named;
-
-/// Boot-time format-stamp observation, mirrored from the
-/// replication owner's `StampOutcome` (six variants, names kept in
-/// sync by hand — the owner's enum is not re-exported across the
-/// layer boundary). Captured BY THE LAUNCHER AT BOOT via the on-disk
-/// stamp `inspect` while the boot lock was held; NOT the bare
-/// getter's outcome-only value and NOT a process constant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StatusStampOutcome {
-    /// Stamp written into an empty directory.
-    Created,
-    /// Stampless data adopted at the base epoch.
-    Adopted,
-    /// Valid stamp, current epoch, nothing rewritten.
-    Unchanged,
-    /// `last_opened_by` rewritten (binary version changed).
-    VersionUpdated,
-    /// Inspect on a stampless directory.
-    InspectedStampless,
-    /// Inspect on an older-epoch directory.
-    InspectedOlder,
-}
-
-/// Replication role, derived from the node's configured mode at
-/// launch. `Follower` means this node follows a leader; `Unknown`
-/// covers any configuration the launcher could not map (including
-/// replication disabled).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StatusRole {
-    /// This node follows a leader.
-    Follower,
-    /// Role could not be determined (no configured mode / unknown
-    /// configuration).
-    Unknown,
-}
-
-/// One replication observation from the exported snapshot.
-///
-/// `gap_versions_merged` is a MERGED, NON-AUTHORITATIVE aggregate:
-/// the exporter cannot distinguish per-source gaps, and no
-/// timestamp plumbing exists, so `age` is ALWAYS `None` (`unknown`)
-/// — consumers must never present it as lag against a specific
-/// leader. `receipt_age_ns` is the age of the last durable
-/// observation receipt when one is available — a durable write
-/// observation, not necessarily a pull.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct StatusReplication {
-    /// Database name.
-    pub db: String,
-    /// Repository name.
-    pub repo: String,
-    /// Merged non-authoritative gap aggregate per repository (see
-    /// the type docs for the caveat).
-    pub gap_versions_merged: u64,
-    /// Always `None` (`unknown`): no timestamp plumbing exists.
-    pub age: Option<u64>,
-    /// Nanoseconds since the last durable observation receipt, when
-    /// available. This is the receipt age of a durable observation, not
-    /// necessarily the age of a pull.
-    pub receipt_age_ns: Option<u64>,
-}
-
-/// WAL watermark / pending / commit telemetry for one repository,
-/// with the semantics of `durability_export.rs`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct StatusWal {
-    /// `true` when the WAL backend is the in-memory backend.
-    pub backend_mem: bool,
-    /// Current WAL watermark.
-    pub watermark_w: u64,
-    /// Highest version recoverable from the WAL after a crash.
-    pub recoverable_through: u64,
-    /// Span between the current watermark and the highest version
-    /// recoverable from the WAL (`watermark_w - recoverable_through`) —
-    /// a bound, NOT the actual number of unflushed records.
-    pub pending_versions: u64,
-    /// First pending version, when any exist.
-    pub first_pending_version: Option<u64>,
-    /// Age in nanoseconds of the first pending version, when known.
-    pub first_pending_age_ns: Option<u64>,
-    /// Number of `sync_now` calls.
-    pub sync_now_calls: u64,
-    /// Number of sync rounds run.
-    pub sync_rounds: u64,
-    /// Number of syncs coalesced away.
-    pub sync_coalesced: u64,
-    /// Number of sync errors.
-    pub sync_errors: u64,
-    /// Total sync duration in nanoseconds.
-    pub sync_duration_ns: u64,
-}
-
-/// Effective vs stored durability for one repository.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct StatusRepository {
-    /// Database name.
-    pub db: String,
-    /// Repository name.
-    pub repo: String,
-    /// The durability override actually in force.
-    pub effective: DurabilityOverride,
-    /// The override as stored (may differ from `effective`); `None`
-    /// when nothing is stored.
-    pub stored: Option<DurabilityOverride>,
-    /// WAL telemetry for this repository.
-    pub wal: StatusWal,
-}
-
-/// Operator state snapshot ([`DbResponse::Status`]). Built from the
-/// launcher's boot capture (server version, on-disk format epoch, boot
-/// stamp outcome, configured node id, configured role), the replication
-/// owner's process-global observations, each open repository's live
-/// durability / WAL telemetry, and ONE stored durability-override
-/// catalogue read of the RUNNING system store — that catalogue read
-/// happens at REQUEST time, so `status` (and `version show`, which reads
-/// the same snapshot) can fail with a typed code when it fails; only the
-/// boot stamp is never reread.
-///
-/// The reply is capped like the batch path: the encoded `DbResponse` is
-/// measured once and refused whole with `result_too_large` when it
-/// exceeds the server's result-size limit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct OperatorStatus {
-    /// Server binary version string.
-    pub server_version: String,
-    /// On-disk format epoch observed by the launcher at boot.
-    pub format_epoch: u64,
-    /// Boot-time stamp outcome observed by the launcher at boot.
-    pub stamp_outcome: StatusStampOutcome,
-    /// Monotonic uptime in milliseconds.
-    pub uptime_ms: u64,
-    /// Replication role from the node's configured mode at launch.
-    pub role: StatusRole,
-    /// Stable node id, when one is configured.
-    pub node_id: Option<String>,
-    /// Per-repository replication observations (merged, non-
-    /// authoritative — see [`StatusReplication`]).
-    pub replication: Vec<StatusReplication>,
-    /// Per-repository durability / WAL state.
-    pub repositories: Vec<StatusRepository>,
-}
+#[path = "preflight/reply/db_response_payloads.rs"]
+mod db_response_payloads;
 
 /// Stable codes used by [`DbResponse::Error`].
 pub mod error_code {

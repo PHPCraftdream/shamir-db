@@ -315,9 +315,8 @@ async fn control_unmutated_batch_decodes_and_reaches_db_layer() {
     assert_eq!(handler.decoded_request_count(), 1);
 }
 
-// WIRE-DICT-2.5a — the raw native decode point now sniffs the body and decodes
-// under exactly one codec. These tests call `handle_with_request_id` (the raw
-// bytes entry) directly and pin the codec-preserving reply bytes.
+// The raw native decode point admits the numeric grammar only. These tests call
+// `handle_with_request_id` (the raw bytes entry) directly and pin the reply bytes.
 
 /// A named `Ping` body is refused by the numeric-only native entrance.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -326,7 +325,8 @@ async fn named_ping_is_refused_by_numeric_entrance() {
     let handler = ShamirDbHandler::new(Arc::new(db));
     let session = session();
 
-    let body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode named ping");
+    // {"op": "ping"}
+    let body = [0x81, 0xa2, b'o', b'p', 0xa4, b'p', b'i', b'n', b'g'];
     let response = handler
         .handle_with_request_id(&session, &body, &ConnectionServices::without_push(0), None)
         .await
@@ -391,7 +391,7 @@ async fn numeric_unknown_identifier_replies_numeric_invalid_request() {
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
-/// A body the sniff cannot classify answers a numeric invalid_request error.
+/// A body refused at its root answers a numeric invalid_request error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unclassifiable_body_replies_numeric_invalid_request() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
@@ -403,7 +403,7 @@ async fn unclassifiable_body_replies_numeric_invalid_request() {
     let response = handler
         .handle_with_request_id(&session, body, &ConnectionServices::without_push(0), None)
         .await
-        .expect("sniff failure still returns an error body");
+        .expect("root refusal still returns an error body");
     let decoded: DbResponse = wire_decode(&response).expect("the failure reply is numeric-encoded");
     assert!(
         matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
@@ -412,7 +412,8 @@ async fn unclassifiable_body_replies_numeric_invalid_request() {
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
-/// A named body is refused before named decoding and returns numeric error bytes.
+/// A named or mixed body is refused and answers the same reply bytes: the
+/// numeric `invalid_request` fault and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn named_body_is_refused_by_numeric_entrance() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
@@ -420,28 +421,24 @@ async fn named_body_is_refused_by_numeric_entrance() {
 
     let session = session();
 
-    let mut b = Batch::new();
-    b.id(0);
-    b.try_query("all", Query::from("items"))
-        .expect("query registers");
-    // The batch payload serializes numerically through any msgpack
-    // serializer, so a named-root frame still encodes — but the numeric-only
-    // entrance refuses it before any decode runs.
-    let named = rmp_serde::to_vec_named(&DbRequest::Execute {
-        query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "prod".into(),
-        batch: b.build(),
+    // {"op": "execute", "db": "prod"}
+    let named = [
+        0x82, 0xa2, b'o', b'p', 0xa7, b'e', b'x', b'e', b'c', b'u', b't', b'e', 0xa2, b'd', b'b',
+        0xa4, b'p', b'r', b'o', b'd',
+    ];
+    // Text first key followed by a numeric one.
+    let mixed = [0x82, 0xa1, b'a', 0x01, 0x02, 0x03];
+    let expected = wire_encode(&DbResponse::Error {
+        fault: Box::new(WireFault::code(WireFaultCode::InvalidRequest)),
     })
-    .expect("named-root request encodes");
-    let response = handler
-        .handle_with_request_id(&session, &named, &ConnectionServices::without_push(0), None)
-        .await
-        .expect("named body refusal returns numeric error");
-    let decoded: DbResponse = wire_decode(&response).expect("refusal uses numeric wire");
-    assert!(
-        matches!(&decoded, DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(fault) == "invalid_request"),
-        "named body must be numeric invalid_request, got {decoded:?}"
-    );
+    .expect("encode the refusal");
+    for body in [&named[..], &mixed[..]] {
+        let response = handler
+            .handle_with_request_id(&session, body, &ConnectionServices::without_push(0), None)
+            .await
+            .expect("named body refusal returns numeric error");
+        assert_eq!(response, expected, "{body:02x?}");
+    }
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
@@ -476,13 +473,9 @@ fn fault_code_round_trips_every_primary_label() {
 fn fault_code_maps_evidenced_labels_to_intended_codes() {
     let denials = [
         "access_denied",
-        "permission_denied",
         "auth_failed",
         "denied_repo",
-        "hmac_required",
-        "hmac_mismatch",
         "tx_forbidden",
-        "read_only_replica",
     ];
     for label in denials {
         assert_eq!(
@@ -499,18 +492,22 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
         fault_code("online_export_not_configured"),
         WireFaultCode::UnsupportedOperation
     );
-    // The namespace has no not-found, conflict or capacity variant: these
-    // keep the fixed safe-code fold. (`result_too_large` and `unknown_table`
-    // have their own codes 59 / 40 since the M1.2 extension and are tested
-    // in the wire-fault code tests.)
-    let safe = ["tx_not_found", "server_busy", "unsupported_query_version"];
-    for label in safe {
-        assert_eq!(
-            fault_code(label),
-            WireFaultCode::InvalidRequest,
-            "safe fold {label:?} drifted"
-        );
+    let own = [
+        ("tx_already_open", WireFaultCode::TxAlreadyOpen),
+        ("tx_wrong_db", WireFaultCode::TxWrongDb),
+        (
+            "unsupported_query_version",
+            WireFaultCode::UnsupportedQueryVersion,
+        ),
+    ];
+    for (label, code) in own {
+        assert_eq!(fault_code(label), code, "{label:?} misclassified");
     }
+    // A label nobody classified (a function's own) keeps the safe-code fold.
+    assert_eq!(
+        fault_code("a_functions_own_label"),
+        WireFaultCode::InvalidRequest
+    );
     // `tx_expired` has its own code in the closed namespace (25), so it no
     // longer folds to the generic refusal.
     assert_eq!(fault_code("tx_expired"), WireFaultCode::TxExpired);
@@ -523,20 +520,17 @@ fn fault_code_maps_evidenced_labels_to_intended_codes() {
     assert_eq!(fault_code("internal_error"), WireFaultCode::Internal);
 }
 
-/// Every classified limit / timeout label without a dedicated code lands on
+/// Every classified limit label without a dedicated code lands on
 /// `Validation` — the shared caller-shape refusal is the contract, never a
 /// silent `Internal`. Cursor pagination refusals keep their dedicated codes
 /// 34..=36.
 #[test]
-fn fault_code_maps_limit_and_timeout_labels_to_validation() {
+fn fault_code_maps_limit_labels_to_validation() {
     let limits = [
         "pagination_too_large",
         "work_budget_exceeded",
-        "nesting_too_deep",
         "too_many_iterations",
         "limits",
-        "timeout",
-        "lock_timeout",
         "invalid_page_size",
     ];
     for label in limits {

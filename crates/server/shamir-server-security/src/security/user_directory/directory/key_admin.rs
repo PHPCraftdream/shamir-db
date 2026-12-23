@@ -6,11 +6,12 @@
 //! before the call returns. Declared as a child module of `directory` so it
 //! can see the type's private fields and helpers.
 
-use std::sync::atomic::Ordering;
-
 use fjall::PersistMode;
 use shamir_connect::common::crypto::try_random_array;
 use shamir_connect::common::error::{Error, Result};
+use shamir_connect::server::admin::ActiveKeys;
+use shamir_connect::server::changepw::ChangePwApply;
+use shamir_connect::server::user_record::UserRecord;
 use shamir_query_types::auth::auth_key::AuthKeyAlgorithm;
 
 use crate::auth_keys::audit::{decode_auth_key_audit, encode_auth_key_audit, AuthKeyAuditTarget};
@@ -19,8 +20,9 @@ use crate::auth_keys::record::{
     AUTH_KEY_RECORD_VERSION, MAX_ACTIVE_AUTH_KEYS_PER_USER, MAX_AUTH_KEY_LABEL_BYTES,
 };
 use crate::auth_keys::{
-    AuthCredentialMetadata, AuthKeyAuditAction, AuthKeyAuditRecord, AuthKeyEnrollmentOutcome,
-    AuthKeyRecord, AuthKeyRevocationOutcome,
+    AuthCredentialMetadata, AuthKeyAuditAction, AuthKeyAuditRecord, AuthKeyEnrollError,
+    AuthKeyEnrollment, AuthKeyEnrollmentOutcome, AuthKeyRecord, AuthKeyRevocationOutcome,
+    AuthKeyRevokeError,
 };
 use crate::user_directory::record::{strict_decode_user, PersistedUser};
 
@@ -62,12 +64,54 @@ impl FjallUserDirectory {
         actor: &str,
         now_ns: u64,
     ) -> Result<AuthKeyEnrollmentOutcome> {
+        let request = AuthKeyEnrollment {
+            username,
+            algorithm,
+            public_key,
+            label,
+            actor,
+        };
+        self.enroll(request, None, now_ns).map_err(|e| match e {
+            AuthKeyEnrollError::Directory(e) => e,
+            AuthKeyEnrollError::CredentialsChanged => {
+                Error::InvalidInput("account credentials changed")
+            }
+        })
+    }
+
+    /// [`Self::enroll_auth_key`] that commits only while the account is still
+    /// at `expected_epoch`, checked under the write lock.
+    pub fn enroll_auth_key_at_epoch(
+        &self,
+        request: AuthKeyEnrollment<'_>,
+        expected_epoch: u64,
+        now_ns: u64,
+    ) -> std::result::Result<AuthKeyEnrollmentOutcome, AuthKeyEnrollError> {
+        self.enroll(request, Some(expected_epoch), now_ns)
+    }
+
+    fn enroll(
+        &self,
+        request: AuthKeyEnrollment<'_>,
+        expected_epoch: Option<u64>,
+        now_ns: u64,
+    ) -> std::result::Result<AuthKeyEnrollmentOutcome, AuthKeyEnrollError> {
+        let AuthKeyEnrollment {
+            username,
+            algorithm,
+            public_key,
+            label,
+            actor,
+        } = request;
         self.validate_actor(actor)?;
         self.validate_label(label)?;
         let fingerprint = auth_key_fingerprint(algorithm, public_key)?;
 
         let _guard = self.write_lock.lock();
         let (user_id, user) = self.load_user_for_auth_key_op(username)?;
+        if expected_epoch.is_some_and(|epoch| epoch != user.credential_epoch) {
+            return Err(AuthKeyEnrollError::CredentialsChanged);
+        }
         let existing = self.list_auth_key_records(&user_id)?;
 
         // Idempotent retry: an ACTIVE record with identical key material
@@ -82,18 +126,16 @@ impl FjallUserDirectory {
         }
 
         if user.disabled {
-            return Err(Error::InvalidInput(
-                "disabled user cannot enroll authentication keys",
-            ));
+            return Err(
+                Error::InvalidInput("disabled user cannot enroll authentication keys").into(),
+            );
         }
         if user.credentials_quarantined {
-            return Err(Error::InvalidInput("credentials are quarantined"));
+            return Err(Error::InvalidInput("credentials are quarantined").into());
         }
         let active = existing.iter().filter(|r| r.is_active()).count();
         if active >= MAX_ACTIVE_AUTH_KEYS_PER_USER {
-            return Err(Error::InvalidInput(
-                "maximum active authentication keys reached",
-            ));
+            return Err(Error::InvalidInput("maximum active authentication keys reached").into());
         }
 
         let kid = self.generate_unique_kid(&user_id)?;
@@ -109,9 +151,8 @@ impl FjallUserDirectory {
             revoked_at_ns: None,
             credential_version: user.credential_epoch,
         };
-        let seq = self.audit_seq.load(Ordering::Relaxed).saturating_add(1);
         let audit = AuthKeyAuditRecord::ok(
-            seq,
+            self.next_audit_seq(),
             now_ns,
             actor,
             AuthKeyAuditAction::EnrollAuthKey,
@@ -124,13 +165,7 @@ impl FjallUserDirectory {
         let mut batch = self.db.batch();
         batch.insert(&self.auth_keys, key.as_slice(), value.as_slice());
         self.stage_audit(&mut batch, &audit)?;
-        batch
-            .commit()
-            .map_err(|e| Error::Encoding(format!("fjall: batch commit: {e}")))?;
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
-        self.audit_seq.store(seq, Ordering::Relaxed);
+        self.commit_batch(batch)?;
         Ok(AuthKeyEnrollmentOutcome {
             key: record,
             created: true,
@@ -147,22 +182,23 @@ impl FjallUserDirectory {
         kid: &str,
         actor: &str,
         now_ns: u64,
-    ) -> Result<AuthKeyRevocationOutcome> {
+    ) -> std::result::Result<AuthKeyRevocationOutcome, AuthKeyRevokeError> {
         self.validate_actor(actor)?;
 
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
         let (user_id, user) = self.load_user_for_auth_key_op(username)?;
         let Some(mut record) = self.read_auth_key_record(&user_id, kid)? else {
-            return Err(Error::InvalidInput("unknown authentication key"));
+            return Err(Error::InvalidInput("unknown authentication key").into());
         };
+        if user.credentials_quarantined {
+            return Err(Error::InvalidInput("credentials are quarantined").into());
+        }
         if record.revoked_at_ns.is_some() {
             return Ok(AuthKeyRevocationOutcome {
                 key: record,
                 revoked: false,
             });
-        }
-        if user.credentials_quarantined {
-            return Err(Error::InvalidInput("credentials are quarantined"));
         }
 
         let records = self.list_auth_key_records(&user_id)?;
@@ -170,17 +206,15 @@ impl FjallUserDirectory {
         let password_usable =
             !user.disabled && !user.password_login_disabled && !user.credentials_quarantined;
         if active_count <= 1 && !password_usable {
-            return Err(Error::InvalidInput(
-                "cannot revoke the last usable recovery credential",
-            ));
+            return Err(AuthKeyRevokeError::LastRecoveryCredential);
         }
 
         record.revoked_at_ns = Some(now_ns);
+        fence.account(user_id);
         let value = encode_auth_key(&record)?;
         let key = encode_auth_key_key(&user_id, kid);
-        let seq = self.audit_seq.load(Ordering::Relaxed).saturating_add(1);
         let audit = AuthKeyAuditRecord::ok(
-            seq,
+            self.next_audit_seq(),
             now_ns,
             actor,
             AuthKeyAuditAction::RevokeAuthKey,
@@ -190,13 +224,7 @@ impl FjallUserDirectory {
         let mut batch = self.db.batch();
         batch.insert(&self.auth_keys, key.as_slice(), value.as_slice());
         self.stage_audit(&mut batch, &audit)?;
-        batch
-            .commit()
-            .map_err(|e| Error::Encoding(format!("fjall: batch commit: {e}")))?;
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
-        self.audit_seq.store(seq, Ordering::Relaxed);
+        self.commit_batch(batch)?;
         Ok(AuthKeyRevocationOutcome {
             key: record,
             revoked: true,
@@ -252,8 +280,9 @@ impl FjallUserDirectory {
 
     /// Enable/disable password login for `username`. Disabling requires at
     /// least one ACTIVE authentication key so the account cannot lock itself
-    /// out; either change bumps `credential_epoch` and invalidates existing
-    /// tickets. Idempotent at the requested state (`Ok(false)`).
+    /// out; either change bumps `credential_epoch` (the keys move with it) and
+    /// invalidates existing tickets. Idempotent at the requested state
+    /// (`Ok(false)`).
     pub fn set_password_login_disabled(
         &self,
         username: &str,
@@ -262,6 +291,7 @@ impl FjallUserDirectory {
         now_ns: u64,
     ) -> Result<bool> {
         self.validate_actor(actor)?;
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
         let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
         if user.password_login_disabled == disabled {
@@ -276,7 +306,8 @@ impl FjallUserDirectory {
             }
         }
         user.password_login_disabled = disabled;
-        user.credential_epoch = user.credential_epoch.saturating_add(1);
+        let old_epoch = user.credential_epoch;
+        user.credential_epoch = old_epoch.saturating_add(1);
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
         }
@@ -285,22 +316,28 @@ impl FjallUserDirectory {
         } else {
             AuthKeyAuditAction::EnablePasswordLogin
         };
-        self.commit_user_change(&user_id, username, &user, actor, now_ns, action)?;
+        let audit = self.account_audit(&user_id, username, actor, now_ns, action);
+        fence.account(user_id);
+        let mut batch = self.db.batch();
+        self.stage_account(&mut batch, username, &user, old_epoch)?;
+        self.stage_audit(&mut batch, &audit)?;
+        self.commit_batch(batch)?;
         self.update_cache(&user_id, user.tickets_invalid_before_ns);
         Ok(true)
     }
 
     /// Quarantine (disable) every credential in the directory — the
-    /// account-takeover response. Idempotent: users already quarantined are
-    /// skipped, so a fully-quarantined directory writes nothing (`Ok(0)`).
-    /// Returns the number of accounts changed.
+    /// account-takeover response. Keys are revoked in the same batch: they
+    /// never come back. Idempotent: users already quarantined are skipped, so
+    /// a fully-quarantined directory writes nothing (`Ok(0)`). Returns the
+    /// number of accounts changed.
     pub fn quarantine_all_credentials(&self, actor: &str, now_ns: u64) -> Result<usize> {
         self.validate_actor(actor)?;
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let mut batch = self.db.batch();
         let mut changed = 0usize;
-        let mut seq = self.audit_seq.load(Ordering::Relaxed);
         let mut cache_updates: Vec<([u8; 16], u64)> = Vec::new();
 
         for guard in self.users.iter() {
@@ -324,70 +361,187 @@ impl FjallUserDirectory {
             }
             let bytes = rmp_serde::to_vec_named(&user)
                 .map_err(|e| Error::Encoding(format!("auth quarantine: rmp encode: {e}")))?;
-            seq = seq.saturating_add(1);
-            let audit = AuthKeyAuditRecord::ok(
-                seq,
-                now_ns,
+            let audit = self.account_audit(
+                &user_id,
+                &username,
                 actor,
+                now_ns,
                 AuthKeyAuditAction::QuarantineCredentials,
-                AuthKeyAuditTarget {
-                    user_id,
-                    username: username.as_str(),
-                },
-                None,
             );
             batch.insert(&self.users, name.as_ref(), bytes.as_slice());
+            self.stage_revoked_keys(&mut batch, &user_id, now_ns)?;
             self.stage_audit(&mut batch, &audit)?;
             cache_updates.push((user_id, user.tickets_invalid_before_ns));
+            fence.account(user_id);
             changed += 1;
         }
 
         if changed == 0 {
             return Ok(0);
         }
-        batch
-            .commit()
-            .map_err(|e| Error::Encoding(format!("fjall: batch commit: {e}")))?;
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
+        self.commit_batch(batch)?;
         for (id, floor) in &cache_updates {
             self.update_cache(id, *floor);
         }
-        self.audit_seq.store(seq, Ordering::Relaxed);
         Ok(changed)
     }
 
     /// Release the credential quarantine for one account (post-incident
-    /// recovery). Idempotent when not quarantined (`Ok(false)`); a release
-    /// bumps `credential_epoch` and invalidates tickets.
+    /// recovery). The snapshot's password and keys may have leaked before the
+    /// restore, so ONE batch installs `verifier` as the password (with password
+    /// login enabled), revokes the keys, lifts the quarantine, bumps the epoch
+    /// and invalidates tickets. Idempotent when not quarantined (`Ok(false)`,
+    /// nothing written).
     pub fn release_credential_quarantine(
         &self,
         username: &str,
+        verifier: &UserRecord,
         actor: &str,
         now_ns: u64,
     ) -> Result<bool> {
         self.validate_actor(actor)?;
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
         let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
         if !user.credentials_quarantined {
             return Ok(false);
         }
+        user.set_verifier(verifier);
+        user.password_chosen = true;
+        user.password_login_disabled = false;
         user.credentials_quarantined = false;
         user.credential_epoch = user.credential_epoch.saturating_add(1);
         if now_ns > user.tickets_invalid_before_ns {
             user.tickets_invalid_before_ns = now_ns;
         }
-        self.commit_user_change(
-            &user_id,
-            username,
-            &user,
-            actor,
-            now_ns,
-            AuthKeyAuditAction::ReleaseQuarantine,
-        )?;
+        let action = AuthKeyAuditAction::ReleaseQuarantine;
+        let audit = self.account_audit(&user_id, username, actor, now_ns, action);
+        fence.account(user_id);
+        let mut batch = self.db.batch();
+        // The same epoch on both sides: the keys are revoked, never moved.
+        self.stage_account(&mut batch, username, &user, user.credential_epoch)?;
+        self.stage_revoked_keys(&mut batch, &user_id, now_ns)?;
+        self.stage_audit(&mut batch, &audit)?;
+        self.commit_batch(batch)?;
         self.update_cache(&user_id, user.tickets_invalid_before_ns);
         Ok(true)
+    }
+
+    /// A new way into one superuser account: ONE batch installs `verifier` as a
+    /// password the owner has not chosen (password login enabled), lifts a
+    /// quarantine, revokes the keys, bumps the epoch, invalidates sessions and
+    /// tickets and writes the audit record. Refuses any other account and a
+    /// disabled one. Returns how many keys were revoked.
+    pub fn reset_superuser_access(
+        &self,
+        username: &str,
+        verifier: &UserRecord,
+        actor: &str,
+        now_ns: u64,
+    ) -> Result<usize> {
+        self.validate_actor(actor)?;
+        let mut fence = self.fence_after_write();
+        let _guard = self.write_lock.lock();
+        let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
+        if !user.superuser || user.disabled {
+            return Err(Error::InvalidInput("not an enabled superuser"));
+        }
+        user.set_verifier(verifier);
+        user.password_chosen = false;
+        user.password_login_disabled = false;
+        user.credentials_quarantined = false;
+        user.credential_epoch = user.credential_epoch.saturating_add(1);
+        if now_ns > user.tickets_invalid_before_ns {
+            user.tickets_invalid_before_ns = now_ns;
+        }
+        fence.account(user_id);
+        let mut batch = self.db.batch();
+        // The same epoch on both sides: the keys are revoked, never moved.
+        self.stage_account(&mut batch, username, &user, user.credential_epoch)?;
+        let revoked = self.stage_revoked_keys(&mut batch, &user_id, now_ns)?;
+        let action = AuthKeyAuditAction::RecoverSuperuser;
+        let mut audit = self.account_audit(&user_id, username, actor, now_ns, action);
+        audit.revoked_keys = Some(revoked as u64);
+        self.stage_audit(&mut batch, &audit)?;
+        self.commit_batch(batch)?;
+        self.update_cache(&user_id, user.tickets_invalid_before_ns);
+        Ok(revoked)
+    }
+
+    /// The password change of a bootstrap-token session: like
+    /// `update_credentials`, but refused once the account has a password of
+    /// its own. The check and the write share the write lock and the batch,
+    /// so exactly one of any concurrent calls succeeds, also across restarts.
+    pub fn set_initial_password(
+        &self,
+        username: &str,
+        new: ChangePwApply,
+        active_keys: ActiveKeys,
+        now_ns: u64,
+    ) -> Result<()> {
+        self.commit_password_change(username, new, active_keys, true, now_ns)
+    }
+
+    /// Install the new password verifier and apply `active_keys` in ONE batch
+    /// with the audit record, so no failure can split them. The ticket floor
+    /// moves in the same write: a ticket minted under the old password never
+    /// outlives it. `initial` requires that no password has been chosen yet.
+    pub(super) fn commit_password_change(
+        &self,
+        username: &str,
+        new: ChangePwApply,
+        active_keys: ActiveKeys,
+        initial: bool,
+        now_ns: u64,
+    ) -> Result<()> {
+        let mut fence = self.fence_after_write();
+        let _guard = self.write_lock.lock();
+        let (user_id, mut user) = self.load_user_for_auth_key_op(username)?;
+        if initial && user.password_chosen {
+            return Err(Error::InvalidInput(
+                "the account already has a password of its own",
+            ));
+        }
+        user.password_chosen = true;
+        let old_epoch = user.credential_epoch;
+        user.salt = new.salt.to_vec();
+        user.stored_key = new.stored_key.0.to_vec();
+        user.server_key = new.server_key.to_vec();
+        user.kdf_params = (&new.kdf_params).into();
+        user.credential_epoch = old_epoch.saturating_add(1);
+        if now_ns > user.tickets_invalid_before_ns {
+            user.tickets_invalid_before_ns = now_ns;
+        }
+        fence.account(user_id);
+        let mut batch = self.db.batch();
+        let (action, revoked_keys) = match active_keys {
+            ActiveKeys::Keep => {
+                self.stage_account(&mut batch, username, &user, old_epoch)?;
+                let action = if initial {
+                    AuthKeyAuditAction::SetInitialPasswordKeptKeys
+                } else {
+                    AuthKeyAuditAction::ChangePasswordKeptKeys
+                };
+                (action, None)
+            }
+            ActiveKeys::Revoke => {
+                // The same epoch on both sides: the keys are revoked, never moved.
+                self.stage_account(&mut batch, username, &user, user.credential_epoch)?;
+                let revoked = self.stage_revoked_keys(&mut batch, &user_id, now_ns)?;
+                let action = if initial {
+                    AuthKeyAuditAction::SetInitialPasswordRevokedKeys
+                } else {
+                    AuthKeyAuditAction::ChangePasswordRevokedKeys
+                };
+                (action, Some(revoked as u64))
+            }
+        };
+        let mut audit = self.account_audit(&user_id, username, username, now_ns, action);
+        audit.revoked_keys = revoked_keys;
+        self.stage_audit(&mut batch, &audit)?;
+        self.commit_batch(batch)?;
+        self.update_cache(&user_id, user.tickets_invalid_before_ns);
+        Ok(())
     }
 
     /// All auth-key audit records, in key (sequence) order. Malformed keys,
@@ -511,23 +665,17 @@ impl FjallUserDirectory {
         ))
     }
 
-    /// One-batch commit of a mutated user blob plus its audit record, then
-    /// fsync and advance the audit sequence. Caller updates the tickets
-    /// cache afterwards (only on success).
-    fn commit_user_change(
+    /// Audit record of an account-wide change, with a reserved sequence.
+    fn account_audit(
         &self,
         user_id: &[u8; 16],
         username: &str,
-        user: &PersistedUser,
         actor: &str,
         now_ns: u64,
         action: AuthKeyAuditAction,
-    ) -> Result<()> {
-        let bytes = rmp_serde::to_vec_named(user)
-            .map_err(|e| Error::Encoding(format!("auth key op: rmp encode: {e}")))?;
-        let seq = self.audit_seq.load(Ordering::Relaxed).saturating_add(1);
-        let audit = AuthKeyAuditRecord::ok(
-            seq,
+    ) -> AuthKeyAuditRecord {
+        AuthKeyAuditRecord::ok(
+            self.next_audit_seq(),
             now_ns,
             actor,
             action,
@@ -536,18 +684,7 @@ impl FjallUserDirectory {
                 username,
             },
             None,
-        );
-        let mut batch = self.db.batch();
-        batch.insert(&self.users, username.as_bytes(), bytes.as_slice());
-        self.stage_audit(&mut batch, &audit)?;
-        batch
-            .commit()
-            .map_err(|e| Error::Encoding(format!("fjall: batch commit: {e}")))?;
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
-        self.audit_seq.store(seq, Ordering::Relaxed);
-        Ok(())
+        )
     }
 
     /// Append one audit record to the shared batch (key = BE seq).

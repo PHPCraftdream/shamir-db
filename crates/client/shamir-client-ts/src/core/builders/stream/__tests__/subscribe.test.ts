@@ -10,6 +10,10 @@ import { Batch } from '../../write/batch.js';
 import { Query } from '../../read/query.js';
 
 describe('subscribe', () => {
+  it('a source without a store is of the main repo', () => {
+    expect(subscribe({ table: 'items' }).subscribe[0]!.table).toBe('items');
+  });
+
   it('single source with filter callback → correct wire shape', () => {
     const op = subscribe({
       store: 'main',
@@ -165,6 +169,12 @@ describe('subscribe', () => {
       { fromVersion: 99 },
     );
     expect(op.from_version).toBe(99);
+  });
+
+  it('incarnations is written only when asked', () => {
+    const source = { store: 'main', table: 't' };
+    expect(subscribe(source)).not.toHaveProperty('incarnations');
+    expect(subscribe(source, { incarnations: true }).incarnations).toBe(true);
   });
 
   // ── G6: deliverCall ──────────────────────────────────────────────

@@ -485,7 +485,9 @@ fn auth_key_session_vectors_pin_every_transcript_and_domain_tag() {
             .bytes(b"shamir-db")
             .optional_bytes(Some(b"https://new.example".as_slice()));
         write_binding_profile(&mut t, &reconnect_profile);
-        t.u64(vector.fixed.reconnect_expires_at_ns);
+        t.bytes(&server_keypair.public_bytes())
+            .u64(7)
+            .u64(vector.fixed.reconnect_expires_at_ns);
         t.finish()
     };
     assert_eq!(

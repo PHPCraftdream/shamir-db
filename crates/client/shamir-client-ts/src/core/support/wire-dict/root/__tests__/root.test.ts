@@ -7,6 +7,7 @@ import {
   DB_REQUEST_PAYLOAD_ENUMS,
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_IDS,
+  DB_RESPONSE_PAYLOAD_ENUMS,
   DB_RESPONSE_PAYLOAD_FIELDS,
 } from '../../ids/generated/ids.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
@@ -43,7 +44,7 @@ const SLICE_PAYLOAD_VARIANTS: Readonly<Record<string, ReadonlySet<string>>> = {
   // Round C4d: the seeded NEWTYPE-over-slice-enum variants ride
   // `DB_REQUEST_PAYLOAD_ENUMS` and count as supported payload variants.
   DbRequest: new Set<string>([...Object.keys(DB_REQUEST_PAYLOAD_FIELDS), ...Object.keys(DB_REQUEST_PAYLOAD_ENUMS)]),
-  DbResponse: new Set<string>(Object.keys(DB_RESPONSE_PAYLOAD_FIELDS)),
+  DbResponse: new Set<string>([...Object.keys(DB_RESPONSE_PAYLOAD_FIELDS), ...Object.keys(DB_RESPONSE_PAYLOAD_ENUMS)]),
 };
 
 function inSlice(type: string, variant: string | undefined): boolean {
@@ -366,12 +367,16 @@ describe('root codec slice: exhaustive unit variants', () => {
       { wire: 'begin_auth_key_enrollment', id: 29, value: { op: 'begin_auth_key_enrollment', for_user: null, algorithm: 'ed25519', public_key: new Uint8Array([1, 2, 3]), label: 'lab' } },
       { wire: 'add_auth_key', id: 30, value: { op: 'add_auth_key', for_user: 'bob', challenge_id: 'ch-1', public_key: new Uint8Array([4, 5]), signature: new Uint8Array([6, 7, 8]) } },
       { wire: 'revoke_auth_key', id: 31, value: { op: 'revoke_auth_key', for_user: null, kid: 'k-1' } },
+      { wire: 'open_rest_session', id: 34, value: { op: 'open_rest_session', authority: 'db.example.com:8443' } },
+      { wire: 'issue_rest_nonces', id: 35, value: { op: 'issue_rest_nonces', count: 4 } },
     ];
     const responses: readonly { wire: string; id: number; value: Record<string, unknown> }[] = [
       { wire: 'auth_keys_listed', id: 28, value: { kind: 'auth_keys_listed', keys: [authKeyView] } },
       { wire: 'auth_key_enrollment_challenge', id: 29, value: { kind: 'auth_key_enrollment_challenge', challenge_id: 'ch-1', nonce: new Uint8Array([7, 8, 9]), expires_at_ns: 5000 } },
       { wire: 'auth_key_added', id: 30, value: { kind: 'auth_key_added', key: { ...authKeyView, revoked_at_ns: 42 } } },
       { wire: 'auth_key_revoked', id: 31, value: { kind: 'auth_key_revoked', kid: 'k-1' } },
+      { wire: 'rest_session_opened', id: 33, value: { kind: 'rest_session_opened', handle: new Uint8Array(32).fill(1), generation: 2, generation_nonce: new Uint8Array(32).fill(3), certificate_sha256: new Uint8Array(32).fill(4), expires_at_ns: 5000 } },
+      { wire: 'rest_nonces_issued', id: 34, value: { kind: 'rest_nonces_issued', nonces: new Uint8Array(64).fill(9), ttl_ms: 30000 } },
     ];
     for (const sample of [...requests, ...responses]) {
       const type = 'op' in sample.value ? 'DbRequest' : 'DbResponse';

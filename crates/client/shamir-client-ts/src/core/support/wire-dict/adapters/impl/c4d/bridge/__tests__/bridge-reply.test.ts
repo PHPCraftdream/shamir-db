@@ -10,7 +10,9 @@
  * permissive reader.
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { decodeActivityPage } from '../../../../../../../builders/admin/activity/decode.js';
 import type { WireValue } from '../../../../../primitives/reader.js';
 import { WireWriter } from '../../../../../primitives/writer.js';
 import { decodeDbReply, deriveGrantExpectations, takeCheckedGrants } from '../db-bridge.js';
@@ -123,7 +125,7 @@ describe('numeric dial bridge: reply projection', () => {
 
   it('a_named_body_is_refused_fail_closed', () => {
     const named = bytesOf({ entries: [{ key: 'kind', value: 'batch' }] });
-    expect(() => decodeDbReply(named, undefined)).toThrow(/named reply to a numeric request is refused/);
+    expect(() => decodeDbReply(named, undefined)).toThrow(/the reply is not keyed by numeric field ids/);
   });
 
   it('records_and_value_project_to_public_data', () => {
@@ -430,5 +432,42 @@ describe('numeric dial bridge: reply projection', () => {
       results: { r: { receipt: { error: string } } };
     };
     expect(response.results.r.receipt.error).toBe('wal_durability');
+  });
+});
+
+/** A row of the vectors the Rust codec asserts. */
+function sharedRow(name: string): Uint8Array {
+  const rows = JSON.parse(readFileSync(new URL(
+    '../../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+    import.meta.url,
+  ), 'utf8')) as { name: string; hex: string }[];
+  return Uint8Array.from(Buffer.from(rows.find((row) => row.name === name)!.hex, 'hex'));
+}
+
+describe('members the server skips stay absent', () => {
+  it('an activity page without continuation or session handle passes the strict decoder', () => {
+    const reply = decodeDbReply(sharedRow('dbresponse-activity-page-request-row'));
+    expect(decodeActivityPage(reply['page'])).toEqual({
+      rows: [{
+        kind: 'request', request_exec_id: 5n, user: 'a', db: 'app', op_kind: 'read',
+        state: 'waiting_lock', elapsed_ns: 9n,
+      }],
+    });
+  });
+
+  it('pagination and explain carry only the members that were sent', () => {
+    const reply = projectDbReply({
+      kind: 'cursor_page', cursor_id: 1, has_more: false,
+      page: {
+        records: [],
+        pagination: { total_count: null, current_page: null, has_next: false, has_prev: false },
+        explain: { plan_type: 'FullScan', index_used: null, estimated_rows: null },
+      },
+    });
+    expect(reply['page']).toEqual({
+      records: [],
+      pagination: { has_next: false, has_prev: false },
+      explain: { plan_type: 'FullScan' },
+    });
   });
 });

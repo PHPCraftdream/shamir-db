@@ -32,8 +32,8 @@ def strings(values):
 
 
 def resource(kind, values):
-    tags = {"database": 0, "store": 1, "table": 2, "function": 3, "function_folder": 4, "function_namespace": 5}
-    return bytes([tags[kind]]) + (strings(values) if kind == "function_folder" else b"" if kind == "function_namespace" else b"".join(string(v) for v in values))
+    tags = {"database": 0, "store": 1, "table": 2, "function": 3, "function_folder": 4, "function_namespace": 5, "compiler": 6}
+    return bytes([tags[kind]]) + (strings(values) if kind == "function_folder" else b"" if kind in ("function_namespace", "compiler") else b"".join(string(v) for v in values))
 
 
 def group(kind, value):
@@ -69,6 +69,7 @@ def fields(vector):
         "create_function": lambda: s("name") + b("replace") + string("invoker" if "security" not in f else f["security"]) + optional(f["visibility"], string) + strings(f["secret_grants"]) + strings(f["net_grants"]) + optional(f["source"], lambda x: hashlib.sha256(x.encode()).digest()) + optional(f["wasm"], lambda x: hashlib.sha256(x.encode()).digest()),
         "set_superuser": lambda: s("user") + b("on"), "set_replicator": lambda: s("user") + b("on"),
         "create_scram_user": lambda: s("name") + strings(f["roles"]),
+        "kick_sessions": lambda: s("user") + optional(f["session"], u64),
         "drop_function": lambda: s("name") + b("if_exists"), "drop_validator": lambda: s("name") + b("if_exists"),
         "create_validator": lambda: s("name") + b("replace") + optional(f["source"], lambda x: hashlib.sha256(x.encode()).digest()) + optional(f["wasm"], lambda x: hashlib.sha256(x.encode()).digest()),
         "drop_replication_profile": lambda: s("name"), "drop_publication": lambda: s("name"), "drop_subscription": lambda: s("name"),
@@ -86,7 +87,8 @@ def main():
     key = hashlib.sha256(KEY_PREFIX + session_id).digest()
     # The retired token vectors under "retired_vectors" (tags 0x0020-0x0023)
     # are kept as recorded rejection fixtures and are NOT re-encoded here.
-    for vector in data["vectors"]:
+    # "resource_vectors" reuse live op tags to pin further resource kinds.
+    for vector in data["vectors"] + data.get("resource_vectors", []):
         encoded = fields(vector)
         canonical = PREFIX + u16(int(vector["op_tag"], 16)) + encoded
         vector["fields_hex"] = encoded.hex()

@@ -9,6 +9,7 @@ use shamir_db::repl_binding::SubscriptionBinding;
 use shamir_db::types::value::QueryValue;
 use shamir_db::{DbResult, SeedRefusal, ShamirDb};
 use shamir_query_types::read::OpSlot;
+use shamir_types::codecs::basic::from_query_value;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -350,6 +351,35 @@ pub(crate) async fn note_swallowed_failure(
     }
 }
 
+/// Writes a note about a running loop to its subscription's `status_message`,
+/// with the writer and the lock constraint of [`note_swallowed_failure`].
+/// `false` when it has to be tried again.
+pub(crate) async fn report_note(
+    local: (&ShamirDb, Option<&MaintenanceGate>, &CancellationToken),
+    node_id: &str,
+    subscription: Option<&str>,
+    generation: u64,
+    note: &str,
+) -> bool {
+    warn!(node_id = %node_id, "follower_loop: {note}");
+    let Some(name) = subscription else {
+        return true;
+    };
+    match persist_live_status(local, name, note, generation).await {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            warn!(
+                node_id = %node_id,
+                subscription = %name,
+                error = %e,
+                "follower_loop: failed to persist status_message (will retry)"
+            );
+            false
+        }
+        None => false,
+    }
+}
+
 /// PR6b-3: the bookmark advanced after a reported stall — overwrite the
 /// stall `status_message` with a progress note so a RECOVERED loop is as
 /// visible as a stalled one was. Uses the same generation-fenced,
@@ -363,12 +393,18 @@ pub(crate) async fn clear_stall(
     bookmark: u64,
     generation: u64,
     stall_reported: &mut bool,
+    standing_note: Option<&str>,
 ) {
     *stall_reported = false;
     let Some(name) = subscription else {
         return;
     };
-    let message = format!("replication progress restored; durable bookmark at {bookmark}");
+    let mut message = format!("replication progress restored; durable bookmark at {bookmark}");
+    // The stall message replaced what the status has to keep saying.
+    if let Some(note) = standing_note {
+        message.push_str("; ");
+        message.push_str(note);
+    }
     let Some(result) = persist_live_status(local, name, &message, generation).await else {
         return;
     };
@@ -544,11 +580,9 @@ impl crate::replication::supervisor::SubscriptionSupervisor {
     }
 }
 
-/// Reverse `to_qv(&Vec<ReplStream>)`: re-encode the `QueryValue` to msgpack
-/// and deserialise the typed streams back out.
+/// The typed streams of a stored replication profile row.
 pub(crate) fn decode_streams(v: &QueryValue) -> Result<Vec<ReplStream>, String> {
-    let bytes = rmp_serde::to_vec_named(v).map_err(|e| format!("encode streams: {e}"))?;
-    rmp_serde::from_slice::<Vec<ReplStream>>(&bytes).map_err(|e| format!("decode streams: {e}"))
+    from_query_value(v).map_err(|e| format!("decode streams: {e}"))
 }
 
 /// Read every record of a system-store table as owned `QueryValue`s.

@@ -21,7 +21,7 @@ The code has component-level markers, not one universal compatibility guarantee.
 
 | Format | Current observed behavior | Evidence |
 |---|---|---|
-| WAL entry | Writes magic `WAL2`, version 3; decoder accepts versions 1, 2 and 3; unknown versions fail. Body uses bincode. | `crates/storage/shamir-wal/src/entry/wal_entry_v2.rs:32–45,270–339` |
+| WAL entry | Writes magic `WAL2`, version 5 (a postcard body that records which table incarnation the ops belong to); decoder accepts versions 4 and 5. A version 4 entry records no incarnation, so it applies by table name. Versions 1-3 (bincode) are refused by name; unknown versions fail. A version 4 server refuses a version 5 entry, so a downgrade needs an empty journal. | `crates/storage/shamir-wal/src/entry/wal_entry_v2.rs` |
 | WAL segment sidecar | Writes `WMT3`; valid `WMT2` is recognized as a legacy sealed segment, but lacks the pin state and requires replay. | `crates/storage/shamir-wal/src/entry/segment_meta.rs:52–65,117–145` |
 | Data-directory epoch | `BASE_FORMAT_EPOCH = 1`, `CURRENT_FORMAT_EPOCH = 1`; migration module registry is empty. | `crates/server/shamir-sync/src/format_stamp/model/epochs.rs:1–8`; `.../format_stamp/migration/registry.rs:1–6` |
 | Offline backup manifest | Offline writer emits format version 1; decoder accepts versions 1 and 2. Version 2 includes optional `format_epoch` fields. | Writer `crates/server/shamir-sync/src/sync/durability/backup/offline.rs:514–527,335–336`; decoder and v2 fields `.../backup/online/manifest.rs:115–128,137–147` |
@@ -34,7 +34,7 @@ The code has component-level markers, not one universal compatibility guarantee.
 
 ### Public APIs, query/OQL and configuration
 
-Rust, TypeScript, Node/napi and WASM clients exist. For the Rust API actually distributed, compare compatibility against the previous released source tag, not crates.io; the first released source establishes the baseline, and internal-only crates are excluded. A crate need not be published for this comparison. Acquiring or versioning a CI comparison tool remains an owner decision. The current release workflow does not define a public API compatibility window or perform this comparison.
+Rust, TypeScript, Node/napi and WASM clients exist. For the Rust API actually distributed, compare compatibility against the previous released source tag, not crates.io; the first released source establishes the baseline, and internal-only crates are excluded. A crate need not be published for this comparison. The `semver` CI job runs `cargo-semver-checks` for this comparison (`scripts/ci/gates/compiled/semver_check.py` holds the crate list and the baseline rule): while a version has a pre-release suffix it reports breaking changes without failing, afterwards it fails. The release workflow does not define a public API compatibility window.
 
 The query wire format has the explicit `query_version` mechanism above. This does not establish a general compatibility ledger for query builders or OQL. Configuration is strict in observed areas: unknown top-level config sections and invalid logging levels are rejected; batch request types deny unknown fields (`crates/server/shamir-server/src/boot/config.rs:520–525`; `crates/query/shamir-query-types/src/ops/batch/req/batch_limits.rs:32–34`). Do not assume that an older binary ignores a newer key. Announce breaking public API, OQL, or configuration changes in the changelog with migration instructions before removal; there is no fixed deprecation period across these different surfaces.
 

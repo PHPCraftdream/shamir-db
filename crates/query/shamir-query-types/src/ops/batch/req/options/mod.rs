@@ -12,8 +12,6 @@ mod deserialization;
 mod index_visibility;
 mod isolation_level;
 mod request_durability;
-mod wire_preflight;
-pub use wire_preflight::validate_request_alias_caps;
 
 pub(crate) use deserialization::deserialize_optional_field;
 

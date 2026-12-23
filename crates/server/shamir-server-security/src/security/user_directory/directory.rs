@@ -2,20 +2,24 @@
 //! [`UserDirectory`](shamir_connect::server::admin::UserDirectory)
 //! implementation, its inherent helpers, and its trait impl.
 
+use arc_swap::ArcSwapOption;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
 use parking_lot::Mutex;
 use scc::HashMap as SccHashMap;
 use shamir_collections::THasher;
 use shamir_types::access::principal64;
 use std::path::Path;
+#[cfg(any(test, feature = "test-hooks"))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use shamir_connect::common::crypto::StoredKey;
 use shamir_connect::common::error::{Error, Result};
-use shamir_connect::common::kdf_params::KdfParams;
-use shamir_connect::server::admin::UserDirectory;
+use shamir_connect::server::admin::{ActiveKeys, UserDirectory};
+use shamir_connect::server::changepw::ChangePwApply;
 use shamir_connect::server::user_record::UserRecord;
+
+use crate::background::BackgroundJobs;
 
 use super::record::{
     project_user_ids_to_principal64, strict_decode_user, PersistedUser, UserDirectoryState,
@@ -33,6 +37,13 @@ mod directory_admin;
 // in this child module — another descendant of `directory`, so it sees the
 // type's private fields (same pattern as `directory_admin`).
 mod key_admin;
+
+// Commit of a changed account together with its key records.
+mod epoch_change;
+
+// What a write means for the account's live sessions.
+mod session_fence;
+pub use session_fence::SessionFence;
 
 // ----------------------------------------------------------------------------
 // FjallUserDirectory
@@ -85,6 +96,17 @@ pub struct FjallUserDirectory {
     /// Monotonic audit sequence counter, warmed once at `open()` from the
     /// maximum sequence number durably stored in `auth_audit`.
     audit_seq: AtomicU64,
+    /// Ends the sessions a write revokes; installed by the server.
+    session_fence: ArcSwapOption<Box<dyn SessionFence>>,
+    /// The detached work of the server that owns this directory: every
+    /// producer of such work already holds the directory or is given this.
+    background_jobs: Arc<BackgroundJobs>,
+    /// Fails the fsync that follows a committed batch.
+    #[cfg(any(test, feature = "test-hooks"))]
+    persist_fault: AtomicBool,
+    /// Fails a batch commit before it writes.
+    #[cfg(any(test, feature = "test-hooks"))]
+    commit_fault: AtomicBool,
 }
 
 impl core::fmt::Debug for FjallUserDirectory {
@@ -144,7 +166,18 @@ impl FjallUserDirectory {
             auth_keys,
             auth_audit,
             audit_seq: AtomicU64::new(audit_seq),
+            session_fence: ArcSwapOption::const_empty(),
+            background_jobs: Arc::default(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            persist_fault: AtomicBool::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            commit_fault: AtomicBool::new(false),
         })
+    }
+
+    /// The registry shutdown waits on; see [`BackgroundJobs`].
+    pub fn background_jobs(&self) -> &Arc<BackgroundJobs> {
+        &self.background_jobs
     }
 
     /// Warm the audit sequence counter: scan `auth_audit` for the maximum
@@ -423,6 +456,7 @@ impl FjallUserDirectory {
     where
         F: FnOnce(&mut PersistedUser) -> bool,
     {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let prior = self
@@ -436,21 +470,19 @@ impl FjallUserDirectory {
         let mut user: PersistedUser =
             strict_decode_user(&blob).map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
 
+        let old_epoch = user.credential_epoch;
         let changed = mutate(&mut user);
         if !changed {
             return Ok(false);
         }
+        if let Some(id) = user.user_id_array() {
+            fence.account(id);
+        }
 
-        let new_bytes = rmp_serde::to_vec_named(&user)
-            .map_err(|e| Error::Encoding(format!("rmp encode: {e}")))?;
-        self.users
-            .insert(username.as_bytes(), new_bytes.as_slice())
-            .map_err(|e| Error::Encoding(format!("fjall: insert: {e}")))?;
-
+        let mut batch = self.db.batch();
+        self.stage_account(&mut batch, username, &user, old_epoch)?;
         // Spec §3.5 / §6.2: fsync before returning.
-        self.db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Encoding(format!("fjall: persist: {e}")))?;
+        self.commit_batch(batch)?;
 
         // Update the in-memory cache so the new tickets_invalid_before_ns is
         // visible on the very next hot-path lookup. This covers ALL
@@ -594,6 +626,7 @@ impl FjallUserDirectory {
     /// directory or every user was already past `now_ns` — both fine, not
     /// an error).
     pub fn invalidate_all_tickets(&self, now_ns: u64) -> Result<usize> {
+        let mut fence = self.fence_after_write();
         let _guard = self.write_lock.lock();
 
         let all = self.list_all()?;
@@ -617,6 +650,7 @@ impl FjallUserDirectory {
                 .map_err(|e| Error::Encoding(format!("rmp encode: {e}")))?;
             batch.insert(&self.users, state.username.as_bytes(), new_bytes.as_slice());
             cache_updates.push((state.user_id, now_ns));
+            fence.account(state.user_id);
             bumped += 1;
         }
 
@@ -776,36 +810,12 @@ impl UserDirectory for FjallUserDirectory {
     fn update_credentials(
         &self,
         username: &str,
-        new_salt: [u8; 16],
-        new_stored_key: StoredKey,
-        new_server_key: [u8; 32],
-        new_kdf_params: KdfParams,
+        new: ChangePwApply,
+        active_keys: ActiveKeys,
         now_ns: u64,
     ) -> Result<bool> {
-        // Fold the `tickets_invalid_before_ns` bump into the SAME
-        // read-modify-write transaction as the credential swap (rather than
-        // a second separate `bump_tickets_invalid` call): `changepw.rs`'s doc
-        // comment on `finalize_change_password` notes the caller persists
-        // `tickets_invalid_before_ns_ns` "for atomicity reasons" — a second,
-        // independent fjall write would reopen exactly the gap that note
-        // warns about (a crash between the two writes could leave new
-        // credentials durable while the old ticket epoch is still honoured,
-        // i.e. a stolen ticket minted under the OLD password would still
-        // pass the §7.5 validity check after the password change). Doing
-        // both mutations under one `write_lock` critical section + one
-        // `persist(SyncAll)` makes the update atomic with respect to a
-        // crash: either both land or neither does.
-        self.read_modify_write(username, |user| {
-            user.salt = new_salt.to_vec();
-            user.stored_key = new_stored_key.0.to_vec();
-            user.server_key = new_server_key.to_vec();
-            user.kdf_params = (&new_kdf_params).into();
-            user.credential_epoch = user.credential_epoch.saturating_add(1);
-            if now_ns > user.tickets_invalid_before_ns {
-                user.tickets_invalid_before_ns = now_ns;
-            }
-            true
-        })
+        self.commit_password_change(username, new, active_keys, false, now_ns)?;
+        Ok(true)
     }
 }
 

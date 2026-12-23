@@ -1,6 +1,17 @@
 use crate::read::{OpSlot, OutputSlot};
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::wire::scalars::wire_fault::{field_fault, WireFault, WireFaultCode};
+use crate::wire::scalars::wire_fault::{field_fault, nesting_limit_in, WireFault, WireFaultCode};
+
+#[test]
+fn nesting_limit_is_read_from_the_marker_only() {
+    assert_eq!(nesting_limit_in("x exceeds the nesting limit 64"), Some(64));
+    assert_eq!(
+        nesting_limit_in("Query 'nesting limit 9': nesting limit 10, then more"),
+        Some(10)
+    );
+    assert_eq!(nesting_limit_in("nesting limit "), None);
+    assert_eq!(nesting_limit_in("depth exceeds 64"), None);
+}
 
 #[test]
 fn member_ten_leaf_faults_are_exact_bounded_and_non_recursive() {
@@ -39,8 +50,8 @@ fn member_ten_and_fault_maps_refuse_invalid_forms() {
         &[0x82, 0x00, 0x0a, 0x00, 0x0e, 0xc0][..],
         &[0x82, 0x00, 0x0a, 0x00, 0x00, 0x06][..],
         &[0x81, 0x00, 0x0a, 0x00][..],
-        // unknown fault code 60 (FK1 §15 pins the closed namespace)
-        &[0x81, 0x00, 0x3c][..],
+        // first unassigned fault code (FK1 §15 pins the closed namespace)
+        &[0x81, 0x00, 111][..],
         &[0x82, 0x00, 0x0a, 0x0a, 0x90][..],
     ] {
         assert!(wire_decode::<WireFault>(bytes).is_err(), "{bytes:02x?}");
@@ -232,6 +243,133 @@ fn every_code_round_trips_number_label_and_serde() {
             WireFaultCode::ServerShuttingDown,
         ),
         (59, "result_too_large", WireFaultCode::ResultTooLarge),
+        (
+            60,
+            "schema_migration_in_progress",
+            WireFaultCode::SchemaMigrationInProgress,
+        ),
+        (
+            61,
+            "schema_migration_in_doubt",
+            WireFaultCode::SchemaMigrationInDoubt,
+        ),
+        (
+            62,
+            "schema_migration_checksum_mismatch",
+            WireFaultCode::SchemaMigrationChecksumMismatch,
+        ),
+        (
+            63,
+            "schema_migration_gap",
+            WireFaultCode::SchemaMigrationGap,
+        ),
+        (
+            64,
+            "schema_migration_predecessor_mismatch",
+            WireFaultCode::SchemaMigrationPredecessorMismatch,
+        ),
+        (
+            65,
+            "schema_migration_follower_read_only",
+            WireFaultCode::SchemaMigrationFollowerReadOnly,
+        ),
+        (
+            66,
+            "schema_migration_durability_unavailable",
+            WireFaultCode::SchemaMigrationDurabilityUnavailable,
+        ),
+        (
+            67,
+            "schema_migration_postcondition_failed",
+            WireFaultCode::SchemaMigrationPostconditionFailed,
+        ),
+        (
+            68,
+            "schema_migration_identity_mismatch",
+            WireFaultCode::SchemaMigrationIdentityMismatch,
+        ),
+        (
+            69,
+            "schema_migration_operation_deferred",
+            WireFaultCode::SchemaMigrationOperationDeferred,
+        ),
+        (70, "server_busy", WireFaultCode::ServerBusy),
+        (71, "user_exists", WireFaultCode::UserExists),
+        (72, "tx_not_found", WireFaultCode::TxNotFound),
+        (73, "tx_too_large", WireFaultCode::TxTooLarge),
+        (74, "tx_handle_conflict", WireFaultCode::TxHandleConflict),
+        (75, "timeout", WireFaultCode::Timeout),
+        (76, "lock_timeout", WireFaultCode::LockTimeout),
+        (77, "read_only_replica", WireFaultCode::ReadOnlyReplica),
+        (
+            78,
+            "online_backup_follower_read_only",
+            WireFaultCode::OnlineBackupFollowerReadOnly,
+        ),
+        (79, "permission_denied", WireFaultCode::PermissionDenied),
+        (80, "hmac_required", WireFaultCode::HmacRequired),
+        (81, "hmac_mismatch", WireFaultCode::HmacMismatch),
+        (82, "invalid_owner", WireFaultCode::InvalidOwner),
+        (
+            83,
+            "backup_invalid_destination",
+            WireFaultCode::BackupInvalidDestination,
+        ),
+        (84, "backup_io_error", WireFaultCode::BackupIoError),
+        (85, "nesting_too_deep", WireFaultCode::NestingTooDeep),
+        (86, "missing_required", WireFaultCode::MissingRequired),
+        (87, "type_mismatch", WireFaultCode::TypeMismatch),
+        (88, "out_of_range", WireFaultCode::OutOfRange),
+        (89, "not_in_enum", WireFaultCode::NotInEnum),
+        (90, "wrong_length", WireFaultCode::WrongLength),
+        (91, "too_short", WireFaultCode::TooShort),
+        (92, "too_long", WireFaultCode::TooLong),
+        (93, "null_not_allowed", WireFaultCode::NullNotAllowed),
+        (94, "bad_format", WireFaultCode::BadFormat),
+        (95, "compare_violation", WireFaultCode::CompareViolation),
+        (96, "fk_requires_index", WireFaultCode::FkRequiresIndex),
+        (
+            97,
+            "unique_requires_index",
+            WireFaultCode::UniqueRequiresIndex,
+        ),
+        (98, "rename_index_failed", WireFaultCode::RenameIndexFailed),
+        (
+            99,
+            "cross_family_collision",
+            WireFaultCode::CrossFamilyCollision,
+        ),
+        (
+            100,
+            "repository_replaced",
+            WireFaultCode::RepositoryReplaced,
+        ),
+        (
+            101,
+            "gateway_op_disallowed",
+            WireFaultCode::GatewayOpDisallowed,
+        ),
+        (102, "invalid_username", WireFaultCode::InvalidUsername),
+        (103, "tx_already_open", WireFaultCode::TxAlreadyOpen),
+        (104, "tx_wrong_db", WireFaultCode::TxWrongDb),
+        (105, "tx_wrong_repo", WireFaultCode::TxWrongRepo),
+        (106, "unknown_repo_scope", WireFaultCode::UnknownRepoScope),
+        (
+            107,
+            "buffer_config_no_effect",
+            WireFaultCode::BufferConfigNoEffect,
+        ),
+        (108, "cursor_id_conflict", WireFaultCode::CursorIdConflict),
+        (
+            109,
+            "unsupported_query_version",
+            WireFaultCode::UnsupportedQueryVersion,
+        ),
+        (
+            110,
+            "transaction_aborted",
+            WireFaultCode::TransactionAborted,
+        ),
     ];
     for &(n, label, code) in TABLE {
         assert_eq!(code as u64, n, "code {label}");
@@ -252,6 +390,7 @@ fn every_code_round_trips_number_label_and_serde() {
         assert_eq!(bytes, expected, "encoding {label}");
         assert_eq!(wire_decode::<WireFault>(&bytes).unwrap(), fault);
     }
-    assert_eq!(WireFaultCode::from_number(60), None);
-    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 60]).is_err());
+    assert_eq!(WireFaultCode::from_number(111), None);
+    assert!(wire_decode::<WireFault>(&[0x81, 0x00, 111]).is_err());
+    assert_eq!(WireFaultCode::all().count(), TABLE.len());
 }

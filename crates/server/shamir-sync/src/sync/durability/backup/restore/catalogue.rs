@@ -27,6 +27,11 @@
 //! fails typed even at `V* = 0`. A captured repo without a manifest WAL
 //! route refuses — no sibling fallback.
 //!
+//! A captured repository whose directory is recorded for removal, and whose
+//! row is gone or points elsewhere, was DROPPED while the backup ran: it is
+//! left out of the routes, the replay and the directory check, and reported in
+//! the exclusions. Boot of the staged copy finishes its removal.
+//!
 //! Phase A opens the staged catalogue offline (`SystemStore::init`, no
 //! user store) and fingerprints the staged meta and every captured
 //! store/WAL route as genuine Fjall, so a normal boot cannot silently
@@ -41,7 +46,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use shamir_db::engine::db_instance::replay_to::ReplayScope;
-use shamir_db::shamir_db::system_store::{load_replay_scopes, SystemStore, SystemStoreConfig};
+use shamir_db::shamir_db::system_store::{
+    load_dropped_repo_paths, load_replay_scopes, SystemStore, SystemStoreConfig,
+};
 use shamir_db::{database_name_refusal_rule, is_reserved_db_name, ShamirDb, RESERVED_DB_NAMES};
 use shamir_types::types::value::QueryValue;
 
@@ -195,13 +202,23 @@ pub(super) async fn prepare_staged_catalogue(
         .await
         .map_err(RestoreError::Catalogue)?;
 
+    let rows = Box::pin(store.load_repositories())
+        .await
+        .map_err(RestoreError::Catalogue)?;
+    let dropped_paths = Box::pin(load_dropped_repo_paths(&store))
+        .await
+        .map_err(RestoreError::Catalogue)?;
+    let (dropped, captured): (Vec<&CapturedRepo>, Vec<&CapturedRepo>) = captured
+        .iter()
+        .partition(|repo| was_dropped(stage, repo, &rows, &dropped_paths));
+
     // Captured routes: exact lexical stage join, fingerprinted genuine
     // Fjall, existing (preflight BEFORE any boot could create them), then
     // canonicalized once for alias/overlap comparisons. Duplicate or
     // overlapping captured routes (store OR wal) refuse here.
     let mut routes: BTreeMap<(String, String), PathBuf> = BTreeMap::new();
     let mut wal_routes: Vec<(String, PathBuf)> = Vec::with_capacity(captured.len());
-    for repo in captured {
+    for &repo in &captured {
         reject_reserved_store_route(repo)?;
         let store_path = join_manifest_rel(stage, &repo.store_dir);
         require_fjall_store(&store_path, &repo.label())?;
@@ -257,10 +274,7 @@ pub(super) async fn prepare_staged_catalogue(
         wal_routes.push((repo.label(), wal_canonical));
     }
 
-    let rows = Box::pin(store.load_repositories())
-        .await
-        .map_err(RestoreError::Catalogue)?;
-    let mut excluded: BTreeSet<String> = BTreeSet::new();
+    let mut excluded: BTreeSet<String> = dropped.iter().map(|repo| repo.label()).collect();
     let mut row_tuples: BTreeSet<(String, String)> = BTreeSet::new();
     for row in &rows {
         let db = field(row, "db_name")?;
@@ -333,7 +347,7 @@ pub(super) async fn prepare_staged_catalogue(
     let mut replay_jobs = Vec::with_capacity(routes.len());
     let mut claimed = BTreeMap::new();
     let mut orphan_dirs = Vec::new();
-    for repo in captured {
+    for &repo in &captured {
         let tuple = (repo.db.clone(), repo.repo.clone());
         let route = &routes[&tuple];
         let scope = scopes
@@ -362,6 +376,26 @@ pub(super) async fn prepare_staged_catalogue(
         claimed,
         orphan_dirs,
         excluded,
+    })
+}
+
+fn was_dropped(
+    stage: &Path,
+    repo: &CapturedRepo,
+    rows: &[QueryValue],
+    dropped_paths: &BTreeSet<String>,
+) -> bool {
+    if !dropped_paths.contains(&repo.store_dir) {
+        return false;
+    }
+    let captured_path = join_manifest_rel(stage, &repo.store_dir);
+    !rows.iter().any(|row| {
+        row.get("db_name").and_then(QueryValue::as_str) == Some(repo.db.as_str())
+            && row.get("repo_name").and_then(QueryValue::as_str) == Some(repo.repo.as_str())
+            && row
+                .get("path")
+                .and_then(QueryValue::as_str)
+                .is_some_and(|path| Path::new(path) == captured_path)
     })
 }
 

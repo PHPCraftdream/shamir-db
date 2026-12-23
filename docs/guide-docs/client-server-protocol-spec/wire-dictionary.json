@@ -662,6 +662,74 @@
        "serde": []
       }
      ]
+    },
+    {
+     "name": "Logout",
+     "wire": "logout",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "other_sessions",
+       "wire": "other_sessions",
+       "type": "bool",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "KickSessions",
+     "wire": "kick_sessions",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "user",
+       "wire": "user",
+       "type": "String",
+       "serde": []
+      },
+      {
+       "name": "session",
+       "wire": "session",
+       "type": "Option<u64>",
+       "serde": []
+      },
+      {
+       "name": "hmac",
+       "wire": "hmac",
+       "type": "Option<String>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "OpenRestSession",
+     "wire": "open_rest_session",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "authority",
+       "wire": "authority",
+       "type": "String",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "IssueRestNonces",
+     "wire": "issue_rest_nonces",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "count",
+       "wire": "count",
+       "type": "u32",
+       "serde": []
+      }
+     ]
     }
    ],
    "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)",
@@ -1198,13 +1266,105 @@
        "serde": []
       }
      ]
+    },
+    {
+     "name": "SessionsEnded",
+     "wire": "sessions_ended",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SessionsEnded",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "RestSessionOpened",
+     "wire": "rest_session_opened",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "handle",
+       "wire": "handle",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "generation",
+       "wire": "generation",
+       "type": "u64",
+       "serde": []
+      },
+      {
+       "name": "generation_nonce",
+       "wire": "generation_nonce",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "certificate_sha256",
+       "wire": "certificate_sha256",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "expires_at_ns",
+       "wire": "expires_at_ns",
+       "type": "u64",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "RestNoncesIssued",
+     "wire": "rest_nonces_issued",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "nonces",
+       "wire": "nonces",
+       "type": "Vec<u8>",
+       "serde": [
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
+       ]
+      },
+      {
+       "name": "ttl_ms",
+       "wire": "ttl_ms",
+       "type": "u32",
+       "serde": []
+      }
+     ]
     }
    ],
    "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)"
   },
   "StatusStampOutcome": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",
@@ -1256,7 +1416,7 @@
   },
   "StatusRole": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",
@@ -1284,7 +1444,7 @@
   },
   "StatusReplication": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1330,7 +1490,7 @@
   },
   "StatusWal": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1412,7 +1572,7 @@
   },
   "StatusRepository": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1458,7 +1618,7 @@
   },
   "OperatorStatus": {
    "crate": "shamir-query-types",
-   "path": "src/wire/db_message.rs",
+   "path": "src/durability/operator_status.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1520,6 +1680,23 @@
     }
    ]
   },
+  "SessionsEnded": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/db_message.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct",
+   "serde": [],
+   "fields": [
+    {
+     "name": "count",
+     "wire": "count",
+     "type": "u32",
+     "serde": []
+    }
+   ]
+  },
   "ChangePasswordSecrets": {
    "crate": "shamir-query-types",
    "path": "src/wire/scalars/change_password_secrets.rs",
@@ -1572,6 +1749,12 @@
        "value": "serde_bytes"
       }
      ]
+    },
+    {
+     "name": "active_keys",
+     "wire": "active_keys",
+     "type": "ActiveKeysChoice",
+     "serde": []
     }
    ]
   },
@@ -1714,6 +1897,29 @@
     }
    ]
   },
+  "ReplTableInfo": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/replicated/repl.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct",
+   "serde": [],
+   "fields": [
+    {
+     "name": "table",
+     "wire": "table",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "[u8; 16]",
+     "serde": []
+    }
+   ]
+  },
   "ReplRepoInfo": {
    "crate": "shamir-query-types",
    "path": "src/wire/replicated/repl.rs",
@@ -1840,6 +2046,21 @@
        "name": "default"
       }
      ]
+    },
+    {
+     "name": "tables",
+     "wire": "tables",
+     "type": "Vec<ReplTableInfo>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
+     ],
+     "note": "Source tables and their incarnations, listed before current_version was read."
     }
    ]
   },
@@ -2776,6 +2997,20 @@
        "serde": []
       }
      ]
+    },
+    {
+     "name": "Compiler",
+     "wire": "Compiler",
+     "shape": "struct",
+     "serde": [],
+     "fields": [
+      {
+       "name": "compiler",
+       "wire": "compiler",
+       "type": "bool",
+       "serde": []
+      }
+     ]
     }
    ]
   },
@@ -3429,7 +3664,7 @@
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "hand-written numeric-only serde impl generated by the batch_op_table! macro_rules table: one-entry map {variant id: payload} for variant ids 0..=92; named keys refused",
+   "reason": "hand-written numeric-only serde impl generated by the batch_op_table! macro_rules table: one-entry map {variant id: payload} for variant ids 0..=94; named keys refused",
    "serde": [],
    "variants": [
     {
@@ -4648,6 +4883,32 @@
        "serde": []
       }
      ]
+    },
+    {
+     "name": "ListJournalHolds",
+     "wire": "list_journal_holds",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "type": "ListJournalHoldsOp",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "CancelJournalHold",
+     "wire": "cancel_journal_hold",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "type": "CancelJournalHoldOp",
+       "serde": []
+      }
+     ]
     }
    ],
    "ops": [
@@ -5301,6 +5562,20 @@
       "92"
      ],
      "payload": "ResetShapeStatsReq"
+    },
+    {
+     "variant": "ListJournalHolds",
+     "keys": [
+      "93"
+     ],
+     "payload": "ListJournalHoldsOp"
+    },
+    {
+     "variant": "CancelJournalHold",
+     "keys": [
+      "94"
+     ],
+     "payload": "CancelJournalHoldOp"
     }
    ]
   },
@@ -7127,6 +7402,21 @@
        "value": "Option::is_none"
       }
      ]
+    },
+    {
+     "name": "incarnations",
+     "wire": "incarnations",
+     "type": "bool",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "std::ops::Not::not"
+      }
+     ],
+     "note": "Ask for the table incarnation on each record change; written only when true."
     }
    ]
   },
@@ -11282,6 +11572,21 @@
        "value": "Option::is_none"
       }
      ]
+    },
+    {
+     "name": "incarnations",
+     "wire": "incarnations",
+     "type": "bool",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "std::ops::Not::not"
+      }
+     ],
+     "note": "Ask for the table incarnation on each record change; written only when true."
     }
    ]
   },
@@ -12162,7 +12467,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct; the source/wasm artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32): on the numeric wire path a PRESENT artifact is refused (function source and module artifacts are not admitted on the network) and the members are admitted only absent",
+   "reason": "plain struct; the source/wasm members are opaque text values (Rust or shamir source; base64 module bytes) that the protocol never interprets",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12186,14 +12491,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12208,14 +12505,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12453,7 +12742,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct; the wasm/source artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32): on the numeric wire path a PRESENT artifact is refused (function source and module artifacts are not admitted on the network) and the members are admitted only absent",
+   "reason": "plain struct; the wasm/source members are opaque text values (base64 module bytes; Rust or shamir source) that the protocol never interprets",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -12485,14 +12774,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12507,14 +12788,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -12540,7 +12813,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct; member check_function is the CheckFunctionSpec struct whose wasm/source artifact members carry serialize_with/deserialize_with = *_artifact_refusal (function_ops.rs 11-32)",
+   "reason": "plain struct; member check_function is the CheckFunctionSpec struct",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -13893,7 +14166,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
-   "reason": "plain struct; the source/wasm artifact members carry serialize_with/deserialize_with = *_artifact_refusal (validator_ops.rs 8-29): on the numeric wire path a PRESENT artifact is refused (validator source and module artifacts are not admitted on the network) and the members are admitted only absent",
+   "reason": "plain struct; the source/wasm members are opaque text values (Rust or shamir source; base64 module bytes) that the protocol never interprets",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -13917,14 +14190,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -13939,14 +14204,6 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
-      },
-      {
-       "name": "serialize_with",
-       "value": "serialize_artifact_refusal"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_artifact_refusal"
       }
      ]
     },
@@ -14698,6 +14955,54 @@
     }
    ]
   },
+  "ListJournalHoldsOp": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/repl/journal_hold_ops.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct",
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
+   "fields": [
+    {
+     "name": "list_journal_holds",
+     "wire": "list_journal_holds",
+     "type": "String",
+     "serde": []
+    }
+   ]
+  },
+  "CancelJournalHoldOp": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/repl/journal_hold_ops.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct",
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
+   "fields": [
+    {
+     "name": "cancel_journal_hold",
+     "wire": "cancel_journal_hold",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "repo",
+     "wire": "repo",
+     "type": "String",
+     "serde": []
+    }
+   ]
+  },
   "SeedRepositoryStatus": {
    "crate": "shamir-query-types",
    "path": "src/admin/types/repl/seed_subscription/status.rs",
@@ -15212,6 +15517,21 @@
      "type": "Vec<(u64, String)>",
      "serde": [],
      "note": "Interner-rule download channel: names bind numeric field ids only."
+    },
+    {
+     "name": "dictionary",
+     "wire": "dictionary",
+     "type": "Option<[u8; 16]>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ],
+     "note": "Dictionary incarnation of the source repository the record values were written under."
     }
    ]
   },
@@ -15257,6 +15577,21 @@
        "value": "optional_bin"
       }
      ]
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ],
+     "note": "Which table of this name was written."
     }
    ]
   },
@@ -15387,6 +15722,21 @@
        "value": "opt_bytes_as_bin"
       }
      ]
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ],
+     "note": "Table incarnation; written only when the request set incarnations."
     }
    ]
   },
@@ -17608,7 +17958,7 @@
    "kind": "struct",
    "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "hand-written serde impl (lane 1, #2028): a key-level change inside SubscriptionData::Keys — numeric map {0 table:str, 1 op(0/1), 2 key, 3 commit_version:u64}, NO value member (id 3 is commit_version and id 4 is refused). The key member is a LITERAL QueryValue (string key, hex text of raw bytes, nil, ...) — never re-interpreted, no dictionary/operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
+   "reason": "hand-written serde impl (lane 1, #2028): a key-level change inside SubscriptionData::Keys — numeric map {0 table:str, 1 op(0/1), 2 key, 3 commit_version:u64, 4 source_ordinal:u64, 5 incarnation?}, NO value member (id 3 is commit_version). The key member is a LITERAL QueryValue (string key, hex text of raw bytes, nil, ...) — never re-interpreted, no dictionary/operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
    "serde": [],
    "fields": [
     {
@@ -17634,6 +17984,19 @@
      "wire": "commit_version",
      "type": "u64",
      "serde": []
+    },
+    {
+     "name": "source_ordinal",
+     "wire": "source_ordinal",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
+     "serde": [],
+     "note": "Table incarnation; written only when the subscriber asked for it."
     }
    ]
   },
@@ -17690,7 +18053,7 @@
    "kind": "struct",
    "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "hand-written serde impl (lane 1, #2028): a record-level change inside SubscriptionData::Records — numeric map {0 table:str, 1 op(0/1), 2 key, 3 value?, 4 commit_version:u64}. Absent vs PRESENT nil user value is preserved by member presence (canonical writers omit id 3; a present nil decodes to Value::Null and is never dropped); a Delete record change carries no value. The key/value members are LITERAL QueryValue cells (string keys, $ names, bins or nil) — registered as literal edges only, no operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
+   "reason": "hand-written serde impl (lane 1, #2028): a record-level change inside SubscriptionData::Records — numeric map {0 table:str, 1 op(0/1), 2 key, 3 value?, 4 commit_version:u64, 5 source_ordinal:u64, 6 incarnation?}. Absent vs PRESENT nil user value is preserved by member presence (canonical writers omit id 3; a present nil decodes to Value::Null and is never dropped); a Delete record change carries no value. The key/value members are LITERAL QueryValue cells (string keys, $ names, bins or nil) — registered as literal edges only, no operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
    "serde": [],
    "fields": [
     {
@@ -17727,6 +18090,19 @@
      "wire": "commit_version",
      "type": "u64",
      "serde": []
+    },
+    {
+     "name": "source_ordinal",
+     "wire": "source_ordinal",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "incarnation",
+     "wire": "incarnation",
+     "type": "Option<[u8; 16]>",
+     "serde": [],
+     "note": "Table incarnation; written only when the subscriber asked for it."
     }
    ]
   },
@@ -18519,6 +18895,312 @@
     {
      "name": "ResultTooLarge",
      "wire": "ResultTooLarge",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationInProgress",
+     "wire": "SchemaMigrationInProgress",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationInDoubt",
+     "wire": "SchemaMigrationInDoubt",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationChecksumMismatch",
+     "wire": "SchemaMigrationChecksumMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationGap",
+     "wire": "SchemaMigrationGap",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationPredecessorMismatch",
+     "wire": "SchemaMigrationPredecessorMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationFollowerReadOnly",
+     "wire": "SchemaMigrationFollowerReadOnly",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationDurabilityUnavailable",
+     "wire": "SchemaMigrationDurabilityUnavailable",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationPostconditionFailed",
+     "wire": "SchemaMigrationPostconditionFailed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationIdentityMismatch",
+     "wire": "SchemaMigrationIdentityMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SchemaMigrationOperationDeferred",
+     "wire": "SchemaMigrationOperationDeferred",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ServerBusy",
+     "wire": "ServerBusy",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UserExists",
+     "wire": "UserExists",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxNotFound",
+     "wire": "TxNotFound",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxTooLarge",
+     "wire": "TxTooLarge",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxHandleConflict",
+     "wire": "TxHandleConflict",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Timeout",
+     "wire": "Timeout",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "LockTimeout",
+     "wire": "LockTimeout",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "ReadOnlyReplica",
+     "wire": "ReadOnlyReplica",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OnlineBackupFollowerReadOnly",
+     "wire": "OnlineBackupFollowerReadOnly",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "PermissionDenied",
+     "wire": "PermissionDenied",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "HmacRequired",
+     "wire": "HmacRequired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "HmacMismatch",
+     "wire": "HmacMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "InvalidOwner",
+     "wire": "InvalidOwner",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BackupInvalidDestination",
+     "wire": "BackupInvalidDestination",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BackupIoError",
+     "wire": "BackupIoError",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "NestingTooDeep",
+     "wire": "NestingTooDeep",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "MissingRequired",
+     "wire": "MissingRequired",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TypeMismatch",
+     "wire": "TypeMismatch",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "OutOfRange",
+     "wire": "OutOfRange",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "NotInEnum",
+     "wire": "NotInEnum",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "WrongLength",
+     "wire": "WrongLength",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TooShort",
+     "wire": "TooShort",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TooLong",
+     "wire": "TooLong",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "NullNotAllowed",
+     "wire": "NullNotAllowed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BadFormat",
+     "wire": "BadFormat",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CompareViolation",
+     "wire": "CompareViolation",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "FkRequiresIndex",
+     "wire": "FkRequiresIndex",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UniqueRequiresIndex",
+     "wire": "UniqueRequiresIndex",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RenameIndexFailed",
+     "wire": "RenameIndexFailed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CrossFamilyCollision",
+     "wire": "CrossFamilyCollision",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RepositoryReplaced",
+     "wire": "RepositoryReplaced",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "GatewayOpDisallowed",
+     "wire": "GatewayOpDisallowed",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "InvalidUsername",
+     "wire": "InvalidUsername",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxAlreadyOpen",
+     "wire": "TxAlreadyOpen",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxWrongDb",
+     "wire": "TxWrongDb",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TxWrongRepo",
+     "wire": "TxWrongRepo",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnknownRepoScope",
+     "wire": "UnknownRepoScope",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "BufferConfigNoEffect",
+     "wire": "BufferConfigNoEffect",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "CursorIdConflict",
+     "wire": "CursorIdConflict",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "UnsupportedQueryVersion",
+     "wire": "UnsupportedQueryVersion",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "TransactionAborted",
+     "wire": "TransactionAborted",
      "shape": "unit",
      "serde": []
     }
@@ -19637,6 +20319,34 @@
      "name": "credential_version",
      "wire": "credential_version",
      "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "ActiveKeysChoice": {
+   "crate": "shamir-query-types",
+   "path": "src/wire/scalars/change_password_secrets.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain unit enum (externally tagged); reachable from DbRequest::ChangePasswordVerify (ChangePasswordSecrets.active_keys)",
+   "serde": [
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
+   ],
+   "variants": [
+    {
+     "name": "KeepActive",
+     "wire": "keep_active",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "RevokeAll",
+     "wire": "revoke_all",
+     "shape": "unit",
      "serde": []
     }
    ]

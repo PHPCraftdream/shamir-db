@@ -15,6 +15,7 @@ use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_types::read::FieldTarget;
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbResult;
+use shamir_storage::rejected_fault::RejectedFault;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::scalar_ref_cmp;
 use shamir_types::record_view::RecordRef;
@@ -30,35 +31,22 @@ pub(super) fn validator_failure_to_db_error(
 ) -> shamir_storage::error::DbError {
     match failure {
         ValidatorFailure::Failed(errors) => {
-            // Numeric-only typed summary (§15 — the SDK renders prose
-            // locally): every entry renders as "repo/[id,…]: code"
-            // (record-level faults omit the path). No de-interning —
-            // codes and raw field ids only.
-            let msg = errors
-                .iter()
-                .map(|e| {
-                    let fault = &e.0;
-                    let mut out = String::new();
-                    if let Some(repo) = fault.repo {
-                        out.push_str(&repo.to_string());
-                        out.push('/');
-                    }
-                    if let Some(path) = &fault.path {
-                        out.push('[');
-                        for (i, seg) in path.segments().iter().enumerate() {
-                            if i > 0 {
-                                out.push(',');
-                            }
-                            out.push_str(&seg.get().to_string());
+            // Numeric only (§15): no names, the SDK renders prose locally.
+            shamir_storage::error::DbError::ValidatorRejected(
+                errors
+                    .into_iter()
+                    .map(|error| {
+                        let fault = error.0;
+                        RejectedFault {
+                            code: fault.code as u64,
+                            repo: fault.repo,
+                            path: fault.path.map_or_else(Vec::new, |path| {
+                                path.segments().iter().map(|id| id.get()).collect()
+                            }),
                         }
-                        out.push_str("]: ");
-                    }
-                    out.push_str(&(fault.code as u64).to_string());
-                    out
-                })
-                .collect::<Vec<_>>()
-                .join("; ");
-            shamir_storage::error::DbError::ValidatorRejected(msg)
+                    })
+                    .collect(),
+            )
         }
         ValidatorFailure::Missing { id } => shamir_storage::error::DbError::ValidatorInvalid(
             format!("validator {} not found in registry (fail-closed)", id),
@@ -489,24 +477,33 @@ impl TableManager {
             let batch = batch_result?;
             for (id, cow) in batch {
                 let record = cow.into_inner()?;
-                let all_match = key_fields.iter().all(|(path, expected)| {
-                    // Stage 3: go through RecordRef::scalar_at + scalar_ref_cmp
-                    // instead of resolve_field + compare_values. The path is
-                    // &[u64]; scalar_at takes &[InternerKey]. Convert on the
-                    // stack (paths are 1-3 segments).
-                    let ipath: smallvec::SmallVec<[InternerKey; 4]> =
-                        path.iter().map(|&id| InternerKey::new(id)).collect();
-                    record
-                        .scalar_at(&ipath)
-                        .and_then(|s| scalar_ref_cmp(s, expected))
-                        == Some(std::cmp::Ordering::Equal)
-                });
+                let all_match = key_fields
+                    .iter()
+                    .all(|(path, expected)| holds_key(&record, path, expected));
                 if all_match {
                     return Ok(Some((id, record)));
                 }
             }
         }
         Ok(None)
+    }
+}
+
+/// Whether `record` holds the upsert key value `expected` at `path`.
+fn holds_key(record: &InnerValue, path: &[u64], expected: &InnerValue) -> bool {
+    // Stage 3: go through RecordRef::scalar_at + scalar_ref_cmp
+    // instead of resolve_field + compare_values. The path is
+    // &[u64]; scalar_at takes &[InternerKey]. Convert on the
+    // stack (paths are 1-3 segments).
+    let ipath: smallvec::SmallVec<[InternerKey; 4]> =
+        path.iter().map(|&id| InternerKey::new(id)).collect();
+    match record.scalar_at(&ipath) {
+        Some(s) => scalar_ref_cmp(s, expected) == Some(std::cmp::Ordering::Equal),
+        // A big integer is no borrowed scalar.
+        None => {
+            matches!(expected, InnerValue::Big(_))
+                && record.materialize_at(&ipath).as_ref() == Some(expected)
+        }
     }
 }
 
@@ -670,6 +667,10 @@ pub(super) fn dval_scalar_to_inner(
         DV::Null => InnerValue::Null,
         DV::Bool(v) => InnerValue::Bool(*v),
         DV::Int(v) => InnerValue::Int(*v),
+        DV::Uint(v) => match QueryValue::from(*v) {
+            QueryValue::Big(big) => InnerValue::Big(big),
+            _ => return Err("an unsigned key field must exceed i64::MAX".to_string()),
+        },
         DV::Float(v) => InnerValue::F64(*v),
         DV::String(v) => InnerValue::Str(v.clone()),
         DV::Binary(v) => InnerValue::Bin(v.clone()),

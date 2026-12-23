@@ -219,6 +219,24 @@ pub(super) fn emit_inst(
             function.instruction(&Instruction::Call(projection));
             store_result(env, function, position)?;
         }
+        InstKind::ScalarCall { name, args, result } => {
+            let helper = env
+                .plan
+                .scalar_call_index
+                .ok_or(EmitError::Internal("missing scalar-call helper"))?;
+            let projection = env
+                .plan
+                .db_projection_indices
+                .iter()
+                .find(|(node, _)| node == result)
+                .map(|(_, index)| *index)
+                .ok_or(EmitError::Internal("missing scalar-call projection"))?;
+            function.instruction(&Instruction::LocalGet(env.local_of(*name)?));
+            function.instruction(&Instruction::LocalGet(env.local_of(*args)?));
+            function.instruction(&Instruction::Call(helper));
+            function.instruction(&Instruction::Call(projection));
+            store_result(env, function, position)?;
+        }
         InstKind::BatchAppend {
             batch,
             alias,
@@ -332,6 +350,17 @@ pub(super) fn emit_inst(
         InstKind::CellLen(value) => {
             function.instruction(&Instruction::LocalGet(env.local_of(*value)?));
             function.instruction(&Instruction::I32Load(mem32(4)));
+            store_result(env, function, position)?;
+        }
+        InstKind::GuestOp { op, args } => {
+            let helper = env
+                .plan
+                .guest_op_index(*op)
+                .ok_or(EmitError::Internal("missing guest helper"))?;
+            for &arg in args {
+                function.instruction(&Instruction::LocalGet(env.local_of(arg)?));
+            }
+            function.instruction(&Instruction::Call(helper));
             store_result(env, function, position)?;
         }
         InstKind::BytesCompare { left, right } => {

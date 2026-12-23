@@ -7,10 +7,9 @@
 //!
 //! The scenario contract's stored functions (`ref_wasm_fn`, `ref_lang_fn`)
 //! are installed out-of-band by the `reference_fixture_install` example,
-//! which the generator runs against the stopped data directory: function
-//! and module artifacts are refused on the network wire, so only the
-//! embedded executor can create them. This helper verifies both functions
-//! exist and behave (`ref_lang_fn(41) == 42`) through the live server.
+//! which the generator runs against the stopped data directory through the
+//! embedded executor. This helper verifies both functions exist and behave
+//! (`ref_lang_fn(41) == 42`) through the live server.
 //!
 //! CLI contract:
 //!
@@ -34,7 +33,7 @@ use zeroize::Zeroizing;
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl::{self, GroupRef};
-use shamir_client::builder::dict::FieldResolver;
+use shamir_client::builder::dict::{Detached, FieldResolver};
 use shamir_client::builder::val::lit;
 use shamir_client::builder::write::{doc, insert};
 use shamir_client::builder::Query;
@@ -43,10 +42,8 @@ use shamir_connect::common::crypto::derive_session_hmac_key;
 use shamir_query_types::admin::{AddGroupMemberOp, ChmodOp, ChownOp, CreateGroupOp};
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::hmac;
-use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::receipts::ListDirectoryReceipt;
 use shamir_query_types::read::{OpSlot, QueryRecord, TypedReplyDto};
-use shamir_query_types::write::DVal;
 use shamir_types::access::principal64;
 use shamir_types::types::value::QueryValue;
 
@@ -332,40 +329,29 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
         rule(ddl::field(["n"]).int().build(scope)),
         rule(ddl::field(["note"]).string().build(scope)),
     ];
-    batch.create_table(
+    batch.create_table_scoped(
         "create-basic",
         ddl::create_table(BASIC_TABLE)
             .repo(REPO)
             .schema(basic_rules.iter().cloned()),
+        scope,
     );
-    batch.create_table(
+    batch.create_table_scoped(
         "create-versioned",
         ddl::create_table(VERSIONED_TABLE)
             .repo(REPO)
             .schema(versioned_rules[..2].iter().cloned()),
+        scope,
     );
-    // `create_table` stores the schema at version 0; each `set_table_schema`
-    // bumps it by one. The compatibility test expects basic >= 1, versioned > 1.
-    batch.set_table_schema(
-        "bump-basic",
-        ddl::set_table_schema(BASIC_TABLE)
-            .repo(REPO)
-            .rules(basic_rules.iter().cloned())
-            .expected_version(0),
-    );
-    batch.set_table_schema(
-        "bump-versioned-1",
-        ddl::set_table_schema(VERSIONED_TABLE)
-            .repo(REPO)
-            .rules(versioned_rules[..2].iter().cloned())
-            .expected_version(0),
-    );
-    batch.set_table_schema(
-        "bump-versioned-2",
+    // `create_table` stores the schema at version 1; `set_table_schema` bumps
+    // it. The compatibility test expects basic >= 1, versioned > 1.
+    batch.set_table_schema_scoped(
+        "bump-versioned",
         ddl::set_table_schema(VERSIONED_TABLE)
             .repo(REPO)
             .rules(versioned_rules.iter().cloned())
             .expected_version(1),
+        scope,
     );
     execute(client, batch, "table DDL").await?;
 
@@ -420,18 +406,21 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
     use ddl::{Metric, Quantization, Tokenizer};
     let mut batch = Batch::new();
     batch.id(3);
+    // The typed index constructors lower here, so declare what they lower through.
+    batch.scope_auto(dict.as_ref());
+    let lowering = Detached(dict.as_ref());
     batch.create_index(
         "idx-hash",
         ddl::create_index("ref_hash_idx", BASIC_TABLE)
             .repo(REPO)
-            .hash(dict.as_ref(), vec![vec!["k".into()]])
+            .hash(&lowering, vec![vec!["k".into()]])
             .map_err(|e| format!("hash index spec invalid: {e}"))?,
     );
     batch.create_index(
         "idx-sorted",
         ddl::create_index("ref_sorted_idx", BASIC_TABLE)
             .repo(REPO)
-            .sorted_index(dict.as_ref(), vec!["n".into()])
+            .sorted_index(&lowering, vec!["n".into()])
             .map_err(|e| format!("sorted index spec invalid: {e}"))?,
     );
     batch.create_index(
@@ -439,7 +428,7 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
         ddl::create_index("ref_vector_idx", BASIC_TABLE)
             .repo(REPO)
             .vector(
-                dict.as_ref(),
+                &lowering,
                 vec!["vec".into()],
                 std::num::NonZeroU32::new(4).expect("dim 4"),
                 Metric::Cosine,
@@ -451,20 +440,18 @@ async fn apply_ddl(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), 
         "idx-fulltext",
         ddl::create_index("ref_fulltext_idx", BASIC_TABLE)
             .repo(REPO)
-            .fts(dict.as_ref(), vec!["k".into()], Tokenizer::Whitespace)
+            .fts(&lowering, vec!["k".into()], Tokenizer::Whitespace)
             .map_err(|e| format!("fts index spec invalid: {e}"))?,
     );
     execute(client, batch, "index DDL").await?;
 
     // ── functions ────────────────────────────────────────────────
-    // `ref_wasm_fn` and `ref_lang_fn` are NOT created here: function and
-    // module artifacts are refused on the network wire (both the client
-    // encoder and the server decoder enforce the artifact refusal), so the
-    // scenario contract's functions are installed in-process by the
+    // `ref_wasm_fn` and `ref_lang_fn` are NOT created here: the scenario
+    // contract's functions are installed in-process by the
     // `reference_fixture_install` example, which the generator runs against
     // the stopped data directory before this helper's server boot. `verify`
-    // below still proves both functions exist and `ref_lang_fn(41) == 42`
-    // through the live server.
+    // below proves both functions exist and `ref_lang_fn(41) == 42` through
+    // the live server.
     Ok(())
 }
 
@@ -713,20 +700,15 @@ async fn verify(client: &Client, dict: &Rc<dyn FieldResolver>) -> Result<(), Str
         .results
         .get(&OpSlot(2))
         .ok_or("verification response missing the call-lang-fn slot")?;
-    let value = called
-        .value
-        .as_ref()
-        .ok_or("ref_lang_fn returned no scalar value")?;
-    // Generic wire decode leaves the value slot unresolved (request-directed
-    // interpretation): resolve it as a call value, as the client does.
-    let got_i64 = match value.clone().resolve(QueryResultValueKind::Call) {
-        Ok(QueryResultValue::Call(DVal::Int(v))) => Some(v),
-        _ => None,
-    };
-    if got_i64 != Some(42) {
-        return Err(format!(
-            "ref_lang_fn(41) returned {value:?}, expected Int(42)"
-        ));
+    // The reply is named by the client: a call result is the single row of
+    // its alias, not a `value`.
+    match called.records.as_slice() {
+        [QueryRecord::Direct(QueryValue::Int(42))] => {}
+        other => {
+            return Err(format!(
+                "ref_lang_fn(41) returned {other:?}, expected Int(42)"
+            ))
+        }
     }
 
     // ── describe: 4 indexes ──────────────────────────────────────

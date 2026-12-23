@@ -1,5 +1,6 @@
 //! Shared helper functions used across admin executor sub-modules.
 
+use super::scope_pin::NameHeld;
 use crate::query::batch::BatchError;
 use crate::query::read::DdlOpState;
 use crate::query::read::{QueryRecord, QueryResult, QueryStats};
@@ -14,6 +15,7 @@ use shamir_query_types::read::receipts::{
 };
 use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_query_types::write::DVal;
+use shamir_types::codecs::basic::to_query_value;
 use shamir_types::types::record_id::RecordId;
 
 /// Kind label and uniqueness of an index2-registry index (DESCRIBE / LIST).
@@ -175,21 +177,13 @@ pub(super) fn system_time_to_unix_millis(time: std::time::SystemTime) -> Result<
         })
 }
 
-/// Serialize any `serde::Serialize` value to `QueryValue` via msgpack round-trip.
-///
-/// Used at call sites where a typed struct (e.g. `BufferConfigDto`,
-/// `ChangelogEvent`, `ResourceRef`) must be embedded in an admin response
-/// `QueryValue` but has no direct `→ QueryValue` conversion. The msgpack
-/// codec is byte-identical to the wire, so this is lossless.
+/// Convert a typed struct (e.g. `BufferConfigDto`, `ChangelogEvent`,
+/// `ResourceRef`) into the `QueryValue` embedded in an admin response or a
+/// catalogue row.
 pub(super) fn to_qv<T: serde::Serialize>(v: &T) -> Result<QueryValue, BatchError> {
-    let bytes = rmp_serde::to_vec_named(v).map_err(|error| BatchError::QueryError {
+    to_query_value(v).map_err(|error| BatchError::QueryError {
         alias: String::new(),
         message: format!("failed to serialize admin response value: {error}"),
-        code: Some("internal_error".to_string()),
-    })?;
-    rmp_serde::from_slice::<QueryValue>(&bytes).map_err(|error| BatchError::QueryError {
-        alias: String::new(),
-        message: format!("failed to decode admin response value: {error}"),
         code: Some("internal_error".to_string()),
     })
 }
@@ -311,19 +305,15 @@ pub(super) fn apply_patch(
     }
 }
 
-/// T3: look up a table's `MvccStore` and apply a retention policy.
-///
-/// `per_table_mvcc` is lazily populated on first `get_table()`, so we
-/// force table instantiation first, then resolve the store by token.
-/// If the table has no MvccStore entry (shouldn't happen for a real
-/// table), the policy is skipped gracefully — the next instantiation
-/// will pick up CurrentOnly (the `MvccStore::new` default).
+/// T3: persist a table's retention policy and apply it to its live
+/// `MvccStore`, both under one write admission.
 pub(super) async fn apply_table_retention(
     shamir: &super::super::shamir_db::ShamirDb,
     db_name: &str,
     repo: &str,
     table: &str,
     policy: crate::engine::repo::MvccRetention,
+    held: &NameHeld,
 ) -> Result<(), BatchError> {
     let err = |msg: String| BatchError::QueryError {
         alias: String::new(),
@@ -341,21 +331,21 @@ pub(super) async fn apply_table_retention(
         .admit()
         .await
         .map_err(|e| err(e.to_string()))?;
-    let _table = repo_instance
+    let manager = repo_instance
         .get_table_admitted(table, &permit)
         .await
         .map_err(|e| err(e.to_string()))?;
-    let token = crate::engine::table::table_token_for(table);
-    if let Some(mvcc) = repo_instance.per_table_mvcc().get_sync(&token) {
-        mvcc.set_retention(policy).map_err(err)?;
-    }
-    Ok(())
+    // Under the permit the name cannot move any more.
+    held.require(Some(repo_instance.clone()), table)?;
+    manager
+        .set_retention_admitted(policy, &permit)
+        .await
+        .map_err(db_error_to_batch)
 }
 
 /// T4-purge: resolve the live `MvccStore` for `(db, repo, table)`.
 ///
-/// Mirrors [`apply_table_retention`]'s lookup but RETURNS the store
-/// (needed so the caller can read its clock and run the purge). Forces
+/// Returns the store so the caller can read its clock and run the purge. Forces
 /// table instantiation first (`per_table_mvcc` is lazily populated on
 /// first `get_table`). Errors clearly on unknown db / repo / table or
 /// a table with no MvccStore entry.

@@ -11,6 +11,7 @@ import type {
   AddAuthKeyOp,
   AuthKeyAddOptions,
   AuthKeyAlgorithm,
+  AuthKeyEnrollmentChallenge,
   AuthKeyEnrollmentOptions,
   AuthKeyListOptions,
   AuthKeyRevokeOptions,
@@ -25,6 +26,15 @@ import {
   MAX_AUTH_KEY_KID_BYTES,
   MAX_AUTH_KEY_LABEL_BYTES,
 } from './model.js';
+import {
+  AUTH_KEY_ENROLL_V1,
+  AUTH_KEY_FINGERPRINT_V1,
+  Transcript,
+  concatBytes,
+  utf8,
+} from '../../../../session-wire/transcript.js';
+import { normalizeUsername } from '../../../protocol/scram.js';
+import type { Platform } from '../../../support/platform.js';
 
 const encoder = new TextEncoder();
 
@@ -106,7 +116,7 @@ export function listAuthKeys(options?: AuthKeyListOptions): ListAuthKeysOp {
   return { op: 'list_auth_keys', for_user: forUserOf(opts) };
 }
 
-/** Begin enrollment: server issues a challenge to be signed (DbRequest id 29). */
+/** Begin enrollment: the server issues a challenge (DbRequest id 29). */
 export function beginAuthKeyEnrollment(
   publicKey: Uint8Array,
   label: string,
@@ -122,7 +132,43 @@ export function beginAuthKeyEnrollment(
   };
 }
 
-/** Complete enrollment with the challenge signature (DbRequest id 30). */
+/**
+ * The bytes a new key signs to complete an enrollment (mirrors Rust
+ * `build_auth_key_enrollment_transcript`): domain tag, server identity pin,
+ * account, key fingerprint, challenge id, nonce, expiry. `serverPublicKey`
+ * MUST come from the authenticated session, never from a reply. Refuses a
+ * nonce that is not 32 bytes: a server cannot get an arbitrary message signed.
+ */
+export function buildAuthKeyEnrollmentTranscript(
+  platform: Pick<Platform, 'sha256'>,
+  serverPublicKey: Uint8Array,
+  account: string | undefined,
+  publicKey: Uint8Array,
+  challenge: AuthKeyEnrollmentChallenge,
+): Uint8Array {
+  if (account === undefined) {
+    throw new TypeError('this session has no account name: pass forUser');
+  }
+  assertEd25519PublicKey(publicKey);
+  if (serverPublicKey.length !== 32) {
+    throw new RangeError('server public key must be exactly 32 bytes');
+  }
+  if (challenge.nonce.length !== 32) {
+    throw new RangeError(`enrollment challenge nonce must be exactly 32 bytes, got ${challenge.nonce.length}`);
+  }
+  const fingerprint = platform.sha256(concatBytes([utf8(AUTH_KEY_FINGERPRINT_V1), publicKey]));
+  return new Transcript(AUTH_KEY_ENROLL_V1)
+    .bytes(platform.sha256(serverPublicKey))
+    // The server signs over the normalised account name.
+    .bytes(utf8(normalizeUsername(account)))
+    .bytes(fingerprint)
+    .bytes(utf8(challenge.challenge_id))
+    .bytes(challenge.nonce)
+    .u64(challenge.expires_at_ns)
+    .finish();
+}
+
+/** Complete enrollment with the signature over the enrollment transcript (DbRequest id 30). */
 export function addAuthKey(
   challengeId: string,
   publicKey: Uint8Array,

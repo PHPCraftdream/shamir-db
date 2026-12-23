@@ -5,8 +5,9 @@ use std::sync::Arc;
 use shamir_query_types::batch::tree_visitor::BatchTreeVisitor;
 use shamir_query_types::batch::{BatchOp, ExecPolicy};
 use shamir_tx::CancelHandle;
+use shamir_types::core::own_frame::on_heap;
 
-use crate::access::Actor;
+use crate::access::{Action, Actor, ResourcePath};
 use crate::query::batch::{execute_batch, BatchError, BatchRequest, BatchResponse};
 use crate::shamir_db::ports::RepoAdminObserver;
 
@@ -15,13 +16,13 @@ use super::admin_dispatch::ShamirAdminExecutor;
 use super::db_tx::tx_read_quarantine_refusal_for_request;
 use super::function_invoker::ShamirFunctionInvoker;
 use super::quarantine_cache::QuarantineSnapshot;
+use super::scope_pin::{NamePins, PinnedRepos};
 use super::table_resolver::DbTableResolver;
 
 /// Per-request admin execution options (S8): the server-owned resource
-/// policy, the optional repo-durability observer, the optional cancellation
-/// handle and the immutable admin reply-codec selection travel as ONE small
-/// immutable value, so the network entry points stay within the argument
-/// budget; the embedded chain builds it with the Named codec.
+/// policy, the optional repo-durability observer and the optional cancellation
+/// handle travel as ONE small immutable value, so the network entry points
+/// stay within the argument budget.
 pub struct AdminExecOptions {
     /// The server-owned resource policy.
     pub policy: ExecPolicy,
@@ -29,10 +30,6 @@ pub struct AdminExecOptions {
     pub repo_admin_observer: Option<Arc<dyn RepoAdminObserver>>,
     /// Disconnect/cancellation handle.
     pub cancel: Option<Arc<CancelHandle>>,
-    /// The immutable admin reply-codec selection (Named is the historical
-    /// byte-for-byte behaviour; Numeric makes ONLY the authorized
-    /// `replication_status` arm emit the typed reply-record ID 8).
-    pub admin_codec: crate::AdminReplyCodec,
 }
 
 impl ShamirDb {
@@ -89,22 +86,20 @@ impl ShamirDb {
         policy: ExecPolicy,
         repo_admin_observer: Option<std::sync::Arc<dyn RepoAdminObserver>>,
     ) -> Result<BatchResponse, BatchError> {
-        Box::pin(self.execute_with_policy_and_repo_observer_and_cancel(
-            actor,
-            db_name,
-            request,
-            policy,
-            repo_admin_observer,
-            None,
-        ))
+        on_heap(|| {
+            self.execute_with_policy_and_repo_observer_and_cancel(
+                actor,
+                db_name,
+                request,
+                policy,
+                repo_admin_observer,
+                None,
+            )
+        })
         .await
     }
 
     /// Execute with a resource policy, optional observer and optional cancellation.
-    ///
-    /// Public embedded default: the admin reply codec stays [`AdminReplyCodec::Named`] —
-    /// the historical Direct-record behaviour, byte-for-byte. The numeric
-    /// (reply-record ID 8) selection rides the `*_and_codec` entry below.
     pub async fn execute_with_policy_and_repo_observer_and_cancel(
         &self,
         actor: Actor,
@@ -118,20 +113,11 @@ impl ShamirDb {
             policy,
             repo_admin_observer,
             cancel,
-            admin_codec: crate::AdminReplyCodec::Named,
         };
-        // Box::pin keeps this rarely-taken delegation out of the caller's
-        // future (Round-12 Windows stack discipline, unchanged shape).
-        Box::pin(self.execute_with_admin_options(actor, db_name, request, options)).await
+        on_heap(|| self.execute_with_admin_options(actor, db_name, request, options)).await
     }
 
-    /// Execute with the ADDITIVE admin reply-codec selection (S8, network
-    /// entry): the per-request [`AdminExecOptions`] carry the policy, the
-    /// observer, the cancellation handle and the immutable
-    /// [`AdminReplyCodec`]. `Named` (the default of every other entry
-    /// point) is byte-identical to the historical behaviour; `Numeric`
-    /// makes ONLY the authorized `replication_status` arm emit the typed
-    /// reply-record ID 8.
+    /// Execute with per-request [`AdminExecOptions`] (the network entry).
     pub async fn execute_with_admin_options(
         &self,
         actor: Actor,
@@ -139,8 +125,13 @@ impl ShamirDb {
         request: &BatchRequest,
         options: AdminExecOptions,
     ) -> Result<BatchResponse, BatchError> {
+        // The declared dictionaries are checked and pinned before anything
+        // else runs: every later resolution stays on these instances.
+        let pinned = PinnedRepos::bind(self.get_db(db_name).as_ref(), &request.scopes)?;
+        let names = NamePins::new(self, &actor, db_name, &pinned, request);
+        let observe = |path: &ResourcePath, action: Action| names.capture(path, action);
         let auth = self
-            .authorize_batch(request, actor, db_name)
+            .authorize_batch_observed(request, actor, db_name, &observe)
             .await?
             .with_policy(options.policy)
             .with_cancel_handle(options.cancel);
@@ -184,30 +175,24 @@ impl ShamirDb {
         let resolver = DbTableResolver {
             db: db.clone(),
             validators: self.validators().clone(),
+            pinned: pinned.clone(),
+            names,
         };
         let admin = ShamirAdminExecutor {
             shamir: self.clone(),
             db_name: db_name.to_string(),
             actor: auth.actor().clone(),
             repo_admin_observer: options.repo_admin_observer,
+            pinned: pinned.clone(),
         };
 
         let invoker = ShamirFunctionInvoker {
             shamir: self.clone(),
             db_name: db_name.to_string(),
+            pinned,
         };
-        let response = match options.admin_codec {
-            crate::AdminReplyCodec::Named => {
-                execute_batch(auth, &resolver, Some(&admin), Some(&invoker)).await?
-            }
-            crate::AdminReplyCodec::Numeric => {
-                let wrapped = super::admin_replication::StatusCodecAdminExecutor::new(
-                    admin,
-                    options.admin_codec,
-                );
-                execute_batch(auth, &resolver, Some(&wrapped), Some(&invoker)).await?
-            }
-        };
+        let response =
+            on_heap(|| execute_batch(auth, &resolver, Some(&admin), Some(&invoker))).await?;
 
         Ok(response)
     }

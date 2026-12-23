@@ -241,12 +241,14 @@ fn typed_changes_since_reply_roundtrips_u64_max_and_binary_changes() {
             timestamp_ns: u64::MAX - 2,
             changes: vec![
                 ChangesSinceRecordChange {
+                    incarnation: None,
                     table: "items".to_string(),
                     key: vec![0, 1, 2, 255],
                     op: ChangeOpKind::Put,
                     value: Some(vec![9, 0, 8, 255]),
                 },
                 ChangesSinceRecordChange {
+                    incarnation: None,
                     table: "items".to_string(),
                     key: vec![4, 5],
                     op: ChangeOpKind::Delete,

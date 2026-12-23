@@ -9,6 +9,7 @@
  */
 
 import { DictionaryFieldError } from '../../../../dictionary/dictionary-cache.js';
+import { shapeReadQuery } from '../../../../dictionary/numeric/select-slots.js';
 import { WireStrictError } from '../../../primitives/errors.js';
 import type { RootStructField } from '../../../root/common.js';
 import {
@@ -229,9 +230,10 @@ function lowerTaggedFieldPath(
   }
   const rowWithPathField: ExtEnumVariantRow = {
     ...row,
+    // A select `alias` is the numeric output slot, not the generated `string`.
     fields: row.fields.map((field) => field.wire === 'path'
       ? { ...field, type: BRIDGE_FIELD_TARGET }
-      : field),
+      : field.wire === 'alias' && typeof value['alias'] !== 'string' ? { ...field, type: 'u64' } : field),
   };
   return lowerVariantMembers(type, rowWithPathField, value, ctx, lower, [tag]);
 }
@@ -297,6 +299,29 @@ const FIELD_RULE_KEYS: ReadonlySet<string> = new Set([
   'compare', 'foreign_key', 'unique', 'auto_now', 'auto_now_add',
 ]);
 
+/** A literal `DVal` (`one_of`): a map in it is keyed by field ids at every depth. */
+function lowerLiteral(value: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
+  if (Array.isArray(value)) return value.map((item) => lowerLiteral(item, ctx, lower));
+  if (!isPlainRecord(value)) return lower('DVal', value, ctx);
+  // A Date, Map or Set has no own keys: it would be stored as an empty map.
+  if (Object.prototype.toString.call(value) !== '[object Object]') {
+    shapeError('FieldRuleDto.one_of takes plain objects only');
+  }
+  const names = Object.keys(value);
+  const dictionary = activeDictionary(ctx);
+  if (dictionary === undefined) {
+    if (ctx.dictionary !== undefined || (ctx.dictionaries !== undefined && ctx.dictionaries.size > 0)) {
+      throw new DictionaryFieldError(names[0] ?? '');
+    }
+    // The harness lowering has no dictionary: the encoder refuses the names.
+    return lower('DVal', value, ctx);
+  }
+  const ids = resolveFieldNames(dictionary, names);
+  return {
+    entries: names.map((name, index) => ({ key: ids[index]!, value: lowerLiteral(value[name], ctx, lower) })),
+  };
+}
+
 function lowerFieldRuleDto(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('FieldRuleDto: named-form value must be an object');
   const out: Record<string, unknown> = {};
@@ -306,6 +331,10 @@ function lowerFieldRuleDto(value: unknown, ctx: BridgeContext, lower: LowerFn): 
     switch (key) {
       case 'path':
         out[key] = lowerIdPathValue(raw, ctx, 'FieldRuleDto.path', false);
+        break;
+      case 'min':
+      case 'max':
+        out[key] = raw === null ? null : lower('NumDto', raw, ctx);
         break;
       case 'compare':
         out[key] = raw === null ? null : lower('CompareDto', raw, ctx);
@@ -319,7 +348,7 @@ function lowerFieldRuleDto(value: unknown, ctx: BridgeContext, lower: LowerFn): 
       case 'one_of':
         if (raw === null) out[key] = null;
         else if (!Array.isArray(raw)) shapeError('FieldRuleDto.one_of requires an array of DVal literals');
-        else out[key] = raw.map((item) => lower('DVal', item, ctx));
+        else out[key] = raw.map((item) => lowerLiteral(item, ctx, lower));
         break;
       default:
         out[key] = raw;
@@ -338,7 +367,8 @@ function lowerReadQuery(value: unknown, ctx: BridgeContext, lower: LowerFn): unk
     else if (Array.isArray(from) && typeof from[0] === 'string') repo = from[0];
     else if (isPlainRecord(from) && typeof from['repo'] === 'string') repo = from['repo'];
   }
-  return lowerStructValue('ReadQuery', table, value, withRepository(ctx, repo), lower);
+  const shaped = isPlainRecord(value) ? shapeReadQuery(value).query : value;
+  return lowerStructValue('ReadQuery', table, shaped, withRepository(ctx, repo), lower);
 }
 
 function lowerCallOp(value: unknown, ctx: BridgeContext, lower: LowerFn): unknown {

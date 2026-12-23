@@ -150,8 +150,9 @@ describe('runHandshake with the tls_exporter binding', () => {
       tlsExporterBinding(0x01, new Uint8Array(32).fill(9)),
     );
     await new Promise((r) => setTimeout(r, 0));
-    const init = decode(socket.sent[0].subarray(4)) as { binding_mode: number };
-    expect(init.binding_mode).toBe(0x01);
+    // auth_init is a positional 4-element array; binding_mode is index 2.
+    const init = decode(socket.sent[0].subarray(4)) as unknown[];
+    expect(init[2]).toBe(0x01);
     socket.simulateClose(new Error('stop'));
     await expect(handshake).rejects.toThrow();
   });

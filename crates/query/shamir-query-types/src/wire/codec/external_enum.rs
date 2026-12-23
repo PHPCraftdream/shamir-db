@@ -1,12 +1,11 @@
 pub const EXTERNAL_ENUM_INVALID_IDENTIFIER: &str = "EXTERNAL_ENUM_INVALID_IDENTIFIER";
 pub const EXTERNAL_ENUM_MULTIPLE_ENTRIES: &str = "EXTERNAL_ENUM_MULTIPLE_ENTRIES";
 pub const EXTERNAL_ENUM_INVALID_SHAPE: &str = "EXTERNAL_ENUM_INVALID_SHAPE";
-pub const EXTERNAL_ENUM_OUTSIDE_WIRE_MODE: &str = "EXTERNAL_ENUM_OUTSIDE_WIRE_MODE";
 
-/// Declares a wire-only externally tagged mirror of an existing internally tagged source enum.
+/// Declares a numeric externally tagged mirror of an existing source enum.
 ///
-/// The generated traits consume the serializer and deserializer passed to them. They must be
-/// reached through `wire_encode` and `wire_decode` when processing wire bytes.
+/// The generated traits consume the serializer and deserializer passed to them. Wire bytes are
+/// processed through `wire_encode` and `wire_decode`, which add strict identifier checks.
 #[macro_export]
 macro_rules! external_enum {
     ($source:ident => $wire:ident { $($variant:ident = $id:literal $(($payload:ty))?),+ $(,)? }) => {
@@ -33,11 +32,6 @@ macro_rules! external_enum {
 
         impl serde::Serialize for $wire {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                if !$crate::wire::codec::is_wire_mode() {
-                    return Err(serde::ser::Error::custom(
-                        $crate::wire::codec::external_enum::EXTERNAL_ENUM_OUTSIDE_WIRE_MODE,
-                    ));
-                }
                 match self {
                     $( $wire::$variant $( ( $crate::external_enum!(@bind payload, $payload) ) )?
                         => $crate::external_enum!(@serialize serializer, $id, payload $(, $payload)?), )+
@@ -47,11 +41,6 @@ macro_rules! external_enum {
 
         impl<'de> serde::Deserialize<'de> for $wire {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                if !$crate::wire::codec::is_wire_mode() {
-                    return Err(serde::de::Error::custom(
-                        $crate::wire::codec::external_enum::EXTERNAL_ENUM_OUTSIDE_WIRE_MODE,
-                    ));
-                }
                 struct IdSeed;
                 impl<'de> serde::de::DeserializeSeed<'de> for IdSeed {
                     type Value = u64;

@@ -13,7 +13,7 @@ use shamir_types::types::record_id::RecordId;
 /// reference or by move, so dropping `Copy` has no ripple beyond the derive
 /// list itself.
 #[derive(Debug, Clone, WireCodec)]
-#[serde(remote = "Self", tag = "mode", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 #[wire_codec(crate = "crate")]
 #[derive(Default)]
 pub enum Pagination {
@@ -41,9 +41,6 @@ pub enum Pagination {
     /// [`Pagination::resolve`]; use [`Pagination::keyset`] to inspect the seek
     /// tuple. The planner consumes `keyset()` in a downstream task.
     ///
-    /// Wire tag is `"After"` (PascalCase) — consistent with the sibling
-    /// `LimitOffset` / `Page` / `None` variants, which use the default
-    /// serde-variant-name tag (no rename).
     After {
         /// Ordered seek tuple (one literal DVal per ORDER BY column).
         #[serde(with = "pagination_key")]

@@ -48,6 +48,11 @@ pub struct RepoWriteDomain {
     /// proceed. 0 = no reservation.
     reserved_token: AtomicU64,
     dictionary_incarnation: arc_swap::ArcSwapOption<DictionaryIncarnation>,
+    /// Signalled when this instance stops being the one under its name; the
+    /// value says whether another instance took the name.
+    replaced: tokio::sync::watch::Sender<bool>,
+    /// Signalled when a table leaves its name in this instance.
+    tables_removed: tokio::sync::watch::Sender<()>,
     #[cfg(any(test, feature = "test-util"))]
     contended_admission: arc_swap::ArcSwapOption<Notify>,
 }
@@ -129,6 +134,8 @@ impl RepoWriteDomain {
             mutex: Arc::new(tokio::sync::Mutex::new(())),
             reserved_token: AtomicU64::new(0),
             dictionary_incarnation: arc_swap::ArcSwapOption::empty(),
+            replaced: tokio::sync::watch::Sender::new(false),
+            tables_removed: tokio::sync::watch::Sender::new(()),
             #[cfg(any(test, feature = "test-util"))]
             contended_admission: arc_swap::ArcSwapOption::empty(),
         })
@@ -157,6 +164,44 @@ impl RepoWriteDomain {
         self.dictionary_incarnation
             .store(Some(Arc::new(DictionaryIncarnation { identity, token })));
         Ok(token)
+    }
+
+    /// The live dictionary token, from memory. `None`: no caller can hold a
+    /// valid token for this instance.
+    pub fn current_dictionary_incarnation(&self) -> Option<[u8; 16]> {
+        let current = self.dictionary_incarnation.load();
+        current.as_ref().map(|current| current.token)
+    }
+
+    /// Retire the token after the durable repository identity changed.
+    pub fn forget_dictionary_incarnation(&self) {
+        self.dictionary_incarnation.store(None);
+    }
+
+    /// The registry put another instance under this name.
+    pub fn announce_replaced(&self) {
+        self.replaced.send_replace(true);
+    }
+
+    /// The registry dropped or renamed this instance: the name leads nowhere.
+    pub fn announce_removed(&self) {
+        self.replaced.send_replace(false);
+    }
+
+    /// Changes once the instance is announced as removed (`false`) or replaced
+    /// (`true`).
+    pub fn replacement_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.replaced.subscribe()
+    }
+
+    /// A table was dropped or renamed away; the catalogue no longer has it.
+    pub fn announce_table_removed(&self) {
+        self.tables_removed.send_replace(());
+    }
+
+    /// Changes each time a table is announced as removed.
+    pub fn table_removal_watch(&self) -> tokio::sync::watch::Receiver<()> {
+        self.tables_removed.subscribe()
     }
 
     /// Admit an ordinary repository write.

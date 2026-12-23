@@ -418,8 +418,8 @@ fn signed_chmod_over_the_wire_is_accepted_and_a_wrong_tag_is_refused() {
     });
 
     assert_eq!(
-        wrong_code, "access_denied",
-        "a placeholder tag must be refused by the server's HMAC gate (folded to the AccessDenied wire fault)"
+        wrong_code, "hmac_mismatch",
+        "a placeholder tag must be refused by the server's HMAC gate"
     );
     // The unknown target fails while the mode is applied: the engine's
     // `set_resource_meta` reports an alias-less `NotFound` QueryError, which
@@ -593,24 +593,24 @@ fn signed_chown_and_chgrp_are_required_and_unknown_targets_are_refused() {
 
     let (chown_missing, chown_wrong, chown_unknown, chgrp_missing, chgrp_wrong) = codes;
     assert_eq!(
-        chown_missing, "access_denied",
-        "a chown without a tag must be refused by the server (folded to the AccessDenied wire fault)"
+        chown_missing, "hmac_required",
+        "a chown without a tag must be refused by the server"
     );
     assert_eq!(
-        chown_wrong, "access_denied",
-        "a wrongly tagged chown must be refused by the server (folded to the AccessDenied wire fault)"
+        chown_wrong, "hmac_mismatch",
+        "a wrongly tagged chown must be refused by the server"
     );
     assert_eq!(
         chown_unknown, "invalid_request",
         "a signed chown for an unknown target must be refused by the server"
     );
     assert_eq!(
-        chgrp_missing, "access_denied",
-        "a chgrp without a tag must be refused by the server (folded to the AccessDenied wire fault)"
+        chgrp_missing, "hmac_required",
+        "a chgrp without a tag must be refused by the server"
     );
     assert_eq!(
-        chgrp_wrong, "access_denied",
-        "a wrongly tagged chgrp must be refused by the server (folded to the AccessDenied wire fault)"
+        chgrp_wrong, "hmac_mismatch",
+        "a wrongly tagged chgrp must be refused by the server"
     );
 
     // The two accepted requests applied (owner and group are the signed
@@ -698,13 +698,13 @@ async fn execute_code(client: &Client, request: shamir_query_types::batch::Batch
 /// the server message nor any handshake text is carried onward.
 fn client_error_code(error: &shamir_client::ClientError) -> String {
     match error {
-        Wire::Db { code, .. } | Wire::Server { code } => code.clone(),
+        Wire::Db { code, .. } | Wire::Server { code, .. } => code.clone(),
         Wire::Io(_) => String::from("io"),
         Wire::Tls { .. } => String::from("tls"),
         Wire::Transport { .. } => String::from("transport"),
         Wire::Handshake { .. } => String::from("handshake"),
         Wire::Protocol(_) => String::from("protocol"),
-        Wire::IdentityRotationPending { .. } => String::from("identity_rotation_pending"),
+        Wire::ServerIdentityChanged(_) => String::from("server_identity_changed"),
         Wire::TransactionOutcome(_) => String::from("transaction_outcome"),
         Wire::AsOfVisibilityTimeout { .. } => String::from("as_of_visibility_timeout"),
         Wire::AsOfFutureVersion { .. } => String::from("as_of_future_version"),
@@ -720,9 +720,16 @@ fn client_error_code(error: &shamir_client::ClientError) -> String {
         Wire::Encode(_) => String::from("encode"),
         Wire::Decode(_) => String::from("decode"),
         Wire::InvalidUsername(_) => String::from("invalid_username"),
-        Wire::ConnectionClosed(_) => String::from("connection_closed"),
+        Wire::ConnectionClosed(_, _) => String::from("connection_closed"),
         Wire::ConnectTimeout(_) => String::from("connect_timeout"),
-        Wire::RequestTimeout(_) => String::from("request_timeout"),
+        Wire::RequestTimeout(_, _) => String::from("request_timeout"),
         Wire::HandshakeTimeout(..) => String::from("handshake_timeout"),
+        Wire::PrimaryLoginRequired => String::from("primary_login_required"),
+        Wire::InvalidCredential(_) => String::from("invalid_credential"),
+        Wire::InvalidPassword(_) => String::from("invalid_password"),
+        Wire::UnknownServer { .. } => String::from("unknown_server"),
+        Wire::RestStatus { .. } => String::from("rest_status"),
+        Wire::RestOutcomeUnknown { .. } => String::from("rest_outcome_unknown"),
+        Wire::RestNotSent { .. } => String::from("rest_not_sent"),
     }
 }

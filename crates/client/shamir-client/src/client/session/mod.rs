@@ -7,8 +7,19 @@ mod entry_ws;
 pub(crate) mod mux;
 mod options;
 
+#[cfg(test)]
+mod tests;
+
 pub use client::Client;
 pub use options::{
-    bound_until, resolve_host, BrowserResumeOptions, BrowserWsOptions, ConnectLocalOptions,
-    ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
+    batch_deadline, bound_until, effective_timeout, is_long_operation, request_deadline,
+    resolve_host, BrowserWsOptions, ConnectLocalOptions, ConnectOptions, KeyConnectOptions,
+    KeyLocalOptions, ReconnectLocalOptions, ReconnectOptions, DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
+};
+
+#[cfg(test)]
+pub(crate) use client::{
+    test_holder_verifier, TEST_CONNECTION_NONCE, TEST_GENERATION, TEST_GENERATION_NONCE,
+    TEST_HANDLE, TEST_HOLDER_KEY, TEST_INTERNAL_IDENTITY,
 };

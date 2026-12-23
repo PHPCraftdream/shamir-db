@@ -146,6 +146,12 @@ pub(crate) struct PersistedUser {
     /// decode as false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) credentials_quarantined: bool,
+    /// The password was set by a password change or a quarantine release,
+    /// not by account creation. Once set it stays; it ends the one chance of
+    /// a bootstrap-token session to choose a password, and keeps a token
+    /// rotation from replacing a chosen one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) password_chosen: bool,
 }
 
 fn is_zero_u64(value: &u64) -> bool {
@@ -175,6 +181,7 @@ impl PersistedUser {
             credential_epoch: 0,
             password_login_disabled: false,
             credentials_quarantined: false,
+            password_chosen: false,
         }
     }
 
@@ -207,7 +214,16 @@ impl PersistedUser {
             credential_epoch: 0,
             password_login_disabled: false,
             credentials_quarantined: false,
+            password_chosen: false,
         })
+    }
+
+    /// Overwrite the SCRAM verifier and nothing else.
+    pub(crate) fn set_verifier(&mut self, verifier: &UserRecord) {
+        self.salt = verifier.salt.to_vec();
+        self.stored_key = verifier.stored_key.0.to_vec();
+        self.server_key = verifier.server_key.as_slice().to_vec();
+        self.kdf_params = (&verifier.kdf_params).into();
     }
 
     pub(crate) fn to_record(&self) -> Option<UserRecord> {

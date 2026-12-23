@@ -33,7 +33,7 @@
 //! bulk path (the cascade machinery is triggered by the DELETE through
 //! `execute_batch`, which is what's measured).
 //!
-//! Run: `CARGO_TARGET_DIR=D:\dev\rust\.cargo-target-bench cargo bench -p
+//! Run: `CARGO_TARGET_DIR=../.cargo-target-bench cargo bench -p
 //! shamir-engine --bench fk_cascade_index`
 
 use std::sync::Arc;

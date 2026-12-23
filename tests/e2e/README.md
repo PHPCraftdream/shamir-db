@@ -59,19 +59,20 @@ What it does:
 1. Creates a tempdir + a minimal `server.ktav` config (TCP+TLS, fast Argon2id).
 2. Spawns `shamir-server` with `--bootstrap-password admin` against the tempdir.
 3. Waits for the listener to bind (parses tracing log line).
-4. Connects via `ShamirClient.connect(...)` — full SCRAM handshake,
-   TOFU pin capture.
-5. Exercises: `ping` → `create_db` → `create_repo` + `create_table` →
-   `set` + `from` (single batch).
-6. Closes the client, kills the server, cleans the tempdir.
+4. Runs every `tests/*.test.js` in its own process, each with its own
+   `ShamirClient.connect(...)` — full SCRAM handshake, TOFU pin capture.
+   A file that ends its process or hangs counts as a failure; the files
+   after it still run and the summary is printed.
+5. Kills the server, cleans the tempdir.
 
 ## What this proves
 
 - The native binding loads on the host platform.
 - The Rust SDK's TLS+SCRAM handshake interoperates with a real server
   binary (not just an in-process `ServerLauncher` test).
-- BatchRequest/BatchResponse round-trip cleanly across the napi/JS
-  boundary (MessagePack encoding).
+- Batches round-trip across the napi/JS boundary as numeric wire bytes;
+  the wrapper turns field names into ids and back with
+  `@shamir/client/numeric`.
 - The release-mode server is functional end-to-end.
 
 For pure-Rust integration tests (in-process `ServerLauncher`, no
@@ -91,9 +92,9 @@ listeners on ephemeral loopback ports (`addr: 127.0.0.1:0`):
 
 It proves every surviving connection variant of the napi binding:
 `connectWs`, `connectPlain` (and its non-loopback refusal), `connectLocal`,
-`connectWsBrowser` (and its Origin refusals), and the resumption family
-`resume` / `resumeWs` / `resumeWsBrowser` / `resumePlain` / `resumeLocal`
-(including anti-downgrade and forged-ticket refusals). It also checks that
+`connectWsBrowser` (and its Origin refusals), and the reconnect family
+`reconnect` / `reconnectWs` / `reconnectPlain` / `reconnectLocal` (including
+the refusal of a different channel binding). It also checks that
 the retired token exports (`ShamirTokenHttpClient`, `login`,
 `connectTokenWs`, `createApiToken`) are not exposed. The server is started
 by the first test and stopped by the last one.

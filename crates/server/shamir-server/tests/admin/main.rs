@@ -10,6 +10,8 @@ mod backup_restore_e2e;
 mod bootstrap_token_lifecycle_e2e;
 #[path = "identity/change_password_e2e.rs"]
 mod change_password_e2e;
+#[path = "identity/change_password_keys_e2e.rs"]
+mod change_password_keys_e2e;
 #[path = "../common/mod.rs"]
 mod common;
 #[path = "ops/config.rs"]
@@ -28,6 +30,8 @@ mod migration_api_gating;
 mod permission_e2e;
 #[path = "shell/mod.rs"]
 pub(crate) mod shell_tests;
+#[path = "ops/superuser_recovery_e2e.rs"]
+mod superuser_recovery_e2e;
 #[path = "identity/user_admin_port_wire.rs"]
 mod user_admin_port_wire;
 

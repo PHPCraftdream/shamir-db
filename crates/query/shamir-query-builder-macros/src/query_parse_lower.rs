@@ -83,10 +83,26 @@ impl QueryMacro {
 
         // -- select --
         if !self.select_items.is_empty() {
+            // One `as` turns the whole list into named/unnamed items: the
+            // array holds one type.
+            let aliased = self
+                .select_items
+                .iter()
+                .any(|item| alias_of(item).is_some());
             let items: Vec<TokenStream2> = self
                 .select_items
                 .iter()
-                .map(|item| lower_select_item(item, root))
+                .map(|item| {
+                    let lowered = lower_select_item(item, root)?;
+                    Ok(match alias_of(item) {
+                        Some(alias) => {
+                            let label = ident_literal(alias);
+                            quote! { #root::select::named(#label, #lowered) }
+                        }
+                        None if aliased => quote! { #root::select::unnamed(#lowered) },
+                        None => lowered,
+                    })
+                })
                 .collect::<syn::Result<Vec<_>>>()?;
             chain = quote! { #chain.select([#( #items ),*]) };
         }
@@ -354,39 +370,40 @@ fn unraw(ident: &Ident) -> String {
     value.strip_prefix("r#").unwrap_or(&value).to_owned()
 }
 
+/// The declared `as` label of one select item.
+fn alias_of(item: &SelectItemAst) -> Option<&syn::Ident> {
+    match item {
+        SelectItemAst::All => None,
+        SelectItemAst::Field { alias, .. } | SelectItemAst::CountAll { alias } => alias.as_ref(),
+        SelectItemAst::BuiltinAgg { alias, .. }
+        | SelectItemAst::AggFn { alias, .. }
+        | SelectItemAst::Func { alias, .. } => Some(alias),
+    }
+}
+
+/// Lower one item without its label; [`alias_of`] carries that one.
 fn lower_select_item(item: &SelectItemAst, root: &TokenStream2) -> syn::Result<TokenStream2> {
     match item {
         SelectItemAst::All => Ok(quote! {
             #root::select::all()
         }),
 
-        SelectItemAst::Field { segments, alias } => {
+        SelectItemAst::Field { segments, .. } => {
             let field = segments_to_field_path(segments);
-            // FK1 row 6: aliases are numeric output slots (= declaration
-            // ordinal, re-assigned by the query builder); the textual `as`
-            // label is presentation-only and stays client-side.
-            match alias {
-                Some(_) => Ok(quote! {
-                    #root::select::field(&__q_scope, #field)?
-                }),
-                None => Ok(quote! {
-                    #root::select::field(&__q_scope, #field)?
-                }),
-            }
-        }
-
-        SelectItemAst::CountAll { alias } => {
-            // Slot re-assigned to the declaration ordinal by the builder.
-            let _ = alias;
             Ok(quote! {
-                #root::select::count_all(0)
+                #root::select::field(&__q_scope, #field)?
             })
         }
+
+        // Slot re-assigned to the declaration ordinal by the builder.
+        SelectItemAst::CountAll { .. } => Ok(quote! {
+            #root::select::count_all(0)
+        }),
 
         SelectItemAst::BuiltinAgg {
             func,
             field_segments,
-            alias: _,
+            ..
         } => {
             let field = segments_to_field_path(field_segments);
             let func_ident = syn::Ident::new(func, proc_macro2::Span::call_site());
@@ -398,7 +415,7 @@ fn lower_select_item(item: &SelectItemAst, root: &TokenStream2) -> syn::Result<T
         SelectItemAst::AggFn {
             name,
             field_segments,
-            alias: _,
+            ..
         } => {
             let field = segments_to_field_path(field_segments);
             Ok(quote! {
@@ -406,12 +423,9 @@ fn lower_select_item(item: &SelectItemAst, root: &TokenStream2) -> syn::Result<T
             })
         }
 
-        SelectItemAst::Func { name, args, alias } => {
-            let _ = alias;
-            Ok(quote! {
-                #root::select::func(#name, #args, 0)
-            })
-        }
+        SelectItemAst::Func { name, args, .. } => Ok(quote! {
+            #root::select::func(#name, #args, 0)
+        }),
     }
 }
 

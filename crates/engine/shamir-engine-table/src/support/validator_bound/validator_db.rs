@@ -45,6 +45,7 @@ use shamir_query_types::TableRef;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_tx::staging_store::StagedKind;
 use shamir_types::record_view::{RecordRef, RecordView, ScalarRef};
+use shamir_types::types::numeric_key::numeric_eq_values;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -212,19 +213,31 @@ fn record_field_matches_by_id(
     let path = std::slice::from_ref(field_id);
     // Try zero-copy RecordView lens first.
     if let Ok(view) = RecordView::new(record_bytes) {
-        return Ok(view
-            .scalar_at(path)
-            .is_some_and(|actual| scalar_ref_matches_query_value(&actual, value)));
+        return Ok(holds_value(&view, path, value));
     }
     // Fallback: decode InnerValue tree (non-map records).
     match InnerValue::from_bytes(Bytes::copy_from_slice(record_bytes)) {
-        Ok(tree) => Ok(tree
-            .scalar_at(path)
-            .is_some_and(|actual| scalar_ref_matches_query_value(&actual, value))),
+        Ok(tree) => Ok(holds_value(&tree, path, value)),
         Err(e) => Err(DbError::Codec(format!(
             "ValidatorDb::record_field_matches_by_id: record decode failed \
              (RecordView and InnerValue both failed): {e}"
         ))),
+    }
+}
+
+/// Whether `record` holds `value` at `path`.
+fn holds_value(
+    record: &impl RecordRef,
+    path: &[shamir_types::core::interner::InternerKey],
+    value: &QueryValue,
+) -> bool {
+    if let Some(actual) = record.scalar_at(path) {
+        return scalar_ref_matches_query_value(&actual, value);
+    }
+    // A big integer is no borrowed scalar.
+    match record.materialize_at(path) {
+        Some(InnerValue::Big(big)) => numeric_eq_values(&QueryValue::Big(big), value),
+        _ => false,
     }
 }
 
@@ -273,6 +286,9 @@ pub struct ValidatorDb<'a> {
     /// [`ValidatorDb::new_with_fk_cache`] so N children referencing the
     /// same parent row perform ONE committed-state probe.
     pub fk_cache: Option<&'a BatchFkCache>,
+    /// Repository of the written table: a foreign key names a parent table of
+    /// that repository. `None` leaves the parent reference on the default one.
+    pub repo_name: Option<&'a str>,
 }
 
 /// Grouped optional context threaded into `run_validators_qv` /
@@ -283,6 +299,8 @@ pub struct ValidatorDb<'a> {
 pub struct ValidatorFkCtx<'a> {
     /// Repo scope for typed validator faults.
     pub repo: u64,
+    /// Repository of the written table, where FK parents are resolved.
+    pub repo_name: Option<&'a str>,
     /// Cross-table resolver for FK semi-joins. `None` when unavailable.
     pub resolver: Option<&'a dyn TableResolver>,
     /// Batch-scoped FK parent-membership cache; `None` for probe-per-call.
@@ -305,6 +323,7 @@ impl<'a> ValidatorDb<'a> {
             self_table,
             resolver,
             fk_cache: None,
+            repo_name: None,
         }
     }
 
@@ -323,6 +342,7 @@ impl<'a> ValidatorDb<'a> {
             self_table,
             resolver,
             fk_cache: Some(fk_cache),
+            repo_name: None,
         }
     }
 
@@ -705,6 +725,10 @@ impl<'a> ValidatorDb<'a> {
 
 #[async_trait]
 impl ValidatorDbProbe for ValidatorDb<'_> {
+    fn repo_name(&self) -> Option<&str> {
+        self.repo_name
+    }
+
     async fn exists_in(
         &self,
         table: &TableRef,

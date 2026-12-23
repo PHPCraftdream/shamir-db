@@ -1,5 +1,5 @@
-//! The single reply-decode entry and codec-aware request encode entry for DB
-//! wire bodies (wire-dict-3, client side).
+//! The single reply-decode entry and request encode entry for DB wire bodies
+//! (wire-dict-3, client side).
 
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::read::query_record::{ProducerRole, QueryRecord};
@@ -7,6 +7,9 @@ use shamir_query_types::read::select::SelectItem;
 use shamir_query_types::read::{OpSlot, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
+
+#[cfg(test)]
+use shamir_connect::common::proof_envelope::ProofRequestFrame;
 
 use crate::client::api::request::grant_projection::project_checked_grants;
 use crate::client::subscription::{
@@ -18,9 +21,7 @@ use crate::error::{reply_decode_refusal, ClientError};
 /// Decode a reply body into a typed `DbResponse`. Classification, full-body
 /// depth validation and decoding all happen at the shared peer-byte boundary.
 pub(crate) fn decode_db_response(body: &[u8]) -> Result<DbResponse, ClientError> {
-    shamir_query_types::wire::preflight::decode_db_response(body)
-        .map(|(response, _)| response)
-        .map_err(reply_decode_refusal)
+    shamir_query_types::wire::preflight::decode_db_response(body).map_err(reply_decode_refusal)
 }
 
 /// The expected-slot reader, installed BEFORE general DB projection: the
@@ -268,5 +269,50 @@ pub(crate) fn typed_reply_tag(reply: &TypedReplyDto) -> &'static str {
         TypedReplyDto::ListDirectory(_) => "ListDirectory",
         TypedReplyDto::DictionaryReceipt(_) => "DictionaryReceipt",
         TypedReplyDto::BackupReceipt(_) => "BackupReceipt",
+    }
+}
+
+#[cfg(test)]
+fn proof_decode_error(error: shamir_connect::Error) -> ClientError {
+    ClientError::Protocol(format!("proof request decode: {error}"))
+}
+
+/// Test-only decoded view of a proof-bearing request frame, for tests that
+/// inspect what the client actually put on the wire.
+#[cfg(test)]
+pub(crate) struct TestRequestFrame {
+    pub(crate) request_id: Option<u32>,
+    pub(crate) req: Vec<u8>,
+    pub(crate) sequence: u64,
+    pub(crate) handle_digest: [u8; 32],
+    pub(crate) generation: u64,
+    pub(crate) connection_nonce: [u8; 32],
+    pub(crate) generation_nonce: [u8; 32],
+    proof_valid: bool,
+}
+
+#[cfg(test)]
+impl TestRequestFrame {
+    pub(crate) fn from_msgpack(buf: &[u8]) -> Result<Self, ClientError> {
+        let frame = match ProofRequestFrame::from_msgpack(buf) {
+            Ok(frame) => frame,
+            Err(error) => return Err(proof_decode_error(error)),
+        };
+        let envelope = frame.envelope();
+        let proof_valid = frame.verify(&crate::client::test_holder_verifier());
+        Ok(Self {
+            request_id: envelope.request_id,
+            req: envelope.body.clone(),
+            sequence: envelope.sequence,
+            handle_digest: *envelope.handle_digest.as_bytes(),
+            generation: envelope.generation,
+            connection_nonce: envelope.connection_nonce,
+            generation_nonce: envelope.generation_nonce,
+            proof_valid,
+        })
+    }
+
+    pub(crate) fn proof_valid(&self) -> bool {
+        self.proof_valid
     }
 }

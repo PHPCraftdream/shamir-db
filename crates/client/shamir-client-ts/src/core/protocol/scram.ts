@@ -49,10 +49,10 @@ export const SUPPORTED_VERSION = 0x02;
  * Query-language wire version the client emits in every
  * `query_version`-carrying DbRequest envelope (`execute`, `tx_begin`,
  * `tx_execute`, `tx_commit`). MUST track `CURRENT_QUERY_LANG_VERSION` in
- * `crates/query/shamir-query-types/src/wire/db_message.rs` — v4 opts into required
- * committed visibility metadata and adds typed transaction options.
+ * `crates/query/shamir-query-types/src/wire/db_message.rs` — v5 adds the field-ID /
+ * scope request grammar; the server accepts no older version.
  */
-export const CURRENT_QUERY_LANG_VERSION = 4;
+export const CURRENT_QUERY_LANG_VERSION = 5;
 
 /** KDF parameters as carried in the server `challenge`. */
 export interface KdfParams {
@@ -216,6 +216,16 @@ function xor(a: Uint8Array, b: Uint8Array): Uint8Array {
   const out = new Uint8Array(a.length);
   for (let i = 0; i < a.length; i++) out[i] = a[i] ^ b[i];
   return out;
+}
+
+/**
+ * The server's form of an account name (RFC 8265 UsernameCaseMapped):
+ * full-width and half-width forms mapped, lower-cased per code point (no
+ * context rules: a final Σ stays σ), then NFC. Signed names take this form.
+ */
+export function normalizeUsername(username: string): string {
+  const width = username.replace(/[\u3000\uff01-\uffee]/g, (c) => c.normalize('NFKC'));
+  return Array.from(width, (c) => c.toLowerCase()).join('').normalize('NFC');
 }
 
 /**
@@ -393,13 +403,19 @@ export async function computeClientProof(
   validateKdfParams(kdfParams);
   const enc = new TextEncoder();
   const passwordBytes = enc.encode(password);
-  const saltedPassword = await platform.argon2id(passwordBytes, salt, {
-    memoryKb: kdfParams.memoryKb,
-    time: kdfParams.time,
-    parallelism: kdfParams.parallelism,
-  });
+  let saltedPassword: Uint8Array;
+  try {
+    saltedPassword = await platform.argon2id(passwordBytes, salt, {
+      memoryKb: kdfParams.memoryKb,
+      time: kdfParams.time,
+      parallelism: kdfParams.parallelism,
+    });
+  } finally {
+    passwordBytes.fill(0);
+  }
   const clientKey = platform.hmacSha256(saltedPassword, enc.encode('Client Key'));
   const serverKey = platform.hmacSha256(saltedPassword, enc.encode('Server Key'));
+  saltedPassword.fill(0);
   const storedKey = platform.sha256(clientKey);
   const clientSignature = platform.hmacSha256(storedKey, authMessage);
   const clientProof = xor(clientKey, clientSignature);

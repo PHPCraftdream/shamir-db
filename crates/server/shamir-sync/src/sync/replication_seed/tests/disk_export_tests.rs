@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -241,10 +242,12 @@ fn exercise(clean: bool) {
         let out = dir.path().join(format!("seed-{attempt}"));
         let rt = runtime();
         let hash = rt
-            .block_on(export(dir.path(), "app", "main", &out))
+            .block_on(export(dir.path(), "app", "main", &out, 0))
             .unwrap();
         drop(rt);
         assert_artifact(&out, &hash, version, before.0, &expected);
+        let mode = fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "the artifact holds the data: {mode:o}");
         let after = certificate(dir.path());
         assert_eq!(after.0, expected_gap);
         assert_eq!(after.1, version);

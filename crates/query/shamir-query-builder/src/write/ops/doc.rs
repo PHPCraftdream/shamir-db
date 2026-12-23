@@ -13,6 +13,7 @@ use shamir_query_types::filter::{check_filter_depth_at, Filter, FilterValue, MAX
 use shamir_query_types::read::FieldId;
 use shamir_query_types::write::DVal;
 use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::value::QueryValue;
 
 /// A record-value builder that produces a [`DVal::Map`] keyed by field IDs.
 ///
@@ -26,7 +27,16 @@ use shamir_types::types::common::{new_map, TMap};
 /// allocation.
 #[derive(Debug, Clone, Default)]
 pub struct Doc {
-    fields: TMap<String, DVal>,
+    fields: TMap<String, DocValue>,
+}
+
+/// One field of a [`Doc`] before lowering.
+#[derive(Debug, Clone)]
+enum DocValue {
+    /// Already a wire value.
+    Ready(DVal),
+    /// A literal tree whose object keys are still spellings.
+    Literal(QueryValue),
 }
 
 /// Create an empty [`Doc`].
@@ -90,13 +100,23 @@ impl Doc {
                 "field {key:?}: value nesting exceeds MAX_FILTER_DEPTH ({MAX_FILTER_DEPTH})"
             )));
         }
-        self.fields.insert(key, filter_value_to_dval(fv));
+        self.fields
+            .insert(key, DocValue::Ready(filter_value_to_dval(fv)));
         Ok(self)
     }
 
     /// Set a field to a [`DVal`] directly (pre-lowered nested maps etc.).
     pub fn set_dval(mut self, key: impl Into<String>, value: DVal) -> Self {
-        self.fields.insert(key.into(), value);
+        self.fields.insert(key.into(), DocValue::Ready(value));
+        self
+    }
+
+    /// Set a field to a literal tree: a nested object, a list, a list of
+    /// objects. Object keys at any depth are field names, lowered through the
+    /// scope by [`Doc::build`]; nothing in it is read as an expression.
+    pub fn set_literal(mut self, key: impl Into<String>, value: impl Into<QueryValue>) -> Self {
+        self.fields
+            .insert(key.into(), DocValue::Literal(value.into()));
         self
     }
 
@@ -106,10 +126,64 @@ impl Doc {
         for (key, value) in self.fields {
             let id = scope.field(&key).map_err(BuilderError::Dictionary)?;
             let id = FieldId::new(id.get()).ok_or(DictError::InvalidFieldId(id.get()))?;
+            let value = match value {
+                DocValue::Ready(value) => value,
+                DocValue::Literal(value) => literal_to_dval(&value, scope, 1)?,
+            };
             out.insert(id, value);
         }
         Ok(DVal::Map(out))
     }
+}
+
+/// The wire form of a literal tree: object keys at any depth are field names,
+/// lowered through `scope`.
+pub fn literal_dval(value: &QueryValue, scope: &dyn FieldResolver) -> Result<DVal, BuilderError> {
+    literal_to_dval(value, scope, 1)
+}
+
+/// Lower a literal tree, spelling object keys through `scope`.
+fn literal_to_dval(
+    value: &QueryValue,
+    scope: &dyn FieldResolver,
+    depth: usize,
+) -> Result<DVal, BuilderError> {
+    if depth > MAX_FILTER_DEPTH {
+        return Err(BuilderError::FieldValueCodec(format!(
+            "literal nesting exceeds MAX_FILTER_DEPTH ({MAX_FILTER_DEPTH})"
+        )));
+    }
+    let unsupported =
+        |kind: &str| BuilderError::FieldValueCodec(format!("a literal {kind} has no wire form"));
+    Ok(match value {
+        QueryValue::Null => DVal::Null,
+        QueryValue::Bool(v) => DVal::Bool(*v),
+        QueryValue::Int(v) => DVal::Int(*v),
+        QueryValue::F64(v) => DVal::Float(*v),
+        QueryValue::Str(v) => DVal::String(v.clone()),
+        QueryValue::Bin(v) => DVal::Binary(v.clone()),
+        QueryValue::Dec(v) => DVal::String(v.to_string()),
+        QueryValue::Big(v) => match (i64::try_from(v.clone()), u64::try_from(v.clone())) {
+            (Ok(v), _) => DVal::Int(v),
+            (_, Ok(v)) => DVal::Uint(v),
+            _ => return Err(unsupported("integer beyond 64 bits")),
+        },
+        QueryValue::List(items) => DVal::Array(
+            items
+                .iter()
+                .map(|item| literal_to_dval(item, scope, depth + 1))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        QueryValue::Map(entries) => {
+            let mut out = new_map();
+            for (key, item) in entries {
+                let id = scope.field(key).map_err(BuilderError::Dictionary)?;
+                out.insert(id, literal_to_dval(item, scope, depth + 1)?);
+            }
+            DVal::Map(out)
+        }
+        QueryValue::Set(_) => return Err(unsupported("set")),
+    })
 }
 
 /// True when a reactive built-in appears anywhere inside the value tree

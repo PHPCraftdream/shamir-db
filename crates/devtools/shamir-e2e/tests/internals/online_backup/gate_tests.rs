@@ -43,9 +43,9 @@ use shamir_query_types::read::query_record::QueryRecord;
 use shamir_query_types::read::receipts::{
     BackupReceiptDto, StartBackupReceipt, StatusBackupReceipt, TypedReplyDto,
 };
-use shamir_query_types::read::{OpSlot, OutputSlot};
-use shamir_query_types::write::DVal;
+use shamir_query_types::read::OpSlot;
 use shamir_test_diag::FlakeGuard;
+use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 use tokio::task::JoinSet;
 
@@ -205,22 +205,14 @@ fn single_record(mut response: BatchResponse, slot: OpSlot, what: &'static str) 
         .unwrap_or_else(|| panic!("{what}: op slot {slot:?} returned no records"))
 }
 
-/// Read one integer slot of a slot-keyed numeric projection row.
-///
-/// `select(["writer", "seq", "value"])` projects those fields to
-/// `OutputSlot(0..=2)` in that order.
-pub(super) fn projection_i64(
-    record: &QueryRecord,
-    slot: u64,
-    what: &'static str,
-    field: &'static str,
-) -> i64 {
-    let QueryRecord::Projection(slots, _) = record else {
-        panic!("{what}: expected a slot-keyed numeric Projection row: {record:?}");
+/// Read one integer column of a name-keyed projected row.
+pub(super) fn row_i64(record: &QueryRecord, what: &'static str, field: &'static str) -> i64 {
+    let QueryRecord::Direct(row) = record else {
+        panic!("{what}: expected a name-keyed Direct row: {record:?}");
     };
-    match slots.get(&OutputSlot(slot)) {
-        Some(DVal::Int(value)) => *value,
-        other => panic!("{what}: row slot {slot} ('{field}') is not an integer: {other:?}"),
+    match row.get(field) {
+        Some(QueryValue::Int(value)) => *value,
+        other => panic!("{what}: row field '{field}' is not an integer: {other:?}"),
     }
 }
 
@@ -231,9 +223,9 @@ pub(super) fn projection_i64(
 /// certification failure, never tolerated).
 fn row_triple(record: &QueryRecord, what: &'static str) -> (i64, i64, i64) {
     (
-        projection_i64(record, 0, what, "writer"),
-        projection_i64(record, 1, what, "seq"),
-        projection_i64(record, 2, what, "value"),
+        row_i64(record, what, "writer"),
+        row_i64(record, what, "seq"),
+        row_i64(record, what, "value"),
     )
 }
 
@@ -852,6 +844,7 @@ async fn gate_scenario(guard: FlakeGuard) {
         format!("{} / {}", report.files_restored, report.bytes_restored),
     );
 
+    fixture::release_admin(&restored_data_dir);
     let restored_boot = fixture::boot(&restored_data_dir, false).await;
     let restored_client =
         fixture::connect(restored_boot.addr(), &restored_boot.password, "restored").await;
