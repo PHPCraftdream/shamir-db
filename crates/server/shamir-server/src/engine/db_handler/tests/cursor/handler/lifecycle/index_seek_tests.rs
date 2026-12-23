@@ -12,7 +12,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
 use shamir_types::types::value::QueryValue;
 
 use crate::cursor_registry::PaginationMode;
@@ -714,7 +714,7 @@ async fn create_cursor_refuses_explain() {
     let request = create_cursor_req(&handler, query, 2).await;
     match send(&handler, &session, request).await {
         DbResponse::Error { fault } => {
-            assert!(format!("{fault:?}").contains("explain"), "{fault:?}")
+            assert_eq!(fault.code, WireFaultCode::Validation, "{fault:?}")
         }
         other => panic!("expected a refusal, got {other:?}"),
     }

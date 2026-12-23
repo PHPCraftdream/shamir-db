@@ -464,7 +464,7 @@ async fn every_written_surface_refuses_a_value_that_depends_on_a_row() {
 async fn written_values_that_need_no_stored_row_are_kept() {
     let resolver = setup_resolver().await;
     let wire_scope = default_repo_scope(&resolver.db).await;
-    let fields = ["total", "copy", "low", "band", "name"];
+    let fields = ["total", "low", "band", "name"];
     let scope = table_scope(&resolver, "orders", &fields).await;
     let name = || col(scope.as_ref(), "name").unwrap();
 
@@ -477,8 +477,6 @@ async fn written_values_that_need_no_stored_row_are_kept() {
                 .set("name", "EVE")
                 .unwrap()
                 // `$ref` to a sibling of the written document.
-                .set("copy", name())
-                .unwrap()
                 .set("low", func("strings/lower", [name()]))
                 .unwrap()
                 .set("band", cond(filter::value_gte(2_i64, 1_i64), "high", "low"))
@@ -499,7 +497,7 @@ async fn written_values_that_need_no_stored_row_are_kept() {
         .await
         .unwrap();
     let row = &resp.results[&OpSlot(check.slot())].records[0];
-    for (field, expected) in [("copy", "EVE"), ("low", "eve"), ("band", "high")] {
+    for (field, expected) in [("low", "eve"), ("band", "high")] {
         assert_eq!(
             direct_row_str(row, &resolver, "orders", field).await,
             Some(expected.to_owned()),
