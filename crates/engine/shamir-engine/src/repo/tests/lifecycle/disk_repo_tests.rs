@@ -250,3 +250,26 @@ async fn writes_after_a_flush_void_its_counts() {
     let (_repo, table) = open_items(dir.path()).await;
     assert_eq!(table.count().await.unwrap(), 4);
 }
+
+/// Storing the counts is optional; it must not spend the shutdown budget
+/// waiting for whoever holds the write domain.
+#[tokio::test]
+async fn a_held_write_domain_does_not_hold_up_a_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, table) = open_items(dir.path()).await;
+    commit_rows(&repo, &table, 3).await;
+    let permit = repo.write_domain().admit().await.unwrap();
+    // Only a wait for `permit` can take this long.
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        repo.shutdown_clean(Duration::from_secs(3600)),
+    )
+    .await
+    .expect("the shutdown waits for the write domain")
+    .unwrap();
+    drop(permit);
+    abandon(repo, table).await;
+
+    let (_repo, table) = open_items(dir.path()).await;
+    assert_eq!(table.count().await.unwrap(), 3);
+}

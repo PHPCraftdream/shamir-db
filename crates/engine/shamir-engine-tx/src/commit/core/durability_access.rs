@@ -563,13 +563,20 @@ impl RepoCore {
     }
 
     /// Store every open table's count, then certify them. Clean shutdown
-    /// only, with commits stopped.
+    /// only, with commits stopped. Never waits for the write domain: the wait
+    /// would spend the shutdown budget on a step the next open can make up for.
     pub async fn seal_counts(&self) -> DbResult<()> {
         let domain = &self.durability_handle.write_domain;
         let Some(epoch) = domain.count_epoch() else {
             return Ok(());
         };
-        let permit = domain.admit_for_close().await;
+        let Some(permit) = domain.try_admit_for_close() else {
+            log::warn!(
+                "repo '{}': counts not sealed, a write is still admitted",
+                self.name()
+            );
+            return Ok(());
+        };
         for name in self.list_table_names() {
             if let Some(table) = self.catalog.initialized_table(&name) {
                 table.counter().persist_admitted(&permit).await?;

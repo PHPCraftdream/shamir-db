@@ -168,10 +168,14 @@ impl RepoWriteDomain {
 
     /// Admission only if nobody holds or has reserved the domain.
     pub fn try_admit(self: &Arc<Self>) -> Option<RepoWritePermit> {
+        let permit = self.try_admit_for_close()?;
+        (self.reserved_token.load(Ordering::Acquire) == 0).then_some(permit)
+    }
+
+    /// [`admit_for_close`](Self::admit_for_close) that never waits: `None`
+    /// while somebody holds the domain.
+    pub fn try_admit_for_close(self: &Arc<Self>) -> Option<RepoWritePermit> {
         let guard = self.mutex.clone().try_lock_owned().ok()?;
-        if self.reserved_token.load(Ordering::Acquire) != 0 {
-            return None;
-        }
         Some(RepoWritePermit {
             domain_token: self.repo_token,
             _guard: guard,
