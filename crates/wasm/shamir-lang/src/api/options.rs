@@ -63,8 +63,8 @@ pub struct CompileOptions {
     pub admission: AdmissionLimits,
     /// Previously emitted callable signatures indexed by arbitrary target name.
     pub callable_catalog: BTreeMap<String, Vec<u8>>,
-    /// Explicit activation gate for recursive functions; default off until
-    /// CI proves the stack budget.
+    /// Whether functions may recurse; on by default. Off, a call cycle is
+    /// `T008`.
     pub allow_recursion: bool,
 }
 
@@ -156,7 +156,7 @@ impl Default for CompileOptions {
             limits: CompileLimits::default(),
             admission: AdmissionLimits::default(),
             callable_catalog: BTreeMap::new(),
-            allow_recursion: false,
+            allow_recursion: true,
         }
     }
 }
