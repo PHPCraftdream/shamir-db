@@ -95,6 +95,8 @@ export class RequestChannel {
   private terminalError: Error | undefined;
   /** Set once the socket is closed or lost. */
   private closed = false;
+  /** Set once the caller began to close: the end of the link is then no loss. */
+  private closing = false;
   /** Dictionary learning and reply naming around every request. */
   private readonly numeric: NumericSession;
 
@@ -116,8 +118,18 @@ export class RequestChannel {
 
   /** Close the socket; pending requests reject as the close arrives. */
   close(): Promise<void> {
+    this.closeByCaller();
     this.closed = true;
     return this.framer.close();
+  }
+
+  /** The subscriptions end normally; call before a logout request is sent. */
+  closeByCaller(): void {
+    this.closing = true;
+  }
+
+  private endSubscriptions(): void {
+    this.router.end(this.closing ? undefined : this.terminalError);
   }
 
   /** `true` once no further request can leave. */
@@ -144,6 +156,7 @@ export class RequestChannel {
     if (this.terminalError === undefined || this.terminalError instanceof ConnectionLostError) {
       this.terminalError = error;
     }
+    this.endSubscriptions();
     void this.framer.close().catch(() => undefined);
   }
 
@@ -290,6 +303,7 @@ export class RequestChannel {
         // Every later call names the same loss, and nothing of it is sent.
         this.terminalError ??= new ConnectionLostError(err, false);
         this.rejectAll((slot) => new ConnectionLostError(err, lostWrite(slot)));
+        this.endSubscriptions();
         return;
       }
 

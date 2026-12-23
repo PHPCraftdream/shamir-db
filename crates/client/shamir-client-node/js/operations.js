@@ -97,7 +97,12 @@ function operations({ native, executorFor, ownError, throwIfError, faultError, r
     },
     async txExecute(db, txHandle, batch, options) {
       const copy = snapshot(batch);
-      return run(this, (executor) => executor.txExecute(db, txHandle, copy), options);
+      try {
+        return await run(this, (executor) => executor.txExecute(db, txHandle, copy), options);
+      } catch (error) {
+        // As `execute`: administrative writes of the batch may be behind it.
+        throw await refused(error, { op: 'tx_execute', db, tx_handle: txHandle, batch: copy });
+      }
     },
     async txCommit(db, txHandle, visibilityWait, options) {
       const wait = snapshot(visibilityWait);

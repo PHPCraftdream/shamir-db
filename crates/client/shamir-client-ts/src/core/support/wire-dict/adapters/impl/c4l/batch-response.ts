@@ -46,7 +46,7 @@ import { type WireWriter } from '../../../primitives/writer.js';
 import { sliceCodec } from '../../slice-codec.js';
 import type { WireDictAdapter } from '../../adapter.js';
 import { QUERY_VALUE_ADAPTER } from '../c4j/query-value.js';
-import { readGrantResultSlot, encodeGrantResultSlot, type CheckedGrant, type GrantExpectation } from '../c4k/subscription/grant-slot.js';
+import { readGrantResultSlot, encodeGrantResultSlot, isEmptyResultSlot, type CheckedGrant, type GrantExpectation } from '../c4k/subscription/grant-slot.js';
 
 /**
  * Subscription-specific context hook (task #2030, lane 3): the request
@@ -331,7 +331,7 @@ function readResultsMember(reader: StrictReader, budget: number): Record<string,
     // slots back to the public aliases).
     const slot = String(reader.readU64());
     const expectation = batchGrantSlotExpectations.get(slot);
-    out[slot] = expectation !== undefined
+    out[slot] = expectation !== undefined && !isEmptyResultSlot(reader.fork())
       ? readGrantResultSlot(reader, expectation)
       : sliceCodec().read(reader, 'QueryResult', budget);
   }

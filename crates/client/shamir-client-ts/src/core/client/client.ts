@@ -806,6 +806,7 @@ export class ShamirClient {
    */
   async logout(options: LogoutOptions & CallOptions = {}): Promise<number> {
     this._endsOnClose = false;
+    this.channel.closeByCaller();
     try {
       return await logoutSession(options, this.sender(options));
     } finally {
@@ -854,6 +855,7 @@ export class ShamirClient {
   async close(): Promise<void> {
     if (this._endsOnClose && !this.channel.isClosed) {
       this._endsOnClose = false;
+      this.channel.closeByCaller();
       try {
         await this.channel.send({ op: 'logout', other_sessions: false }, { signal: AbortSignal.timeout(CLOSE_LOGOUT_MS) });
       } catch {

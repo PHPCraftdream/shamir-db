@@ -138,6 +138,18 @@ impl Batch {
         if let Some(err) = self.deferred_errors.first() {
             return Err(err.clone());
         }
+        // An unknown name would be filtered out of the request in silence.
+        if let Some(unknown) = self
+            .return_only
+            .iter()
+            .flatten()
+            .find(|alias| !self.queries.contains_key(alias.as_str()))
+        {
+            return Err(BuildError::UnknownAlias {
+                alias: unknown.clone(),
+                referenced_by: "return_only".to_string(),
+            });
+        }
         let declared = self.queries.len() as u64;
         for (ordinal, (alias, entry)) in self.queries.iter().enumerate() {
             let own = OpSlot(ordinal as u64);

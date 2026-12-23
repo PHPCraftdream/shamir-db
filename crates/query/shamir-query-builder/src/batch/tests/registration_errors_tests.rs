@@ -179,3 +179,12 @@ fn rv_query_builder_2fd16c76_to_msgpack_surfaces_unknown_handle() {
         "expected UnknownOrderingTarget from to_msgpack, got {err:?}"
     );
 }
+
+#[test]
+fn return_only_of_an_unregistered_alias_errors() {
+    let mut b = Batch::new();
+    b.try_query("rows", Query::from("t")).unwrap();
+    b.return_only(["rows", "typo"]);
+    let err = b.try_build().unwrap_err();
+    assert!(matches!(&err, BuildError::UnknownAlias { alias, .. } if alias == "typo"));
+}

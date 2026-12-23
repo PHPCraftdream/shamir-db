@@ -42,6 +42,12 @@ function shapeError(message: string): never {
   throw new WireStrictError('invalid-shape', `FilterValue: ${message}`);
 }
 
+/** A member nobody reads would be dropped in silence. */
+function onlyMembers(record: Record<string, unknown>, allowed: readonly string[], sentinel: string): void {
+  const extra = Object.keys(record).find((key) => !allowed.includes(key) && record[key] !== undefined);
+  if (extra !== undefined) shapeError(`"${sentinel}" carries no member "${extra}"`);
+}
+
 /** One untagged `FilterValue`: the scalar/array or a single sentinel object. */
 function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
   if (raw === null || raw === undefined) return { variant: 'Null' };
@@ -67,8 +73,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     shapeError(`an object literal must carry exactly one of ${SENTINELS.join(', ')} (got ${present.length === 0 ? 'none' : present.join(', ')})`);
   }
   const sentinel = present[0] as Sentinel;
-  const extra = Object.keys(raw).filter((key) => key !== sentinel && key !== 'path');
-  if (extra.length > 0) shapeError(`"${sentinel}" carries no member "${extra[0]}"`);
+  onlyMembers(raw, sentinel === '$query' ? [sentinel, 'path'] : [sentinel], sentinel);
   const body = raw[sentinel];
   switch (sentinel) {
     case '$ref':
@@ -102,6 +107,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     case '$fn': {
       if (typeof body === 'string') return { variant: 'FnCall', call: body };
       if (!isPlainRecord(body)) shapeError('$fn requires the function name or a {name,args} object');
+      onlyMembers(body, ['name', 'args'], sentinel);
       const name = body['name'];
       if (typeof name !== 'string') shapeError('$fn requires a string "name"');
       const args = body['args'];
@@ -117,6 +123,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     }
     case '$expr': {
       if (!isPlainRecord(body)) shapeError('$expr requires an {op,args} object');
+      onlyMembers(body, ['op', 'args'], sentinel);
       const op = body['op'];
       if (typeof op !== 'string') shapeError('$expr requires a string "op"');
       const args = body['args'];
@@ -128,6 +135,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     }
     default: {
       if (!isPlainRecord(body)) shapeError('$cond requires an {if,then,else} object');
+      onlyMembers(body, ['if', 'then', 'else'], '$cond');
       if (!('if' in body) || !('then' in body) || !('else' in body)) {
         shapeError('$cond requires the "if", "then" and "else" members');
       }
@@ -238,8 +246,8 @@ function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: 
     case 'cmp-enum':
       return lower('ValueCompareOp', raw, ctx);
     case 'query-floats':
-      if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'number')) {
-        shapeError('a vector_similarity "query" member requires an array of numbers');
+      if (!Array.isArray(raw) || raw.some((item) => !Number.isFinite(item))) {
+        shapeError('a vector_similarity "query" member requires an array of finite numbers');
       }
       return raw;
     case 'limit':
@@ -247,8 +255,8 @@ function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: 
     case 'ef_search':
     case 'oversample':
       if (raw === null || raw === undefined) return null;
-      if (typeof raw !== 'number' && typeof raw !== 'bigint') {
-        shapeError(`a ${kind} member requires an integer`);
+      if (typeof raw === 'number' ? !Number.isSafeInteger(raw) : typeof raw !== 'bigint') {
+        shapeError(`a ${kind} member requires a safe integer or a bigint`);
       }
       return raw;
     default:

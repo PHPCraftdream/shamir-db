@@ -117,6 +117,24 @@ export function readGrantResultSlot(
   return checked;
 }
 
+/**
+ * True for a `QueryResult` that holds neither a value nor rows: an operation
+ * skipped by `when`, which carries no grant and is an ordinary result.
+ */
+export function isEmptyResultSlot(reader: StrictReader): boolean {
+  const count = reader.readMapHeader();
+  for (let i = 0; i < count; i += 1) {
+    const id = reader.readIdentifier('QueryResult member id');
+    if (id === 4) return false;
+    if (id === 1) {
+      if (reader.readArrayHeader() > 0) return false;
+    } else {
+      reader.skipValue(64, 'QueryResult member');
+    }
+  }
+  return true;
+}
+
 /** Canonical encode of one grant-bearing QueryResult carrier. */
 export function encodeGrantResultSlot(writer: WireWriter, checked: CheckedGrant): void {
   writer.writeValue({

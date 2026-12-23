@@ -258,3 +258,21 @@ describe('unsubscribeOp', () => {
     expect(unsubscribeOp(42)).toEqual({ unsubscribe: 42 });
   });
 });
+
+describe('subscribe: nothing is ignored', () => {
+  it('refuses bind without handle', () => {
+    expect(() => subscribe({ table: 't', bind: { a: 1 } })).toThrow(/bind/);
+    expect(() => subscribe({ table: 't', deliver: 'keys', bind: { a: 1 } })).toThrow(/bind/);
+  });
+
+  it('refuses a delivery mode that one of several sources does not name', () => {
+    expect(() => subscribe([{ table: 'a', deliver: 'keys' }, { table: 'b' }])).toThrow(/deliver/);
+    // 'records' is the default: nothing is lost.
+    expect(subscribe([{ table: 'a', deliver: 'records' }, { table: 'b' }]).deliver).toBe('records');
+  });
+
+  it('takes a bigint in a delivery call', () => {
+    const op = subscribe({ table: 't', call: { call: 'f', repo: 'main', params: [(1n << 60n) as never] } });
+    expect(op.deliver).toEqual({ call: { call: 'f', repo: 'main', params: [1n << 60n] } });
+  });
+});
