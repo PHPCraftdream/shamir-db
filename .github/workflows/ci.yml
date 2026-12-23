@@ -626,10 +626,10 @@ jobs:
   # Windows / macOS regressions (path handling, file locking, fsync) are
   # caught.
   test:
-    name: cargo test lib (${{ matrix.os }})
+    name: cargo test lib (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
-    # Windows runs the Fjall-heavy suites about 15x slower; the honest suite
-    # measured 24-29 min of test time there, so 30 min is not a budget.
+    # Windows runs the Fjall-heavy suites many times slower (10 min on Ubuntu,
+    # about 50 there), so its tests are split over two machines.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 30 }}
     needs: [plan, affected, test-build]
     if: ${{ !cancelled() && needs.plan.outputs.full == 'true' && (needs.affected.outputs.run_lib == 'true' || needs.affected.outputs.run_engine == 'true') && needs.affected.outputs.tree_green != 'true' }}
@@ -637,6 +637,12 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        part: [1, 2]
+        exclude:
+          - os: ubuntu-latest
+            part: 2
+          - os: macos-latest
+            part: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
@@ -679,7 +685,13 @@ jobs:
         run: |
           set -euo pipefail
           start=$(date +%s)
-          ./scripts/test.sh --from-archive "$RUNNER_TEMP/test-archive.tar.zst"
+          split=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # A small selection may leave one half empty; Ubuntu still fails
+            # when no test ran at all.
+            split=(--partition "hash:${{ matrix.part }}/2" --no-tests=pass)
+          fi
+          ./scripts/test.sh --from-archive "$RUNNER_TEMP/test-archive.tar.zst" ${split[@]+"${split[@]}"}
           end=$(date +%s)
           echo "lib tests ran in $((end - start))s" >> "$GITHUB_STEP_SUMMARY"
       # Per-test durations from the archived lib run (CI-TIMINGS): same
@@ -689,7 +701,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: junit-lib-${{ matrix.os }}
+          name: junit-lib-${{ matrix.os }}-${{ matrix.part }}
           path: |
             target/nextest/ci/junit-cargo-tests.xml
             junit-cargo-tests.xml

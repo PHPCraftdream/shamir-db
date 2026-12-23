@@ -461,6 +461,7 @@ CI is segmented into two tiers to keep the shared runner pool responsive
 * **test-build — the compile budget, split from the run.** The full matrix
   compiles selected lib test binaries once per OS in `test-build`, then packs
   them for the lib `test` job. Integration builds its selected targets in place.
+  Windows runs that archive on two machines (`--partition hash:<n>/2`).
 * **Alert rules.** The composite action `.github/actions/alert-rules` runs
   `promtool check rules` over `deploy/alerts/*.rules.yml` from a digest-pinned
   `prom/prometheus` image in the `fast` and `fmt` jobs, only when

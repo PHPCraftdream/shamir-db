@@ -768,8 +768,10 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `AtomicBatchUnsupported` before allocation (wrapper/hybrid backends
   excluded). The leader commit path and the non-follower apply path are
   UNCHANGED; the follower apply path gains one receipt write + one atomic batch
-  + one checkpoint sync per batch, split at `MAX_RECEIPT_EVENTS` /
-  `MAX_RECEIPT_OPS` rather than weakening atomicity. Limits that REMAIN:
+  + one checkpoint sync per batch, cut at `MAX_RECEIPT_EVENTS`
+  entries or `TARGET_RECEIPT_BYTES` (8 MiB) rather than weakening atomicity; one
+  transaction is never split, so its receipt may be larger, up to
+  `MAX_RECEIPT_BYTES` (128 MiB). Limits that REMAIN:
   admission is the repository write-domain permit (DDL and local writes are
   excluded for the pipeline's whole run, and a paused reservation rejects
   ordinary admission with `RepoWriteError::Reserved` until the receipt

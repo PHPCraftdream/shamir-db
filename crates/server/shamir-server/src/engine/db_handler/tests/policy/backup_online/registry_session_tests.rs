@@ -852,7 +852,7 @@ async fn seed_scope(db: &ShamirDb) -> (Rc<dyn FieldResolver>, ScopeTable) {
 
 /// The count of repos created during a run compares file-backed repos with
 /// file-backed repos: an in-memory one that was there all along is not new.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_in_memory_repository_is_not_counted_as_created_during_a_backup() {
     let root_dir = tempfile::tempdir().expect("tempdir");
     let to_dir = tempfile::tempdir().expect("tempdir");
