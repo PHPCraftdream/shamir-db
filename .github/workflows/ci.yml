@@ -895,6 +895,9 @@ jobs:
         if: needs.affected.outputs.run_ts == 'true'
         working-directory: crates/client/shamir-client-ts
         run: npm run typecheck && npm test
+      - name: TypeScript examples of the references
+        if: needs.affected.outputs.run_ts == 'true'
+        uses: ./.github/actions/doc-examples
       - name: ts scope notice
         if: needs.affected.outputs.run_ts != 'true'
         shell: bash
@@ -1635,6 +1638,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/live-ts
+      # The quick start page, run as written against the binary built above.
+      - uses: ./.github/actions/quickstart
       # The merge gate fails a successful job without this step's output.
       - id: account
         uses: ./.github/actions/offline-account-switch
