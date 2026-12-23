@@ -1,12 +1,14 @@
 //! One follower loop's Hello: the identity fence and the table listing.
 //!
 //! Only a proven difference (identity, history epoch, seed schema, a regressed
-//! leader epoch, a listing without identity) ends the loop. Every other failure
+//! leader epoch, a listing without identity) ends the loop. A presented key
+//! proves nothing. Every other failure
 //! is asked again:
 //!
 //! | Hello outcome                    | class                             |
 //! |----------------------------------|-----------------------------------|
 //! | `ReplError::Transport`           | retried                           |
+//! | `ReplError::UpstreamKeyMismatch` | retried; shown in status at once  |
 //! | error reply, any fault code      | retried; no pull before a Hello   |
 //! | reply that omits the repository  | retried; no pull before a Hello   |
 //! | error reply with an older epoch  | terminal (`StaleLeaderEpoch`)     |
@@ -19,6 +21,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 use shamir_db::engine::repo::SeedReceipt;
 use shamir_db::storage::types::Store;
 use shamir_db::ShamirDb;
@@ -32,6 +35,7 @@ use super::followed_tables::FollowedTables;
 use super::trusted_tables::TrustedTables;
 use crate::replication::error::ReplError;
 use crate::replication::source;
+use crate::replication::source::seed::terminal::{note_swallowed_failure, report_note, KEY_NOTE};
 use crate::replication::source::{leader_epoch_of, ReplSource};
 
 const RETRY_BASE: Duration = Duration::from_millis(200);
@@ -58,6 +62,10 @@ pub(crate) struct Greeting<'a> {
     pub(crate) failure: String,
     /// The status has been told about the failing Hello.
     pub(crate) reported: bool,
+    /// The note about the key the last Hello was refused for.
+    pub(crate) key_mismatch: Option<String>,
+    /// The status has that note.
+    pub(crate) key_reported: bool,
     /// Earliest next Hello while pulls go on without one.
     pub(crate) retry_at: Option<Instant>,
     /// The accepted Hello's listing, until it is recorded.
@@ -103,9 +111,12 @@ impl Greeting<'_> {
             // A hello that already trips fencing is fatal.
             Err(e @ ReplError::StaleLeaderEpoch { .. })
             | Err(e @ ReplError::Seed(_))
-            | Err(e @ ReplError::UpstreamKeyMismatch { .. })
             | Err(e @ ReplError::IdentityMismatch { .. }) => return Err(e),
             Err(e) => {
+                self.key_mismatch = matches!(e, ReplError::UpstreamKeyMismatch { .. })
+                    .then(|| format!("{KEY_NOTE}{e}"));
+                // No session, so there is nothing to pull from.
+                self.required |= self.key_mismatch.is_some();
                 self.failed(e.to_string());
                 return Ok(());
             }
@@ -124,9 +135,42 @@ impl Greeting<'_> {
         self.required = false;
         self.failures = 0;
         self.retry_at = None;
+        self.key_mismatch = None;
+        self.key_reported = false;
         self.followed = FollowedTables::from_hello(&reply, self.db_name, self.repo_name);
         self.trust.listed(self.followed.as_ref());
         Ok(())
+    }
+
+    /// Shows why nothing is pulled: a leader key that does not match at once,
+    /// anything else as a stall. Either is cleared like a stall.
+    pub(crate) async fn report_blocked(
+        &mut self,
+        status: (&ShamirDb, Option<&MaintenanceGate>, &CancellationToken),
+        subscription: Option<&str>,
+        generation: u64,
+        failures: usize,
+        stall_reported: &mut bool,
+    ) {
+        if let Some(note) = self.key_mismatch.as_deref() {
+            if !self.key_reported
+                && report_note(status, self.node_id, subscription, generation, note).await
+            {
+                self.key_reported = true;
+                *stall_reported = true;
+            }
+            return;
+        }
+        note_swallowed_failure(
+            status,
+            self.node_id,
+            subscription,
+            generation,
+            failures,
+            &self.failure,
+            stall_reported,
+        )
+        .await;
     }
 
     fn check_epoch(observed: u64, max_seen: u64) -> Result<(), ReplError> {

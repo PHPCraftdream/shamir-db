@@ -24,8 +24,9 @@
 //! connect error surfaces as a transient [`ReplError::Transport`] the loop
 //! retries with backoff).
 //!
-//! A session that fails a request is given up: the next request opens a new
-//! one, checks the pin again, and the loop sends a Hello before it pulls.
+//! Only a Hello opens a session. One that fails a request is given up: pulls
+//! are refused until the next Hello has opened another and checked the pin.
+//! A key that does not match is a passing failure like a lost connection.
 
 #[cfg(test)]
 #[path = "../tests/recovery_gap/pin_tests.rs"]
@@ -35,6 +36,7 @@ mod pin_tests;
 #[path = "../tests/recovery_gap/codec_tests.rs"]
 mod codec_tests;
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -149,7 +151,55 @@ impl PinPolicy {
     }
 }
 
-/// A [`ReplSource`] that connects to its upstream on first use and keeps the
+/// Why one dial failed.
+enum Refused {
+    /// The server presented another key than the pinned one.
+    Key([u8; 32]),
+    Other(String),
+}
+
+impl From<ClientError> for Refused {
+    fn from(error: ClientError) -> Self {
+        if let ClientError::ServerIdentityChanged(change) = &error {
+            if let (IdentityFailure::PinMismatch, Some(presented)) =
+                (change.reason, change.presented_pin)
+            {
+                return Self::Key(presented);
+            }
+        }
+        Self::Other(error.to_string())
+    }
+}
+
+/// Dials under the first expected key, then under whichever expected one the
+/// server presented instead: at most one dial for each expected key and one
+/// more. A key that is not expected ends the attempt at once.
+async fn dial_expected<T, D, F>(
+    addr: SocketAddr,
+    expected: &[[u8; 32]],
+    mut dial: D,
+) -> Result<T, ReplError>
+where
+    D: FnMut(Option<[u8; 32]>) -> F,
+    F: Future<Output = Result<T, Refused>>,
+{
+    let mut pin = expected.first().copied();
+    for _ in 0..=expected.len() {
+        match dial(pin).await {
+            Ok(connected) => return Ok(connected),
+            Err(Refused::Key(presented)) => {
+                check_pin(addr, presented, expected)?;
+                pin = Some(presented);
+            }
+            Err(Refused::Other(error)) => return Err(ReplError::Transport(error)),
+        }
+    }
+    Err(ReplError::Transport(format!(
+        "upstream {addr} keeps changing the key it presents"
+    )))
+}
+
+/// A [`ReplSource`] that connects to its upstream on a Hello and keeps the
 /// connected [`WireReplSource`] until a request over it fails.
 ///
 /// One source (and one client connection) serves every pull target of its
@@ -203,31 +253,17 @@ impl LazyWireSource {
     /// the expected keys costs a second dial.
     async fn dial(&self, addr: SocketAddr) -> Result<Client, ReplError> {
         let expected = self.creds.pins.expected(addr);
-        let mut pin = expected.first().copied();
-        loop {
-            let error = match Client::connect(Self::dial_options(&self.creds, addr, pin)).await {
-                Ok(client) => return Ok(client),
-                Err(error) => error,
-            };
-            if let ClientError::ServerIdentityChanged(change) = &error {
-                if let (IdentityFailure::PinMismatch, Some(presented)) =
-                    (change.reason, change.presented_pin)
-                {
-                    check_pin(addr, presented, &expected)?;
-                    if pin != Some(presented) {
-                        pin = Some(presented);
-                        continue;
-                    }
-                }
-            }
+        dial_expected(addr, &expected, |pin| {
+            let options = Self::dial_options(&self.creds, addr, pin);
+            async move { Client::connect(options).await.map_err(Refused::from) }
+        })
+        .await
+        .inspect_err(|error| {
             warn!(upstream = %self.upstream, error = %error, "supervisor: upstream connect failed");
-            return Err(ReplError::Transport(error.to_string()));
-        }
+        })
     }
 
-    /// Return the connected inner source, establishing the session on first
-    /// call. Connect failures are surfaced as transient
-    /// [`ReplError::Transport`] so the loop retries with backoff.
+    /// The session a Hello runs on, opened if there is none.
     async fn connected(&self) -> Result<Arc<WireReplSource>, ReplError> {
         let mut guard = self.inner.lock().await;
         if let Some(src) = guard.as_ref() {
@@ -240,6 +276,11 @@ impl LazyWireSource {
         let src = Arc::new(WireReplSource::new(client));
         *guard = Some(src.clone());
         Ok(src)
+    }
+
+    /// The open session. A pull never opens one.
+    async fn session(&self) -> Result<Arc<WireReplSource>, ReplError> {
+        self.inner.lock().await.clone().ok_or(ReplError::NoSession)
     }
 }
 
@@ -278,7 +319,7 @@ impl ReplSource for LazyWireSource {
         limit: u32,
         wait_ms: Option<u32>,
     ) -> Result<ReplResponse, ReplError> {
-        let session = self.connected().await?;
+        let session = self.session().await?;
         let reply = session.pull(db, repo, from_version, limit, wait_ms).await;
         self.settle(&session, reply).await
     }
@@ -292,7 +333,7 @@ impl ReplSource for LazyWireSource {
         wait_ms: Option<u32>,
         claim: PullClaim<'_>,
     ) -> Result<ReplResponse, ReplError> {
-        let session = self.connected().await?;
+        let session = self.session().await?;
         let reply = session
             .pull_as(db, repo, from_version, limit, wait_ms, claim)
             .await;

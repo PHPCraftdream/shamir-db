@@ -234,6 +234,8 @@ pub(super) async fn run_follower_loop_internal(
         failures: 0,
         failure: String::new(),
         reported: false,
+        key_mismatch: None,
+        key_reported: false,
         retry_at: None,
         followed: None,
         trust: Default::default(),
@@ -409,16 +411,15 @@ pub(super) async fn run_follower_loop_internal(
                 }
             } else if greeting.required {
                 consecutive_failures += 1;
-                note_swallowed_failure(
-                    status_local,
-                    &node_id,
-                    subscription,
-                    lease_generation,
-                    consecutive_failures,
-                    &greeting.failure,
-                    &mut stall_reported,
-                )
-                .await;
+                greeting
+                    .report_blocked(
+                        status_local,
+                        subscription,
+                        lease_generation,
+                        consecutive_failures,
+                        &mut stall_reported,
+                    )
+                    .await;
                 sleep_backoff(&cancel, &mut backoff_ms, &stream_metrics).await;
                 continue;
             } else {
@@ -493,10 +494,12 @@ pub(super) async fn run_follower_loop_internal(
             Ok(r) => r,
             Err(e @ ReplError::StaleLeaderEpoch { .. })
             | Err(e @ ReplError::ReopenRequired { .. })
-            | Err(e @ ReplError::UpstreamKeyMismatch { .. })
             | Err(e @ ReplError::IdentityMismatch { .. })
             | Err(e @ ReplError::Seed(_)) => return Err(e),
             Err(e) => {
+                // Also after a failed first Hello, when pulls went on without one.
+                greeting.required |= matches!(e, ReplError::NoSession);
+                greeting.accepted &= !greeting.required;
                 warn!(node_id = %node_id, error = %e, "follower_loop: pull failed, backing off");
                 consecutive_failures += 1;
                 note_swallowed_failure(
