@@ -616,7 +616,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   independent of table size. `doctor::repair()`'s regular-family rebuild
   path was deliberately NOT switched to online build (`#1089` found this
   would reopen a serialization race — F-3, #1030 — between concurrent
-  `CREATE INDEX` calls and `repair()`'s multi-family drop-then-recreate loop;
+  `CREATE INDEX` calls and `repair()`'s multi-family rebuild;
   a safe fix needs its own bulk online-build entry point, tracked as a
   follow-up, not attempted here). Crash recovery for an interrupted online
   build (`#1060`) is intentionally conservative for this first landing:
@@ -625,6 +625,13 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   recovery as before. See `docs/dev-artifacts/research/2026-08-07-online-index-build-rfc.md`
   for the full design and `crates/engine/shamir-engine/benches/f78_writer_latency.rs`
   for the bench and its complete measured numbers.
+
+- **`repair()` holds writes for its whole run.** While it runs, reads of a
+  regular or sorted index being rebuilt scan the table. If it fails or the
+  process stops, that index stays `Building`: no definition is lost, reads keep
+  scanning, and only another `repair()` makes it usable again. A unique index
+  keeps its entries throughout; duplicate values make `repair()` fail with the
+  index unchanged.
 
 ## 4. Subscriptions
 

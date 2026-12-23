@@ -655,3 +655,55 @@ async fn rename_index_alone_seek_matches_baseline_for_pre_rename_pin() {
     // the seek arm forever after every rename.
     assert_seek_path(&seek);
 }
+
+/// A delete after the CREATE, then a restart: the index no longer posts the row
+/// and nothing on disk says when it left. A full page hides the gap from the
+/// row proof, and warm version cells hide it from the per-row check.
+#[tokio::test]
+async fn restart_after_a_delete_does_not_seek_an_older_version() {
+    let data: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let info: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let history: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+
+    let mut ids = Vec::new();
+    let (pinned, recovered_version) = {
+        let (tbl, mvcc, gate) = open_score_table(
+            Arc::clone(&data),
+            Arc::clone(&info),
+            Arc::clone(&history),
+            0,
+        )
+        .await;
+        tbl.create_sorted_index("score_idx", &["score"])
+            .await
+            .unwrap();
+        for s in [10, 20, 30, 40, 50] {
+            ids.push(insert_score(&tbl, &mvcc, s, &format!("r{s}")).await.0);
+        }
+        let pinned = gate.last_committed();
+        tbl.delete(ids[2]).await.unwrap();
+        tbl.counter().persist().await.unwrap();
+        (pinned, gate.last_committed())
+    };
+
+    let (tbl2, _mvcc2, _gate2) = open_score_table(data, info, history, recovered_version).await;
+    for id in [ids[0], ids[1], ids[3], ids[4]] {
+        tbl2.get(id).await.unwrap();
+    }
+
+    let interner = tbl2.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+
+    let baseline = tbl2
+        .read(&fullscan_asof_query(interner, pinned), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(baseline_scores(&baseline), vec![10, 20, 30, 40, 50]);
+
+    let seek = tbl2
+        .read(&seek_asof_query(interner, pinned, 3), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(baseline_scores(&seek), vec![10, 20, 30]);
+}

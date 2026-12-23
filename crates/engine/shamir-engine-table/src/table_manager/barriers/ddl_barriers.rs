@@ -307,6 +307,14 @@ impl TableManager {
     /// attached MvccStore, tx-aware reads fall through to the non-tx
     /// fast path (same as `get`).
     pub fn with_mvcc_store(mut self, mvcc: Arc<shamir_tx::MvccStore>) -> Self {
+        // A sorted index loaded from disk answers no AsOf read older than this
+        // open: a delete it saw before the restart is not recorded anywhere.
+        let versions = Arc::downgrade(&mvcc);
+        self.sorted_indexes().set_restart_floor_source(move || {
+            versions
+                .upgrade()
+                .map_or(u64::MAX, |mvcc| mvcc.current_committed_version())
+        });
         self.mvcc_store = Some(mvcc);
         self
     }

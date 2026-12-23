@@ -269,6 +269,15 @@ impl IndexInfo {
         removed
     }
 
+    /// Lifecycle state of a definition, without cloning it.
+    pub fn state_of(&self, name_interned: u64) -> Option<crate::state::IndexState> {
+        self.indexes
+            .load_local()
+            .iter()
+            .find(|d| d.name_interned == name_interned)
+            .map(|d| d.state)
+    }
+
     /// Get the number of index definitions
     pub fn len(&self) -> usize {
         self.indexes.load_local().len()

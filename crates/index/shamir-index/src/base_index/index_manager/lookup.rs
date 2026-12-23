@@ -443,6 +443,10 @@ impl IndexManager {
         let Some(_guard) = self.reader_gate.enter() else {
             return Ok(None);
         };
+        // Checked under the guard: a plan may be older than a rebuild.
+        if self.indexes.state_of(name_interned) == Some(IndexState::Building) {
+            return Ok(None);
+        }
 
         // A probe with no identity (NaN) matches nothing: no posting can
         // exist for it (NaN never produces canonical bytes, inline or

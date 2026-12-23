@@ -486,6 +486,7 @@ impl super::inner::SortedIndexManager {
         // `ready_at_version` floor `load()` would seed on the next restart,
         // and at `0` in-memory until the next mutation or `mark_ready_at`
         // call, matching a never-mutated index's normal semantics.
+        self.carry_loaded(old_id, new_id);
         if let Some((_, old_epoch)) = self.last_mutation_version.remove_sync(&old_id) {
             self.note_mutation_at_version(new_id, old_epoch.load(Ordering::Acquire));
         }
@@ -802,6 +803,10 @@ impl super::inner::SortedIndexManager {
         // 1. Durable tombstone BEFORE the definition swap.
         self.add_to_renaming_sorted(old_id, new_id).await?;
 
+        // No read takes either name until the postings have moved. An error
+        // or a cancelled call leaves them so, until restart finishes the move.
+        self.begin_rekey(old_id, new_id).await;
+
         // 2. Swap + persist the definition (carries the mutations epoch too).
         // If this fails AFTER the tombstone was written, the tombstone is left
         // in place — recovery will reconcile on restart (it checks which id the
@@ -846,6 +851,8 @@ impl super::inner::SortedIndexManager {
             log::error!("{}", detail);
             crate::backend::contextualize_db_error(e, detail)
         })?;
+
+        self.finish_rekey(old_id, new_id);
 
         // #1067: Write terminal Succeeded status AFTER the rekey but BEFORE
         // clearing the tombstone — same before-the-clear write-order

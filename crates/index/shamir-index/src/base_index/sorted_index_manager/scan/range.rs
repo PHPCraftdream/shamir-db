@@ -40,7 +40,7 @@ impl super::super::inner::SortedIndexManager {
         // table scan). See `crate::reader_drain_gate`'s module doc for the
         // placement invariant: this guard is always the INNERMOST
         // synchronization primitive on the read path.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             // We don't have the human-readable name available (only name_interned),
             // so use the numeric ID in the error message.
             let index_name = format!("sorted_index_{}", name_interned);
@@ -88,7 +88,7 @@ impl super::super::inner::SortedIndexManager {
         end_encoded: Option<&[u8]>,
     ) -> DbResult<Vec<(RecordId, Bytes)>> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             // We don't have the human-readable name available (only name_interned),
             // so use the numeric ID in the error message.
             let index_name = format!("sorted_index_{}", name_interned);

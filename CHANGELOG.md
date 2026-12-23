@@ -25,6 +25,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   password, because the bundler did not find the Argon2 WebAssembly file. It
   needs no setting now.
 
+### An index is read only while it is complete
+- Fixed: `doctor` repair removed every index definition and built it again, so a
+  read could take a partly filled index, and a failure or a stop in the middle
+  lost definitions. The definitions now stay; reads scan the table while an
+  index is rebuilt. Writes wait until the repair ends.
+- Fixed: after a restart, an as-of page from a sorted index could miss a row
+  deleted before the restart. Such a read of a version older than the open now
+  scans the table.
+- Fixed: a read running during `RENAME INDEX` of a sorted index could take
+  partly moved entries.
+
 ### An answer no longer depends on an index
 - Fixed: a sorted index compared numbers by type: ranges, `ORDER BY`, keyset
   pages, `min`/`max` and `count(*)` over `$in` now answer integers, floats and
