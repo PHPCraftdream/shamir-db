@@ -1,6 +1,7 @@
 use super::accounting::write_result_to_query_result_with_encoding;
 use crate::query::batch::exec_scope::ExecScope;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
+use crate::query::batch::producers::Producers;
 use crate::query::batch::query_runner::{build_resolved_refs, resolve_skip, skipped_query_result};
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, QueryEntry, QueryRunner};
@@ -114,6 +115,8 @@ pub(in crate::query::batch) async fn execute_plan(
                     .find_map(|(dep, _)| results.get(dep).and_then(super::dependency::failure))
             });
             let refs = build_resolved_refs(&results, deps);
+            let loaded = on_heap(|| Producers::load(queries, &refs, resolver)).await;
+            let producers = on_heap(|| loaded.interners()).await;
             if let Some(position) = failed_dependency {
                 let result = super::dependency::failure_result(position)?;
                 if scope.enforce_result_size() {
@@ -129,6 +132,7 @@ pub(in crate::query::batch) async fn execute_plan(
                 &refs,
                 params,
                 resolver.scalar_resolver(),
+                Some(&producers),
             ) {
                 let result = skipped_query_result();
                 if scope.enforce_result_size() {
@@ -167,6 +171,7 @@ pub(in crate::query::batch) async fn execute_plan(
                 depth,
                 params,
                 scope,
+                producers: Some(&producers),
                 pending_shape: None,
             };
             let _guard = crate::query::batch::op_watchdog::register_op_watchdog(&alias_str);

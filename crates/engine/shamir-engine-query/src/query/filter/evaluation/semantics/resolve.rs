@@ -324,7 +324,7 @@ pub fn resolve_filter_query(
             // string-keyed `QueryValue` presentation — keyed by equal
             // registered spellings — is the validated destination mapping;
             // foreign IDs are never copied or re-interned here.
-            let ref_interner = ctx.producer_interner.unwrap_or(ctx.interner);
+            let ref_interner = ctx.ref_interner(op);
             // F2: check the lazy per-scan cache first (slot RESERVED once by
             // `prescan_query_ref_cache`, e.g. `SelectProjection::new`; VALUE
             // filled lazily on the first row that hits this node via

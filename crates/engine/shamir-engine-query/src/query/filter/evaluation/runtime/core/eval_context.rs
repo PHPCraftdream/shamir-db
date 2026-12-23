@@ -60,6 +60,9 @@ pub struct FilterContext<'a> {
     /// executor injects the producing repo's interner via
     /// [`with_producer_interner`](Self::with_producer_interner).
     pub producer_interner: Option<&'a Interner>,
+    /// Dictionaries of the repositories that produced `resolved_refs`, by
+    /// operation slot; consulted before `producer_interner`.
+    producers: Option<&'a TMap<OpSlot, &'a Interner>>,
     /// O(1) reverse resolver snapshot for this transaction's overlay names.
     pub(crate) interner_overlay: Option<Arc<shamir_collections::TFxMap<u64, String>>>,
     pub interner_overlay_ids: Option<Arc<shamir_collections::TFxMap<String, u64>>>,
@@ -232,6 +235,7 @@ impl<'a> FilterContext<'a> {
             .with_scalars(self.scalars.clone())
             .with_params(self.params);
         cloned.producer_interner = self.producer_interner;
+        cloned.producers = self.producers;
         cloned.max_accumulator_bytes = self.max_accumulator_bytes;
         cloned.read_visibility_budget = self.read_visibility_budget;
         cloned.read_visibility_scope = self.read_visibility_scope;
@@ -257,6 +261,7 @@ impl<'a> FilterContext<'a> {
             max_accumulator_bytes: None,
             interner,
             producer_interner: None,
+            producers: None,
             interner_overlay: None,
             interner_overlay_ids: None,
             resolved_refs,
@@ -276,6 +281,20 @@ impl<'a> FilterContext<'a> {
     pub fn with_producer_interner(mut self, interner: Option<&'a Interner>) -> Self {
         self.producer_interner = interner;
         self
+    }
+
+    /// Builder: inject the per-slot producer dictionaries.
+    pub fn with_producers(mut self, producers: Option<&'a TMap<OpSlot, &'a Interner>>) -> Self {
+        self.producers = producers;
+        self
+    }
+
+    /// The dictionary the field ids of `op`'s result belong to.
+    pub fn ref_interner(&self, op: &OpSlot) -> &'a Interner {
+        self.producers
+            .and_then(|producers| producers.get(op).copied())
+            .or(self.producer_interner)
+            .unwrap_or(self.interner)
     }
 
     /// Builder: inject derived output-slot labels (SELECT/GROUP BY build).
@@ -301,6 +320,7 @@ impl<'a> FilterContext<'a> {
             .with_output_keys(self.output_keys)
             .with_slot_values(values);
         cloned.producer_interner = self.producer_interner;
+        cloned.producers = self.producers;
         cloned.max_accumulator_bytes = self.max_accumulator_bytes;
         cloned.read_visibility_budget = self.read_visibility_budget;
         cloned.read_visibility_scope = self.read_visibility_scope;

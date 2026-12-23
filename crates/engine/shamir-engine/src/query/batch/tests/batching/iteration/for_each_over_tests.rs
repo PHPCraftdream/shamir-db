@@ -628,3 +628,62 @@ async fn for_each_over_user_scalar_resolves_correctly() {
         "the bound value (7) must have been passed into the body as $param 0"
     );
 }
+
+/// A column of whole rows: before the producer's dictionary named their keys,
+/// every row was dropped and the loop ran zero times.
+#[tokio::test]
+async fn for_each_over_whole_rows_runs_once_per_row() {
+    let resolver = setup().await;
+    let mut users_dict = super::support::empty_scope();
+    intern_ids(&resolver.db, "users", &["score"], &mut users_dict).await;
+    let score = users_dict.field("score").unwrap();
+
+    let seed = batch_req(
+        0,
+        false,
+        vec![
+            (
+                0,
+                entry_silent(BatchOp::Insert(insert_row_op(
+                    "users",
+                    &[(score, RowVal::Int(1))],
+                ))),
+            ),
+            (
+                1,
+                entry_silent(BatchOp::Insert(insert_row_op(
+                    "users",
+                    &[(score, RowVal::Int(2))],
+                ))),
+            ),
+        ],
+    );
+    execute_batch(&seed, &resolver, None, None, Actor::System, "test")
+        .await
+        .unwrap();
+
+    let body = batch_req(
+        100,
+        false,
+        vec![(0, entry(BatchOp::Read(read_all("users"))))],
+    );
+    let outer = batch_req(
+        1,
+        false,
+        vec![
+            (0, entry(BatchOp::Read(read_all("users")))),
+            (
+                1,
+                entry_after(
+                    BatchOp::ForEach(for_each_op(qref(0, vec![nav_all()]), body)),
+                    &[0],
+                ),
+            ),
+        ],
+    );
+
+    let resp = execute_batch(&outer, &resolver, None, None, Actor::System, "test")
+        .await
+        .unwrap();
+    assert_eq!(loop_iterations(result(&resp, 1)).len(), 2);
+}

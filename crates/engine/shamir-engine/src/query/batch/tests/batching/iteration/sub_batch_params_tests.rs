@@ -377,3 +377,53 @@ async fn unbound_param_in_bind_errors() {
         err
     );
 }
+
+// ============================================================================
+// A whole referenced row is a document: its keys are named by the dictionary
+// of the repository that produced it.
+// ============================================================================
+
+#[tokio::test]
+async fn bind_takes_a_whole_referenced_row() {
+    let resolver = setup().await;
+    let mut users_dict = super::support::empty_scope();
+    super::support::intern_ids(&resolver.db, "users", &["name"], &mut users_dict).await;
+    let name = users_dict.field("name").unwrap();
+
+    let seed = batch_req(
+        0,
+        false,
+        vec![(
+            0,
+            entry_silent(BatchOp::Insert(insert_row_op(
+                "users",
+                &[(name, RowVal::Str("alice".to_string()))],
+            ))),
+        )],
+    );
+    execute_batch(&seed, &resolver, None, None, Actor::System, "test")
+        .await
+        .unwrap();
+
+    let inner = batch_req(
+        60,
+        false,
+        vec![(0, entry(BatchOp::Read(super::support::read_all("users"))))],
+    );
+    let mut bind = new_map();
+    bind.insert(BindingSlot(0), qref(0, vec![nav_index(0)]));
+    let sub = shamir_query_types::batch::SubBatchOp { batch: inner, bind };
+    let outer = batch_req(
+        8,
+        false,
+        vec![
+            (0, entry(BatchOp::Read(super::support::read_all("users")))),
+            (1, entry_after(BatchOp::Batch(sub), &[0])),
+        ],
+    );
+
+    let resp = execute_batch(&outer, &resolver, None, None, Actor::System, "test")
+        .await
+        .expect("a whole row must bind");
+    assert_eq!(sub_batch_map(result(&resp, 1))[&OpSlot(0)].records.len(), 1);
+}

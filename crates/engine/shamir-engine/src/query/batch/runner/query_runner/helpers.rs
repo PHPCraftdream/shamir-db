@@ -6,6 +6,7 @@ use shamir_query_types::read::{FieldId, IdPath, OpSlot};
 use shamir_query_types::wire::{nesting_limit_in, WireFault, WireFaultCode};
 use shamir_storage::error::DbError;
 use shamir_storage::rejected_fault::RejectedFault;
+use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -207,6 +208,7 @@ pub(in crate::query::batch) fn resolve_skip(
     resolved_refs: &TMap<OpSlot, QueryResult>,
     params: &TMap<u64, QueryValue>,
     scalars: ScalarResolver,
+    producers: Option<&TMap<OpSlot, &Interner>>,
 ) -> bool {
     // Cascade: a genuine (DataFlow/Both) dependency was itself skipped.
     // Takes precedence over the entry's own `when` — see this function's
@@ -233,10 +235,11 @@ pub(in crate::query::batch) fn resolve_skip(
     // the bind-resolution path uses one: any field path in `when` folds to
     // `FilterNode::True`/`False` regardless of which interner is used,
     // since no field ever actually resolves against a real record.
-    let scratch = shamir_types::core::interner::Interner::new();
+    let scratch = Interner::new();
     let ctx = FilterContext::new(&scratch, resolved_refs)
         .with_scalars(scalars)
-        .with_params(params);
+        .with_params(params)
+        .with_producers(producers);
     let node = crate::query::filter::compile_filter(filter, &scratch);
     !node.matches(&InnerValue::Null, &ctx)
 }

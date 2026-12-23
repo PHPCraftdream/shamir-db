@@ -59,6 +59,8 @@ pub struct QueryRunner<'a> {
     /// checkpoints and borrowed by every nested `Batch`/`ForEach` body.
     /// The borrow is bounded by this runner's execution lifetime.
     pub scope: &'a ExecScope,
+    /// Dictionaries of the repositories behind this op's `resolved_refs`.
+    pub producers: Option<&'a TMap<OpSlot, &'a Interner>>,
     /// Canonical shape of the data op this runner executes, recorded once
     /// the table and interner are resolved. Never cleared: both call sites
     /// (`run` and `execute_plan`) construct one runner per op, so exactly one
@@ -254,7 +256,8 @@ impl<'a> QueryRunner<'a> {
                         resolved_refs,
                         self.params,
                         self.resolver.scalar_resolver(),
-                    );
+                    )
+                    .with_producers(self.producers);
                     inv.invoke_call(call_op, &self.actor, &inputs).await
                 }
                 None => Err(BatchError::QueryError {
@@ -393,7 +396,8 @@ impl<'a> QueryRunner<'a> {
         let mut ctx = FilterContext::new(interner, resolved_refs)
             .with_max_accumulator_bytes(self.scope.limits().max_result_size)
             .with_scalars(self.resolver.scalar_resolver())
-            .with_params(self.params);
+            .with_params(self.params)
+            .with_producers(self.producers);
         if let (BatchOp::Read(_), Some(tx)) = (&entry.op, self.tx.as_deref()) {
             if !tx.implicit && !tx.interner_overlay.is_empty() {
                 ctx = ctx.with_read_overlay(&tx.interner_overlay);
@@ -468,6 +472,7 @@ pub(in crate::query::batch) async fn execute_single_impl(
         depth,
         params,
         scope,
+        producers: None,
         pending_shape: None,
     };
     runner.run(alias, entry, resolved_refs).await
