@@ -312,4 +312,24 @@ describe('bridge: INSERT lowering through the dictionary', () => {
       call: { variant: 'Complex', name: 'NOW', args: [{ variant: 'FieldRef', path: [17n] }] },
     });
   });
+
+  it('an_event_reference_lowers_to_the_reactive_operand_in_rows_and_filters', () => {
+    const lowered = lowerDbRequest(
+      executeRoot({
+        id: 1,
+        queries: {
+          i: insert('users', [{ n: filter.event('key') }]),
+          q: { from: 'users', when: filter.eq('n', filter.event('commit_version')) },
+        },
+      }),
+      { dictionary: deliveredScope() as unknown as BridgeDictionary },
+    ) as { batch: { queries: Record<string, { op: Record<string, unknown>; when?: unknown }> } };
+    const rows = (lowered.batch.queries['0']?.op as Record<string, unknown>)['records_idmsgpack'] as Uint8Array[];
+    const parsed = readWriteDVal(new StrictReader(rows[0] as Uint8Array), 'InsertOp row') as {
+      entries: { key: bigint; value: { extType: number; data: Uint8Array } }[];
+    };
+    const reader = new StrictReader(parsed.entries[0]!.value.data);
+    expect(sliceCodec().read(reader, 'FilterValue', 64)).toEqual({ variant: 'Reactive', field: 2 });
+    expect(lowered.batch.queries['1']?.when).toMatchObject({ value: { variant: 'Reactive', field: 3 } });
+  });
 });

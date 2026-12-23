@@ -659,9 +659,9 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
 
 // ── id-keyed insert-row encoding (the Rust DValRef contract) ────────────────
 
-/** The five keys that make a map an EXECUTABLE operand (`operand.rs`). */
-const ROW_EXECUTABLE_KEYS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr'];
-/** The six reserved keys (`operand.rs` `RESERVED_KEYS`). */
+/** The six keys that make a map an EXECUTABLE operand (`operand.rs`). */
+const ROW_EXECUTABLE_KEYS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr', '$event'];
+/** The seven reserved keys (`operand.rs` `RESERVED_KEYS`). */
 const ROW_RESERVED_KEYS: readonly string[] = ['$ref', ...ROW_EXECUTABLE_KEYS];
 
 /** True when a map inside a row is an executable operand (the `$ref`-only

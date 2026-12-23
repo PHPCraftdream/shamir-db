@@ -200,8 +200,25 @@ runbook and real process-crash acceptance scenario belong to SEED-5.
 завершается `unknown_table` (`SUBSCRIPTIONS.md`, §1). Тесты:
 `subscriptions::tests::{bridge_tests, registry_tests,
 target_match_tests, filter_eval_tests, filter_lens_parity_tests,
-cache_eviction_tests, cache_depth_probe_tests, reactive_limits_tests}`
-— широкая, реальная сьюта.
+cache_eviction_tests, cache_depth_probe_tests, reactive_limits_tests,
+reactive_event_tests}` — широкая, реальная сьюта.
+
+Подписка может вместо самих записей выполнять на каждое изменение свой пакет
+(`deliver_batch`, в TS `handle`) или вызывать функцию (`deliver_call`, `call`).
+Они читают вызвавшее их событие — таблицу, `"put"`/`"delete"`, ключ записи в
+hex и версию коммита — там же, где стоит любое значение: в фильтрах, `when`,
+записываемых значениях, `bind`, списках циклов и параметрах вызова. Rust:
+`val::event(ReactiveEventField::Key)`; TypeScript и Node: `filter.event('key')`.
+
+```ts
+db.batch('s').subscribe('e', {
+  table: 'orders',
+  handle: (b) => b.add('log', write.insert('audit', [{ order: filter.event('key') }])),
+});
+```
+
+Вне доставки такое значение отклоняется до выполнения пакета (`SUBSCRIPTIONS.md`,
+раздел о `DeliverMode`).
 
 ### Что не существует
 

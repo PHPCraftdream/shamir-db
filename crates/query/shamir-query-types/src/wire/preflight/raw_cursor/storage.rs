@@ -128,8 +128,8 @@ fn declared_len32(cursor: &mut RawCursor<'_>) -> Result<usize, RawCursorError> {
 /// 8/16/32 or any fixext width (d4–d8, payload lengths 1/2/4/8/16 — the
 /// encoder's MessagePack EXT serializer picks the smallest header that
 /// fits), the ext-type byte must be exactly `+1`, and the payload must be
-/// exactly one numeric executable `FilterValue` (top-level tag 8..=12;
-/// `$ref` tag 7 is legal only in an admitted nested context), parsed via a
+/// exactly one numeric executable `FilterValue` (top-level tag 8..=12 or
+/// 16; `$ref` tag 7 is legal only in an admitted nested context), parsed via a
 /// subcursor that must consume the payload exactly; container levels ledger
 /// from the shared `parent_depth`.
 fn walk_ext_operand(cursor: &mut RawCursor<'_>, parent_depth: usize) -> Result<(), RawCursorError> {
@@ -161,7 +161,8 @@ fn walk_ext_operand(cursor: &mut RawCursor<'_>, parent_depth: usize) -> Result<(
 
 /// Walk one top-level numeric executable `FilterValue`: a one-entry map
 /// envelope whose tag is one of the executable operand tags 8..=12
-/// (`$query`/`$fn`/`$expr`/`$cond`/`$param`); the literal `$ref` tag 7 is
+/// (`$query`/`$fn`/`$expr`/`$cond`/`$param`) or the event tag 16; the
+/// literal `$ref` tag 7 is
 /// NOT admitted at the top level of an EXT+1 operand. `parent_depth` is the
 /// owning parent level; the envelope map occupies `parent_depth + 1`;
 /// `fdepth` is the logical depth of this operand value node (root 1).
@@ -179,7 +180,7 @@ fn walk_executable_filter_value(
         _ => return Err(RawCursorError::Malformed),
     }
     let tag = read_unsigned_id(cursor)?;
-    if !(8..=12).contains(&tag) {
+    if !matches!(tag, 8..=12 | 16) {
         return Err(RawCursorError::Malformed);
     }
     walk_filter_value_payload(cursor, level, tag, fdepth)

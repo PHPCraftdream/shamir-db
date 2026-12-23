@@ -19,7 +19,7 @@
  * numeric wire mode), which applies to exactly four slots —
  * `InsertOp.values`, `UpdateOp.set`, `SetOp.key`, `SetOp.value` — marked by
  * `ctx.operandSlot`. There, a map carrying an executable `$`-marker
- * (`$fn`, `$param`, `$query`, `$cond`, `$expr`) is NOT data: the Rust
+ * (`$fn`, `$param`, `$query`, `$cond`, `$expr`, `$event`) is NOT data: the Rust
  * encoder writes it as a MessagePack extension (type 1) whose payload is the
  * NUMERIC `FilterValue` frame, and its decoder REFUSES the plain map
  * ("numeric executable slot contains an unencoded operand map"). A
@@ -40,10 +40,10 @@ import { activeDictionary, resolveFieldNames } from '../field-path.js';
 const I64_MAX = 0x7fff_ffff_ffff_ffffn;
 const I64_MIN = -0x8000_0000_0000_0000n;
 
-/** The five keys that make a map an EXECUTABLE operand (`operand.rs`). */
-const EXECUTABLE_KEYS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr'];
+/** The six keys that make a map an EXECUTABLE operand (`operand.rs`). */
+const EXECUTABLE_KEYS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr', '$event'];
 
-/** The six reserved keys (`operand.rs` `RESERVED_KEYS`). */
+/** The seven reserved keys (`operand.rs` `RESERVED_KEYS`). */
 const RESERVED_KEYS: readonly string[] = ['$ref', ...EXECUTABLE_KEYS];
 
 function shapeError(message: string): never {
@@ -88,6 +88,7 @@ function validWriteOperand(value: unknown, allowRef: boolean, label: string): vo
       return;
     }
     case 'Param':
+    case 'Reactive':
     case 'QueryRef':
     case 'Null':
     case 'Bool':

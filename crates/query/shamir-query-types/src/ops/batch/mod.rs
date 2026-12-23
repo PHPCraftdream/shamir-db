@@ -80,7 +80,10 @@ pub use planner::BatchPlanner;
 pub use query_entry::{collect_required_access, distinct_repos, QueryEntry, RequestMetadata};
 pub use reference::{QueryPath, QueryReference, ReferenceParseError};
 pub use result_encoding::ResultEncoding;
-pub use scope::{addressed_repos, field_id_op, field_id_repos, keyed_reply_repos};
+pub use scope::{
+    addressed_repos, bind_event_call, bind_event_sub_batch, field_id_op, field_id_repos,
+    keyed_reply_repos, reads_event, EventValues,
+};
 pub use sub_batch_op::SubBatchOp;
 pub use transaction_info::{TransactionAbortReason, TransactionInfo, TransactionStatus};
 pub use tree_visitor::{BatchTreeEntry, BatchTreeVisitor};

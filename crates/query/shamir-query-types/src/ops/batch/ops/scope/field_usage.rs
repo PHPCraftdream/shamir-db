@@ -19,6 +19,7 @@ enum Node<'a> {
 pub(super) struct FieldUsage<'a> {
     pending: Vec<Node<'a>>,
     own: bool,
+    event: bool,
     producers: Vec<OpSlot>,
 }
 
@@ -65,6 +66,17 @@ impl<'a> FieldUsage<'a> {
 
     /// Drain the worklist: own-repository usage and the referenced producers.
     pub(super) fn finish(mut self) -> (bool, Vec<OpSlot>) {
+        self.drain();
+        (self.own, self.producers)
+    }
+
+    /// Drain the worklist: whether any value reads the subscription event.
+    pub(super) fn reads_event(mut self) -> bool {
+        self.drain();
+        self.event
+    }
+
+    fn drain(&mut self) {
         while let Some(node) = self.pending.pop() {
             match node {
                 Node::Filter(filter) => self.visit_filter(filter),
@@ -72,7 +84,6 @@ impl<'a> FieldUsage<'a> {
                 Node::Data(data) => self.visit_data(data),
             }
         }
-        (self.own, self.producers)
     }
 
     fn target(&mut self, target: &FieldTarget) {
@@ -195,8 +206,8 @@ impl<'a> FieldUsage<'a> {
             | FilterValue::Float(_)
             | FilterValue::Binary(_)
             | FilterValue::String(_)
-            | FilterValue::Param { .. }
-            | FilterValue::Reactive { .. } => {}
+            | FilterValue::Param { .. } => {}
+            FilterValue::Reactive { .. } => self.event = true,
             FilterValue::Array(items) => {
                 for item in items {
                     self.value(item);

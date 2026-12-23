@@ -1,14 +1,13 @@
 //! Hand-built byte-literal coverage for the INSERT template walker
 //! (`walk_template_storage_value`): a valid EXT+1 executable template for
-//! every top-level executable `FilterValue` tag (8, 9, 10, 11, 12 — §9
-//! admits 8..=12 only) and one refusal
+//! every top-level executable `FilterValue` tag (8, 9, 10, 11, 12 and the
+//! event tag 16) and one refusal
 //! per strict grammar rule — `{0: ...}` payload wrappers on tags 9–11, the
 //! numeric `FnCall` discriminant, required members on RefStep / FnCall /
 //! FilterExpr / Cond, single nonzero field id nav steps (scalar only — the
 //! old IdPath-array step form is refused), EXT type byte and trailing-byte
-//! checks, the §9 top-level executable-tag closure (8..=12 only — the
-//! reactive tag 16 is refused as a top-level EXT+1 tag, but is legal inside
-//! a nested `FilterValue` grammar context, covered against the production
+//! checks, the §9 top-level executable-tag closure, the reactive tag 16 in
+//! a nested `FilterValue` grammar context (covered against the production
 //! numeric `walk_filter_value` entry point), and the shared
 //! `MAX_RAW_WIRE_DEPTH` physical-depth ledger. Every case calls the
 //! production API directly and asserts the exact result.
@@ -88,16 +87,11 @@ fn tag12_param_template_is_accepted() {
 }
 
 #[test]
-fn tag16_top_level_reactive_operand_is_refused() {
-    // §9: EXT+1 top-level executable operands admit tags 8..=12 ONLY; the
-    // reactive tag 16 is refused before mutation (the production walker and
-    // the typed template validator agree), so no valid top-level tag-16
-    // template exists on this wire.
+fn tag16_top_level_reactive_operand_is_accepted() {
+    // The event of a subscription delivery as a written value: {16: {0: 0}}.
+    // Batch entry refuses it outside a delivery, so it is never stored.
     let value = &[0x81, 0x10, 0x81, 0x00, 0x00];
-    assert_eq!(
-        walk_template_storage_value(&template(value)),
-        Err(RawCursorError::Malformed)
-    );
+    assert_eq!(walk_template_storage_value(&template(value)), Ok(()));
 }
 
 #[test]
@@ -295,7 +289,7 @@ fn ext_operand_rejects_trailing_payload_bytes() {
 
 #[test]
 fn ext_operand_rejects_non_executable_top_level_tag() {
-    // Literal-key tag 13 is not an executable operand tag (8..=12 only);
+    // Literal-key tag 13 is not an executable operand tag;
     // the declared ext8 length covers exactly the three payload bytes.
     let mut body = vec![0x81];
     body.extend_from_slice(KEY17);

@@ -456,9 +456,8 @@ pub fn resolve_filter_query(
         // `QueryValue` (document keys render through their registered
         // spellings; executable/reflective nodes are refused upstream).
         FilterValue::LiteralDocument { value } => dval_to_query_value(value, ctx.interner),
-        // Reactive built-ins (wire tag 16) are event-scope fields delivered
-        // by the reactive pipeline; they are never evaluated against a scan
-        // row here — typed refusal (absent).
+        // The subscription event: a delivery replaces it with its value and
+        // batch entry refuses it elsewhere, so none is left to evaluate.
         FilterValue::Reactive { .. } => None,
     }
 }

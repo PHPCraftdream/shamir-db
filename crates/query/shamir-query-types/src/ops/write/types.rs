@@ -592,9 +592,6 @@ fn valid_template_operand(value: &FilterValue, allow_ref: bool, depth: usize) ->
     }
     match value {
         FilterValue::FieldRef { .. } => allow_ref,
-        // Reactive (tag 16) values are resolved at read time and are never
-        // admissible inside EXT +1 template operands, at any nesting depth.
-        FilterValue::Reactive { .. } => false,
         FilterValue::FnCall { call } => call
             .args()
             .iter()
@@ -618,6 +615,8 @@ fn valid_template_operand(value: &FilterValue, allow_ref: bool, depth: usize) ->
         | FilterValue::String(_)
         | FilterValue::QueryRef { .. }
         | FilterValue::Param { .. }
+        // The event of a subscription delivery; refused outside one.
+        | FilterValue::Reactive { .. }
         | FilterValue::LiteralKey { .. }
         | FilterValue::Navigation { .. }
         | FilterValue::LiteralDocument { .. } => true,
@@ -637,6 +636,7 @@ fn valid_template_top_level_operand(value: &FilterValue) -> bool {
             | FilterValue::Expr { .. }
             | FilterValue::Cond { .. }
             | FilterValue::Param { .. }
+            | FilterValue::Reactive { .. }
     ) && valid_template_operand(value, false, 0)
 }
 

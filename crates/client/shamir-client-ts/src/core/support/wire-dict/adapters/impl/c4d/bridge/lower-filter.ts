@@ -8,7 +8,7 @@
  *   `{op:"vector_similarity",field:[…],query:[…],k:10}`);
  * - a `FilterValue` is UNTAGGED: a bare scalar/array/Uint8Array, or one of
  *   the `$`-sentinel objects (`{$ref}`, `{$query,path}`, `{$fn}`, `{$expr}`,
- *   `{$cond}`, `{$param}`).
+ *   `{$cond}`, `{$param}`, `{$event}`).
  *
  * Output: the adapters' discriminated objects
  * (`adapters/impl/c4e/filter.ts`, `filter-value.ts`):
@@ -16,7 +16,8 @@
  * - `FilterValue` → `{variant:"Null"}`, `{variant:"Int", value}`,
  *   `{variant:"FieldRef", path}`, `{variant:"QueryRef", alias, path}`,
  *   `{variant:"FnCall", call}`, `{variant:"Expr", expr:{op,args}}`,
- *   `{variant:"Cond", cond:{if,then,else}}`, `{variant:"Param", name}`.
+ *   `{variant:"Cond", cond:{if,then,else}}`, `{variant:"Param", name}`,
+ *   `{variant:"Reactive", field}`.
  *
  * Both directions of the adapters are untouched: this module only maps the
  * named FORM. Every member is lowered by its declared type; an unknown
@@ -30,7 +31,10 @@ import { isPlainRecord, requirePlainObject, type BridgeContext, type LowerFn, ty
 import { lowerFieldTargetValue } from '../field-path.js';
 
 /** The `$`-sentinel keys of an untagged `FilterValue` object. */
-const SENTINELS = ['$ref', '$query', '$fn', '$expr', '$cond', '$param'] as const;
+const SENTINELS = ['$ref', '$query', '$fn', '$expr', '$cond', '$param', '$event'] as const;
+
+/** `$event` members in wire index order (`ReactiveEventField`). */
+const EVENT_FIELDS: readonly unknown[] = ['table', 'op', 'key', 'commit_version'];
 
 type Sentinel = (typeof SENTINELS)[number];
 
@@ -89,6 +93,11 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
       const slot = ctx.bindingSlots?.get(baseAlias(body));
       if (slot === undefined) shapeError(`$param references the unbound binding "${body}"`);
       return { variant: 'Param', slot: Number(slot) };
+    }
+    case '$event': {
+      const field = EVENT_FIELDS.indexOf(body);
+      if (field < 0) shapeError(`$event requires one of ${EVENT_FIELDS.join(', ')}`);
+      return { variant: 'Reactive', field };
     }
     case '$fn': {
       if (typeof body === 'string') return { variant: 'FnCall', call: body };
