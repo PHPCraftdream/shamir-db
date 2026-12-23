@@ -25,7 +25,7 @@ use crate::read::dispatch::explain::{
     apply_select_value_bytes, finalize_qvs, order_slot_keys, paginate_ids, try_project_page_only,
     try_project_page_only_bytes,
 };
-use crate::read::execution::dispatch::versions_from_matched;
+use crate::read::execution::dispatch::{collect_versions, versions_from_matched};
 use crate::read::numeric_row::RowContract;
 use crate::table_manager::TableManager;
 
@@ -73,6 +73,7 @@ impl TableManager {
                 && !query.count_total
                 && !exec::has_aggregates(&query.select)
                 && !query.select.distinct
+                && !query.with_version
                 && !query.select.items.is_empty()
             {
                 // Guard 5: every item must be SelectItem::Field { path: [single_seg], .. }
@@ -323,6 +324,9 @@ impl TableManager {
                 exec::apply_aggregate_all_with_context(&matched, &query.select, interner, ctx)?
             };
 
+            if query.select.distinct {
+                result_qv = exec::apply_distinct_qv(result_qv);
+            }
             if let Some(ref order_by) = query.order_by {
                 shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
                     &mut result_qv,
@@ -412,6 +416,11 @@ impl TableManager {
                     },
                 )
                 .with_pagination(pagination)
+                .with_versions(versions_from_matched(
+                    query,
+                    self.mvcc_store_ref(),
+                    &matched,
+                ))
                 .with_corrupt_records(corrupt));
             }
 
@@ -423,7 +432,7 @@ impl TableManager {
                 self.name(),
                 &mut corrupt,
             )?;
-            let keep_ids = contract.is_numeric() && !query.select.distinct;
+            let keep_ids = (contract.is_numeric() || query.with_version) && !query.select.distinct;
             let (paged_qv, paged_ids, pagination) =
                 finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx)?;
             let paged: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
@@ -447,10 +456,10 @@ impl TableManager {
                 },
             )
             .with_pagination(pagination)
-            .with_versions(versions_from_matched(
-                query,
+            .with_versions(collect_versions(
+                query.with_version,
                 self.mvcc_store_ref(),
-                &matched,
+                &paged_ids,
             ))
             .with_corrupt_records(corrupt))
         }
@@ -667,6 +676,11 @@ impl TableManager {
                         },
                     )
                     .with_pagination(pagination)
+                    .with_versions(versions_from_matched(
+                        query,
+                        self.mvcc_store_ref(),
+                        &matched,
+                    ))
                     .with_corrupt_records(corrupt),
                 ));
             }
@@ -706,10 +720,10 @@ impl TableManager {
                     },
                 )
                 .with_pagination(pagination)
-                .with_versions(versions_from_matched(
-                    query,
+                .with_versions(collect_versions(
+                    query.with_version,
                     self.mvcc_store_ref(),
-                    &matched,
+                    &row_ids,
                 ))
                 .with_corrupt_records(corrupt),
             ))

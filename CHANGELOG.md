@@ -16,6 +16,24 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A read answers what was asked, or refuses
+- Breaking: a `History` read refuses `ORDER BY`, `GROUP BY`, `HAVING`,
+  aggregates, `DISTINCT`, keyset pagination and `explain`; they were ignored.
+  Its `limit`/`offset` and `count_total` now apply, after the History `limit`.
+- Breaking: an `AsOf` read refuses `with_version` and `explain`; it answered
+  without versions and with rows instead of a plan. Both temporal reads refuse
+  vector similarity, which matched every row.
+- Breaking: keyset pagination with `GROUP BY`, aggregates, `DISTINCT` or a key
+  that does not match `ORDER BY` is refused on every read; an as-of read
+  returned the first page.
+- Breaking: `ORDER BY` in a grouped query must name a grouping field, a
+  selected field or a selected output, and an `ORDER BY` output must exist and
+  have its own label. Such orders did not sort.
+- Fixed: `ORDER BY` a nested grouping field did not sort.
+- Fixed: a keyset page of a snapshot read dropped `count_total`.
+- Fixed: a read over an index could return no `with_version` versions, and a
+  grouped range read over a sorted index ignored `DISTINCT`.
+
 ### Recursion in the `shamir` language
 - New: a function may call itself, directly or through others. At most 128
   recursive calls are active; one more is the error `call depth exceeded`.

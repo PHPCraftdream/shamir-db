@@ -354,7 +354,8 @@ export class Query {
   /**
    * Range read over history. `from`/`to` bound the window (either may be
    * omitted for an open bound); `limit` caps the version count; `order`
-   * defaults to "asc" (oldest → newest).
+   * defaults to "asc" (oldest → newest). The server refuses orderBy, groupBy,
+   * aggregates, distinct, after() and explain on a history read.
    */
   history(
     opts: { from?: At; to?: At; limit?: number; order?: OrderDirection } = {},
@@ -370,7 +371,10 @@ export class Query {
     return this;
   }
 
-  /** Include each record's version in the result (for as_of cursors / CAS). */
+  /**
+   * Include each record's version in the result (for CAS). Refused with
+   * asOf, groupBy, aggregates and distinct.
+   */
   withVersion(on = true): this {
     this.withVersionFlag = on;
     return this;

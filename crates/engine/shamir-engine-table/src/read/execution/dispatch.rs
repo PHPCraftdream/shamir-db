@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use crate::read::dispatch::explain::contains_vector_similarity;
 use crate::read::dispatch::scan::KeysetSource;
+use crate::read::planning::read_shape::check_read_shape;
 use crate::read::vector::filtered_vector::{
     snapshot_vector_query, try_extract_filtered_vector_query,
 };
@@ -266,6 +267,9 @@ impl TableManager {
         let start = Instant::now();
         let batch_size = shamir_tunables::store_defaults::FULL_SCAN_BATCH;
         let interner = self.interner().get().await?;
+
+        let checked = check_read_shape(query, interner, ctx.interner_overlay_reverse())?;
+        let query = checked.as_ref().unwrap_or(query);
 
         // T4: temporal reads. `History` returns the per-key version
         // timeline for the records that currently match `where`;

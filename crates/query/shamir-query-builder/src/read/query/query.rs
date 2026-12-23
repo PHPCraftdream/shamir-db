@@ -334,7 +334,8 @@ impl Query {
 
     /// Read the state of the table as it was at a specific version.
     ///
-    /// Sets `temporal = AsOf { at: At::Version(version) }`.
+    /// Sets `temporal = AsOf { at: At::Version(version) }`. The server refuses
+    /// `with_version` and `explain` on an as-of read.
     pub fn as_of_version(mut self, version: u64) -> Self {
         self.temporal = Temporal::AsOf {
             at: At::Version(version),
@@ -354,6 +355,9 @@ impl Query {
     }
 
     /// Scan the full version history of the table (oldest → newest).
+    ///
+    /// The server refuses `order_by`, `group_by`, aggregates, `distinct`,
+    /// `after` and `explain` on a history read.
     pub fn history(mut self) -> Self {
         self.temporal = Temporal::History {
             from: None,
