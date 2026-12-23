@@ -249,11 +249,11 @@ async fn a_subscription_on_a_never_written_field_is_refused_before_it_is_sent() 
 
     let errors = [
         client
-            .execute_named("db", filtered)
+            .execute_named("db", watch_filtered)
             .await
             .expect_err("filter"),
         client
-            .execute_named("db", delivered)
+            .execute_named("db", watch_delivered)
             .await
             .expect_err("delivery"),
     ];
