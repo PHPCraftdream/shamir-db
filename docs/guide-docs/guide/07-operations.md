@@ -210,7 +210,7 @@ identity запрещает даже первый контакт; отключе
 `crates/server/shamir-sync/src/sync/replication/follower_loop`,
 `crates/server/shamir-sync/src/sync/replication/supervisor`,
 `crates/engine/shamir-db/src/shamir_db/execute/admin_db/admin_replication.rs`,
-`crates/server/shamir-server/shell/commands/maintenance/backup.rs`.
+`crates/server/shamir-sync/src/sync/durability/backup/offline.rs`.
 
 ## Session-only authentication
 
@@ -2528,7 +2528,7 @@ storage до возвращения успеха (а не оставались �
 уже решил в `wal_segment.rs`'s `#[cfg(not(unix))]` stub, что Windows не требует
 этой конкретной directory-entry durability guarantee). Истинное power-loss
 crash-тестирование непортативно и не покрывается unit-тестом; регрессионный
-guard — interrupted-copy тест в `tests/restore_tests.rs`, проверяющий ближайший
+guard — interrupted-copy тест в `crates/server/shamir-server/src/tests/durability/restore_tests.rs`, проверяющий ближайший
 портативный прокси. См. `KNOWN_LIMITATIONS.md` §9.
 
 ### Штамп формата и обновление версии (format epoch)
@@ -3821,7 +3821,7 @@ ShamirDb/сервера прерывается** с отказом того же
 Три окна остаются известными ограничениями, а не обещаниями забора. Их устранение (повторная проверка забора в точке эффекта либо резервирование базы на всё время выполнения DDL, атомарная публикация строки каталога, забор пути pull-применения) вынесено за пределы этого релиза; поведение продукта здесь не меняется.
 
 1. **Обычный DDL, допущенный до захвата забора, может создать объект с другим определением.** Проверка забора выполняется один раз на входе батча (`crates/engine/shamir-db/src/shamir_db/execute/repo_admin/db_execute.rs`); дальше обработчик индексов только разрешает таблицу и проверяет существование семейства индексов, не резервируя базу и не перепроверяя забор (`crates/engine/shamir-db/src/shamir_db/execute/admin_ddl/admin_table_index.rs`). Поэтому обычный `CREATE INDEX i`, прошедший вход до захвата, может выполниться уже после того, как операция `Apply` записала свой `pre_state=absent`, и создать **другой** индекс с тем же именем. Возобновление считает существование объекта эффектом операции и проверяет только наличие, а не определение (`crates/engine/shamir-db/src/shamir_db/execute/admin_db/schema_migration/apply/apply_operations.rs`; `crates/engine/shamir-db/src/shamir_db/execute/admin_db/schema_migration/apply/effects/ddl_postconditions.rs`). Расхождение не обнаруживается автоматически: перед возобновлением сверьте объекты из `status`/`plan` с фактическим каталогом и при расхождении действуйте по процедуре из раздела [In-doubt: что читать из status и кто reconcile](#in-doubt-что-читать-из-status-и-кто-reconcile).
-2. **`RENAME DATABASE` публикует новую строку каталога и удаляет старую отдельным шагом.** Между записью новой строки (`rename_db_locked` в `crates/engine/shamir-db/src/shamir_db/shamir_db/db/db_management/database.rs`) и удалением старой падение оставляет два имени с одной идентичностью; при открытии `ensure_database_identity` отвергает повторное назначение идентичности (`crates/engine/shamir-db/src/shamir_db/system_store/catalogue/schema_migrations/identity.rs`), и открытие `ShamirDb` завершается ошибкой. Отдельной процедуры ремонта такой пары имён в руководстве нет: восстанавливайте `data_dir` из резервной копии, снятой до переименования (см. [Restore до/вместо обновления схемы](#restore-до-вместо-обновления-схемы)).
+2. **`RENAME DATABASE` публикует новую строку каталога и удаляет старую отдельным шагом.** Между записью новой строки (`rename_db_locked` в `crates/engine/shamir-db/src/shamir_db/shamir_db/db/db_management/database.rs`) и удалением старой падение оставляет два имени с одной идентичностью; при открытии `ensure_database_identity` отвергает повторное назначение идентичности (`crates/engine/shamir-db/src/shamir_db/system_store/catalogue/schema_migrations/identity.rs`), и открытие `ShamirDb` завершается ошибкой. Отдельной процедуры ремонта такой пары имён в руководстве нет: восстанавливайте `data_dir` из резервной копии, снятой до переименования (см. [Restore до/вместо обновления схемы](#restore-довместо-обновления-схемы)).
 3. **Pull-применение репликации пишет назначение вне забора.** Цикл follower применяет пачку прямо к репозиторию (`crates/server/shamir-sync/src/sync/replication/follower_loop/loop_body.rs`), не проходя ни входную проверку обслуживаемой базы, ни резервирование цели; активация подписки публикует строку подписки, сбрасывает интернер и каталог и обновляет кэш карантина (сам путь применения к назначению она не заборит) (`crates/engine/shamir-db/src/shamir_db/execute/admin_db/admin_replication.rs`). Забор не останавливает репликацию сам: перед `apply` остановите её на целевых базах (см. [Maintenance fence: что блокируется и что видит писатель](#maintenance-fence-что-блокируется-и-что-видит-писатель)).
 
 Двойные сбои, описанные выше в том же разделе о заборе, остаются ограничениями и здесь: привязка-сирота после перезапуска устраняется только пересозданием таблицы, а расхождение `bound_in` после миграционного UNBIND — только согласованием через доверенный офлайн-встраиватель; штатной процедуры ни для одного из них нет; восстановление привязки-сироты из резервной копии, снятой до этой DDL, — операция над всем `data_dir`, а не восстановление одной таблицы на месте.
