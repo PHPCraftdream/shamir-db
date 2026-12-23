@@ -1,11 +1,13 @@
 /** The client seam: learn before lowering, name the reply after. */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DictionaryCache } from '../../dictionary-cache.js';
 import { Query } from '../../../../builders/read/query.js';
 import { filter } from '../../../../builders/read/filter.js';
 import { createCursor } from '../../../../builders/read/cursor.js';
 import { NumericSession } from '../session.js';
+import { ADMIN_MEMBERS, HOLD_MEMBERS, LIST_MEMBERS } from '../service-records.js';
 import { ShamirDbError } from '../../../errors.js';
 import { execute, fakeServer, wire } from './fixtures.js';
 
@@ -93,6 +95,32 @@ describe('NumericSession', () => {
     expect(response.results['g'].records).toEqual([{ created_group: 'readers', group_id: 3 }]);
     expect(response.results['l'].records).toEqual([{ tables: ['a'], repo: 'main' }]);
     expect(response.results['d'].records).toEqual([{ dropped: 'x', existed: true }]);
+  });
+
+  it('names admin replies by the table the server and the Rust client use', () => {
+    const vectors = JSON.parse(readFileSync(new URL(
+      '../../../../../../../../query/shamir-query-types/test-vectors/admin_reply_members.json',
+      import.meta.url,
+    ), 'utf8')) as { replies: Record<string, string[][]>; journal_hold: string[] };
+    const lists = Object.fromEntries(Object.entries(LIST_MEMBERS).map(([key, members]) => [`list_${key}`, [members]]));
+    expect({ ...ADMIN_MEMBERS, ...lists }).toEqual(vectors.replies);
+    expect(HOLD_MEMBERS).toEqual(vectors.journal_hold);
+  });
+
+  it('tells an index that was already there from a new sorted one', async () => {
+    const session = new NumericSession(new DictionaryCache(), fakeServer(['age']));
+    const index = { create_index: 'by_age', table: 't', repo: 'main', fields: [['age']], sorted: true,
+      unique: false, if_not_exists: true };
+    const created = await run(session, execute({ i: index }), { i: { records: [admin('by_age', 't', false, true)] } });
+    expect(created.results['i'].records).toEqual([
+      { created_index: 'by_age', table: 't', unique: false, sorted: true },
+    ]);
+    const existed = await run(session, execute({ i: index }), {
+      i: { records: [admin('by_age', 't', 'main', false, true)] },
+    });
+    expect(existed.results['i'].records).toEqual([
+      { created_index: 'by_age', table: 't', repo: 'main', created: false, existed: true },
+    ]);
   });
 
   it('names typed replies and the field paths of a schema receipt', async () => {

@@ -168,6 +168,45 @@ async fn subscribe_with_unsupported_filter_operator_is_refused_through_handler()
 }
 
 #[tokio::test]
+async fn subscribe_with_a_reserved_absent_field_id_is_refused_through_handler() {
+    let Fixture {
+        registry,
+        conn,
+        session,
+        handler,
+        scope,
+    } = fixture().await;
+    let absent = IdPath::new(vec![FieldId::new(u64::MAX).expect("nonzero")]).expect("id path");
+    let op = SubscribeOp {
+        incarnations: false,
+        subscribe: vec![SubscriptionSource {
+            table: TableRef::with_repo("main", "users"),
+            filter: Some(Filter::Ne {
+                field: FieldTarget::Source(absent),
+                value: lit("paid"),
+            }),
+            events: Default::default(),
+        }],
+        deliver: DeliverMode::Records,
+        initial: false,
+        from_version: None,
+    };
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.scopes([scope]);
+    batch.subscribe("s", op);
+    let response = execute_through_handler(&handler, &session, &conn, batch.build()).await;
+    assert!(
+        matches!(
+            &response,
+            DbResponse::Error { fault } if fault.code == WireFaultCode::UnknownFieldId
+        ),
+        "a reserved absent id refuses the whole request, got {response:?}"
+    );
+    assert_eq!(registry.count(), 0, "no subscription may be reserved");
+}
+
+#[tokio::test]
 async fn subscribe_to_unknown_table_is_refused_through_handler() {
     let Fixture {
         registry,

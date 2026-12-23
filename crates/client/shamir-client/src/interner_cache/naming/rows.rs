@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 use shamir_collections::TMap;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{admin_reply_members, FieldId, QueryRecord, JOURNAL_HOLD_MEMBERS};
 use shamir_query_types::write::DVal;
 use shamir_types::codecs::interned::record_view_deintern_with;
 use shamir_types::record_view::{RecordValue, RecordView};
@@ -55,6 +55,45 @@ pub(super) fn dval_to_value(dval: &DVal, lookup: &Lookup<'_>) -> Result<QueryVal
         }
         DVal::Executable(_) => QueryValue::Null,
     })
+}
+
+/// Give the values of a positional admin reply their member names.
+pub(super) fn name_admin(key: &str, records: &mut [QueryRecord]) -> Result<(), ClientError> {
+    let unnamed =
+        || ClientError::Protocol(format!("admin reply of {key:?} has an unexpected shape"));
+    let plain = |value: &DVal| dval_to_value(value, &|_, _| None).map_err(|_| unnamed());
+    let named = |members: &[&str], values: &[QueryValue]| {
+        let mut map = shamir_collections::new_map();
+        for (member, value) in members.iter().zip(values) {
+            map.insert((*member).to_owned(), value.clone());
+        }
+        QueryValue::Map(map)
+    };
+    for record in records {
+        let QueryRecord::Result(DVal::Array(values), _) = record else {
+            continue;
+        };
+        let members = admin_reply_members(key, values.len()).ok_or_else(unnamed)?;
+        let mut values = values.iter().map(plain).collect::<Result<Vec<_>, _>>()?;
+        if key == "list_journal_holds" {
+            for (member, value) in members.iter().zip(&mut values) {
+                let (&"journal_holds", QueryValue::List(rows)) = (member, value) else {
+                    continue;
+                };
+                for row in rows {
+                    let QueryValue::List(cells) = row else {
+                        return Err(unnamed());
+                    };
+                    if cells.len() != JOURNAL_HOLD_MEMBERS.len() {
+                        return Err(unnamed());
+                    }
+                    *row = named(JOURNAL_HOLD_MEMBERS, cells);
+                }
+            }
+        }
+        *record = QueryRecord::Direct(named(members, &values));
+    }
+    Ok(())
 }
 
 /// Outcome of de-interning one id-keyed record.

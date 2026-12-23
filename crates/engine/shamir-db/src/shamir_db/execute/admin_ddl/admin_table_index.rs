@@ -421,6 +421,7 @@ impl ShamirAdminExecutor {
                 return Ok(admin_result(mpack!({
                     "created_index": @(QueryValue::Str(op.create_index.clone())),
                     "table": @(QueryValue::Str(op.table.clone())),
+                    "repo": @(QueryValue::Str(op.repo.clone())),
                     "created": false,
                     "existed": true,
                 })))?;

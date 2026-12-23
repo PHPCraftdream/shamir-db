@@ -15,7 +15,7 @@ use shamir_types::types::value::QueryValue;
 
 use super::plan::{Absent, LabelSpec, NamePlan, SlotPlan};
 use super::repo_names::RepoNames;
-use super::rows::{deintern_id_bytes_row, dval_map, dval_to_value, RowDeintern};
+use super::rows::{deintern_id_bytes_row, dval_map, dval_to_value, name_admin, RowDeintern};
 use crate::error::ClientError;
 use crate::interner_cache::ops::Fenced;
 use crate::Client;
@@ -207,6 +207,7 @@ impl Naming<'_> {
                     out.value = Some(QueryResultValue::Loop(named));
                 }
             }
+            SlotPlan::Admin(key) => name_admin(key, &mut out.records)?,
             SlotPlan::Subscribe(_) | SlotPlan::Opaque => {}
         }
         Ok(out)

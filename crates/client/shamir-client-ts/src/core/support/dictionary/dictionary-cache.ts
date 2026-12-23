@@ -46,8 +46,8 @@ export class DictionaryFieldError extends Error {
   readonly code = 'unknown_field';
   readonly field: string;
 
-  constructor(field: string) {
-    super(`field '${field}' is not in the delivered dictionary (op-61 touch retried once, still unresolved)`);
+  constructor(field: string, message?: string) {
+    super(message ?? `field '${field}' is not in the delivered dictionary (op-61 touch retried once, still unresolved)`);
     this.name = 'DictionaryFieldError';
     this.field = field;
   }

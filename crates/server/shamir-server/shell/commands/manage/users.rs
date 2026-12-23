@@ -220,7 +220,7 @@ impl UserCli {
                     "DropUser",
                     Guard::Destroy { yes, loss },
                     drop.build().map_err(|_| ShellError::Usage)?,
-                    Reply::Fields(&["dropped_user", "existed"]),
+                    Reply::Fields("drop_user"),
                 )
             }
             Self::Superuser { name, state, yes } => {
@@ -273,7 +273,7 @@ impl GroupCli {
                     "CreateGroup",
                     Guard::Change { yes },
                     op,
-                    Reply::Fields(&["created_group", "group_id"]),
+                    Reply::Fields("create_group"),
                 )
             }
             Self::Drop {
@@ -292,7 +292,7 @@ impl GroupCli {
                     "DropGroup",
                     Guard::Destroy { yes, loss },
                     drop.build().map_err(|_| ShellError::Usage)?,
-                    Reply::Fields(&["dropped_group_id", "existed"]),
+                    Reply::Fields("drop_group"),
                 )
             }
             Self::Rename { name, to, yes } => {
@@ -306,7 +306,7 @@ impl GroupCli {
                     "RenameGroup",
                     Guard::Change { yes },
                     op,
-                    Reply::Fields(&["group_id", "to"]),
+                    Reply::Fields("rename_group"),
                 )
             }
             Self::Add { name, user, yes } => {
