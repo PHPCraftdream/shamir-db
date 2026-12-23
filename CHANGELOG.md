@@ -72,9 +72,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: an insert with `on_conflict` could be arbitrated by a unique index
   created again on other fields; it is refused with `validation`.
 - Fixed: a filtered vector search could run while its index was being dropped.
-- Changed: a `$cond` in a written value whose condition no row can answer is
-  refused with `validation` before the batch runs; a condition on a selected
-  output stored the `else` branch in silence.
+- **Breaking:** a value that depends on a row where none is read is refused
+  with `validation` before the batch runs: in inserted rows, `update.set`,
+  upsert, sub-batch `bind`, the list of `for_each` and call parameters, a
+  `$cond` that tests a field (any depth; compare values with `value_eq` and the
+  like), a `$ref` compared inside a `$cond`, and a `$nav`; in call parameters
+  also any `$ref`. Such a condition chose a branch in silence and such a `$ref`
+  was null. A `$ref` to a field of the written document works as before.
 
 ### An answer no longer depends on an index
 - Fixed: a sorted index compared numbers by type: ranges, `ORDER BY`, keyset

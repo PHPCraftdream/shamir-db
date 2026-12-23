@@ -38,7 +38,7 @@ pub use resolve::{
     resolve_field, resolve_field_ref, resolve_filter_query, resolve_filter_value,
 };
 pub use row_form::{
-    check_having_filter, check_row_filter, check_value_row_forms, check_write_value_row_forms,
+    check_having_filter, check_row_filter, check_rowless_value, check_value_row_forms,
 };
 // Crate-internal only (used by the ForEach executor to detect/resolve the
 // "whole column" `@alias[].field` form of `over` — Epic04/B, #653).

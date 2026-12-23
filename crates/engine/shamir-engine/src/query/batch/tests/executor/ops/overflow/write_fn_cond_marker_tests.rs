@@ -356,3 +356,154 @@ async fn write_value_with_an_unanswerable_cond_is_refused_at_batch_entry() {
         "expected a validation refusal, got {err:?}"
     );
 }
+
+/// Runs one op built over `orders` and expects the batch-entry refusal.
+async fn assert_refused(add: impl FnOnce(&mut Batch, Rc<dyn FieldResolver>, FilterValue)) {
+    let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
+    let scope = table_scope(&resolver, "orders", &["total", "band"]).await;
+    let on_field = cond(
+        filter::eq(scope.as_ref(), "total", 5).unwrap(),
+        "high",
+        "low",
+    );
+    let mut b = Batch::new();
+    b.id(1);
+    add(&mut b, scope, on_field);
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
+
+    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+        .await
+        .expect_err("a value that depends on a row must be refused");
+    assert!(
+        matches!(err, BatchError::QueryError { ref code, .. }
+            if code.as_deref() == Some("validation")),
+        "expected a validation refusal, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn every_written_surface_refuses_a_value_that_depends_on_a_row() {
+    // insert, behind a branch
+    assert_refused(|b, scope, on_field| {
+        let nested = cond(filter::value_gte(1_i64, 0_i64), on_field, "x");
+        b.try_insert(
+            "op",
+            write::insert("orders").row(doc().set("band", nested).unwrap()),
+            &scope,
+        )
+        .unwrap();
+    })
+    .await;
+    // update.set, inside a function
+    assert_refused(|b, scope, on_field| {
+        b.try_update(
+            "op",
+            write::update("orders").scoped(scope).set(
+                doc()
+                    .set("band", func("strings/lower", [on_field]))
+                    .unwrap(),
+            ),
+        )
+        .unwrap();
+    })
+    .await;
+    // upsert value
+    assert_refused(|b, scope, on_field| {
+        b.try_upsert(
+            "op",
+            write::upsert("orders")
+                .scoped(scope)
+                .key(doc().set("total", 1).unwrap())
+                .value(doc().set("band", on_field).unwrap()),
+        )
+        .unwrap();
+    })
+    .await;
+    // insert inside a loop body
+    assert_refused(|b, scope, on_field| {
+        let mut body = Batch::new();
+        body.try_insert(
+            "row",
+            write::insert("orders").row(doc().set("band", on_field).unwrap()),
+            &scope,
+        )
+        .unwrap();
+        let over = FilterValue::Array(vec![FilterValue::Int(1)]);
+        b.for_each("op", over, 0, body.build());
+    })
+    .await;
+    // the loop list itself
+    assert_refused(|b, _, on_field| {
+        let over = FilterValue::Array(vec![on_field]);
+        b.for_each("op", over, 0, Batch::new().build());
+    })
+    .await;
+    // a sub-batch bind
+    assert_refused(|b, _, on_field| {
+        let mut bind = shamir_collections::new_map();
+        bind.insert(BindingSlot(0), on_field);
+        b.sub_batch("op", Batch::new().build(), bind);
+    })
+    .await;
+    // a call parameter: a bare `$ref` was passed on as null
+    assert_refused(|b, scope, _| {
+        b.call(
+            "op",
+            "any_function",
+            [val::col(scope.as_ref(), "total").unwrap()],
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn written_values_that_need_no_stored_row_are_kept() {
+    let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
+    let fields = ["total", "copy", "low", "band", "name"];
+    let scope = table_scope(&resolver, "orders", &fields).await;
+    let name = || col(scope.as_ref(), "name").unwrap();
+
+    let mut b = Batch::new();
+    b.id(1);
+    b.try_insert(
+        "make_row",
+        write::insert("orders").row(
+            doc()
+                .set("name", "EVE")
+                .unwrap()
+                // `$ref` to a sibling of the written document.
+                .set("copy", name())
+                .unwrap()
+                .set("low", func("strings/lower", [name()]))
+                .unwrap()
+                .set("band", cond(filter::value_gte(2_i64, 1_i64), "high", "low"))
+                .unwrap(),
+        ),
+        &scope,
+    )
+    .unwrap();
+    let check = b
+        .try_query("check", Query::from("orders").with_scope(Rc::clone(&scope)))
+        .unwrap();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
+
+    let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+        .await
+        .unwrap();
+    let row = &resp.results[&OpSlot(check.slot())].records[0];
+    for (field, expected) in [("copy", "EVE"), ("low", "eve"), ("band", "high")] {
+        assert_eq!(
+            direct_row_str(row, &resolver, "orders", field).await,
+            Some(expected.to_owned()),
+            "{field}"
+        );
+    }
+}

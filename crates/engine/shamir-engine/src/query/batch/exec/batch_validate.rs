@@ -275,8 +275,8 @@ fn validate_row_forms(entry: &QueryEntry, alias: &str) -> Result<(), BatchError>
     })
 }
 
-/// The `$cond` conditions inside the values a write stores. One no row can
-/// answer would store a branch in silence.
+/// The values a write stores, and those a loop, sub-batch or call passes on:
+/// no row is read for them, so one that depends on a row is refused.
 fn validate_write_values(entry: &QueryEntry, alias: &str) -> Result<(), BatchError> {
     match &entry.op {
         BatchOp::Update(update) => check_write_value(alias, &update.set),
@@ -296,16 +296,23 @@ fn validate_write_values(entry: &QueryEntry, alias: &str) -> Result<(), BatchErr
             // An undecodable record is refused by the insert itself.
             .filter_map(|record| wire_decode::<DVal>(record.as_slice()).ok())
             .try_for_each(|record| check_write_value(alias, &record)),
+        BatchOp::Batch(sub) => sub
+            .bind
+            .values()
+            .try_for_each(|value| check_rowless(alias, value, true)),
+        BatchOp::ForEach(for_each) => check_rowless(alias, &for_each.over, true),
+        // A call parameter has no document either: a `$ref` there was null.
+        BatchOp::Call(call) => call
+            .params
+            .iter()
+            .try_for_each(|value| check_rowless(alias, value, false)),
         _ => Ok(()),
     }
 }
 
 fn check_write_value(alias: &str, value: &DVal) -> Result<(), BatchError> {
     match value {
-        DVal::Executable(value) => map_row_form_result(
-            alias,
-            crate::query::filter::check_write_value_row_forms(value),
-        ),
+        DVal::Executable(value) => check_rowless(alias, value, true),
         DVal::Map(map) => map
             .values()
             .try_for_each(|child| check_write_value(alias, child)),
@@ -314,6 +321,13 @@ fn check_write_value(alias: &str, value: &DVal) -> Result<(), BatchError> {
             .try_for_each(|child| check_write_value(alias, child)),
         _ => Ok(()),
     }
+}
+
+fn check_rowless(alias: &str, value: &FilterValue, field_refs: bool) -> Result<(), BatchError> {
+    map_row_form_result(
+        alias,
+        crate::query::filter::check_rowless_value(value, field_refs),
+    )
 }
 
 fn map_row_form_result(alias: &str, result: Result<(), String>) -> Result<(), BatchError> {

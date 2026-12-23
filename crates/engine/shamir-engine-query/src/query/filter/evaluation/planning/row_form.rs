@@ -9,6 +9,10 @@ const VECTOR: &str = "vector similarity has no per-row form: it answers only a r
 const IDENTITY: &str = "a filter cannot address the record id";
 const OUTPUT: &str = "a filter cannot address a selected output outside HAVING";
 const HAVING_OUTPUT: &str = "HAVING supports comparisons, null tests, in and not_in on an output";
+const ROWLESS_TEST: &str =
+    "no row is read here: a $cond may compare values only (value_eq and the \
+                            like over literals, $query and $param), not test a field";
+const ROWLESS_REF: &str = "no row is read here: this $ref or $nav has nothing to read";
 const COMPUTED: &str = "a computed comparison takes cmp eq, ne, gt, gte, lt or lte and no \
                         expr_args";
 
@@ -28,10 +32,45 @@ pub fn check_value_row_forms(value: &FilterValue) -> Result<(), String> {
     walk_value(value, true)
 }
 
-/// [`check_value_row_forms`] for a value a write stores, where there is no
-/// selected output either.
-pub fn check_write_value_row_forms(value: &FilterValue) -> Result<(), String> {
-    walk_value(value, false)
+/// Refuses, in a value resolved where no stored row is read (a written
+/// value, a `bind`, a loop list, a call parameter), what would read one and
+/// answer in silence: a field test inside `$cond`, a `$ref` it compares, a
+/// `$nav`. `field_refs` admits a `$ref` outside conditions: a write resolves it
+/// against the written document or fails.
+pub fn check_rowless_value(value: &FilterValue, field_refs: bool) -> Result<(), String> {
+    let each = |values: &[FilterValue]| {
+        values
+            .iter()
+            .try_for_each(|v| check_rowless_value(v, field_refs))
+    };
+    match value {
+        FilterValue::FieldRef { .. } if !field_refs => Err(ROWLESS_REF.to_string()),
+        FilterValue::Navigation { .. } => Err(ROWLESS_REF.to_string()),
+        FilterValue::Array(items) => each(items),
+        FilterValue::FnCall { call } => each(call.args()),
+        FilterValue::Expr { expr } => each(&expr.args),
+        FilterValue::Cond { cond } => {
+            check_rowless_condition(&cond.condition)?;
+            check_rowless_value(&cond.then, field_refs)?;
+            check_rowless_value(&cond.or_else, field_refs)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Only comparisons of values can hold or fail without a row.
+fn check_rowless_condition(filter: &Filter) -> Result<(), String> {
+    match filter {
+        Filter::And { filters } | Filter::Or { filters } => {
+            filters.iter().try_for_each(check_rowless_condition)
+        }
+        Filter::Not { filter } => check_rowless_condition(filter),
+        Filter::ValueCompare { left, right, .. } => {
+            check_rowless_value(left, false)?;
+            check_rowless_value(right, false)
+        }
+        _ => Err(ROWLESS_TEST.to_string()),
+    }
 }
 
 fn walk_filter(filter: &Filter, outputs: bool) -> Result<(), String> {
