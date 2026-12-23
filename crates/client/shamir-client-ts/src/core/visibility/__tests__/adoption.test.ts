@@ -126,6 +126,24 @@ describe('visibility wire adoption', () => {
     } finally { await f.client.close(); }
   });
 
+  // The refused commit leaves the handle open on the server (code 111).
+  it('rolls back a transaction whose commit is refused as rollback-only', async () => {
+    const f = await fixture();
+    try {
+      const result = f.client.db('db').tx(async () => 1);
+      const rejected = expect(result).rejects.toMatchObject({
+        code: 'tx_rollback_only', retryable: false, clientAction: 'rollback_and_restart',
+      });
+      await f.nextRequest();
+      f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
+      await f.nextRequest();
+      f.respondNumeric({ kind: 'error', code: 'tx_rollback_only' });
+      expect(await f.nextRequest()).toMatchObject({ op: 'tx_rollback', tx_handle: 7 });
+      f.respondNumeric({ kind: 'tx_rolled_back', tx_handle: 7 });
+      await rejected;
+    } finally { await f.client.close(); }
+  });
+
   // RV-WAL-3B29232E: indeterminate outcome throws like aborted but carries
   // its own classification on the attached transaction.
   it('rv_wal_3b29232e indeterminate transaction maps to an error carrying transaction', async () => {

@@ -371,6 +371,9 @@ pub enum TxError {
     /// existing client retry covers it.
     #[error("tx {} wounded (wound-wait abort)", tx_version)]
     Wounded { tx_version: u64 },
+    /// A refused batch left part of its writes staged; nothing is committed.
+    #[error("transaction can only be rolled back: a refused batch staged writes")]
+    RollbackOnly,
     /// FG-7: a CAS (`expected_version`) check failed at commit time — a
     /// concurrent committer changed the key's version between the
     /// immediate `check_expected_version` staging-time check and this tx's
@@ -418,6 +421,7 @@ impl TxError {
                 abort(WireFaultCode::TxConflict)
             }
             Self::UniqueViolation { .. } => abort(WireFaultCode::UniqueViolation),
+            Self::RollbackOnly => abort(WireFaultCode::TxRollbackOnly),
             // FG-7: commit-time CAS failures retain the staging-time code.
             Self::CasConflict { .. } => abort(WireFaultCode::VersionConflict),
             Self::WalRequiresReopen => abort(WireFaultCode::WalRequiresReopen),
@@ -501,7 +505,7 @@ impl From<TxError> for DbError {
             error @ TxError::CasConflict { .. } => DbError::VersionConflict(error.to_string()),
             // DbError has no expiry category; retain the diagnostic without
             // misclassifying expiry as a retryable transaction conflict.
-            error @ (TxError::Expired { .. } | TxError::Cancelled) => {
+            error @ (TxError::Expired { .. } | TxError::Cancelled | TxError::RollbackOnly) => {
                 DbError::Internal(error.to_string())
             }
         }
@@ -687,6 +691,12 @@ pub(in crate::tx) async fn commit_tx_inner(
     // Record locks are released even if this future is dropped while the commit
     // waits to start; `CommitDriver` takes them over below.
     let mut locks = TxLockGuard::new(&mut tx, repo);
+
+    // Before anything runs: a commit must never store part of a refused batch.
+    if locks.is_rollback_only() {
+        locks.release().await;
+        return Err(TxError::RollbackOnly);
+    }
 
     // Level-3 wound-wait: a tx wounded by an older (higher-priority) tx must
     // abort even if it finished all its statements. The check runs at commit

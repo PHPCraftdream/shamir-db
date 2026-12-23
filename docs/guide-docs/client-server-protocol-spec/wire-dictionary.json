@@ -19203,6 +19203,12 @@
      "wire": "TransactionAborted",
      "shape": "unit",
      "serde": []
+    },
+    {
+     "name": "TxRollbackOnly",
+     "wire": "TxRollbackOnly",
+     "shape": "unit",
+     "serde": []
     }
    ]
   },

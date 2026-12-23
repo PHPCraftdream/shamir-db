@@ -209,6 +209,8 @@ const receipt = await client.txCommit('shop', tx.tx_handle, { mode: 'strict' });
 await client.waitForVisibility('shop', 'main', receipt.commit_version, { mode: 'strict' });
 ```
 
+Отклонённый `txExecute`, успевший что-то накопить, оставляет транзакции только откат: следующие `txExecute` и `txCommit` отвечают `tx_rollback_only` (не повторяемо, действие `rollback_and_restart`) — вызовите `txRollback` и начните заново. `db.tx` откатывает сам.
+
 `txCommit` делает одну попытку и разрешается только для закоммиченной транзакции: `aborted` и `indeterminate` — `ShamirDbError` с исходом в `error.transaction`. Если ответа нет (`RequestTimeoutError`, `ConnectionClosedError`), исход неизвестен: повторять вслепую нельзя.
 
 ## Объект базы `db(name)`

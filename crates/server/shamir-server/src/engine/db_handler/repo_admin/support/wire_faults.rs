@@ -206,6 +206,7 @@ pub(crate) fn decided_fault_code(code: &str) -> Option<WireFaultCode> {
         "cursor_id_conflict" => WireFaultCode::CursorIdConflict,
         "unsupported_query_version" => WireFaultCode::UnsupportedQueryVersion,
         "transaction_aborted" => WireFaultCode::TransactionAborted,
+        "tx_rollback_only" => WireFaultCode::TxRollbackOnly,
         // Untagged refusals and a table reference no batch scope can resolve.
         "query" | "batch_table_ref" => WireFaultCode::InvalidRequest,
         _ => return None,
@@ -350,6 +351,7 @@ pub fn db_fault_label(fault: &WireFault) -> String {
         WireFaultCode::CursorIdConflict => "cursor_id_conflict".to_string(),
         WireFaultCode::UnsupportedQueryVersion => "unsupported_query_version".to_string(),
         WireFaultCode::TransactionAborted => "transaction_aborted".to_string(),
+        WireFaultCode::TxRollbackOnly => "tx_rollback_only".to_string(),
     }
 }
 

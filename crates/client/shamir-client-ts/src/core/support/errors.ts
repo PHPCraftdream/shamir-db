@@ -134,6 +134,7 @@ export const FAULT_CODE_TEXT: Readonly<Record<string, string>> = Object.freeze({
   cursor_id_conflict: 'Cursor id conflict',
   unsupported_query_version: 'Unsupported query language version',
   transaction_aborted: 'Transaction aborted',
+  tx_rollback_only: 'Roll back the transaction and start again',
 });
 
 /** Local prose for a wire fault code; unknown labels render verbatim.
@@ -171,7 +172,8 @@ export type FaultClientAction =
   | 'sign_request'
   | 'simplify_request'
   | 'correct_record'
-  | 'create_index';
+  | 'create_index'
+  | 'rollback_and_restart';
 
 /** Required client action per dedicated fault label (codes 38 and up). */
 export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction>> = Object.freeze({
@@ -248,6 +250,7 @@ export const FAULT_CODE_CLIENT_ACTION: Readonly<Record<string, FaultClientAction
   cursor_id_conflict: 'retry_with_backoff',
   unsupported_query_version: 'check_availability',
   transaction_aborted: 'refresh_state',
+  tx_rollback_only: 'rollback_and_restart',
 });
 
 /** Required client recovery action for a fault label; undefined for codes 0..=37 and unknown labels. */

@@ -119,6 +119,7 @@ const ACTIONS: [(&str, &str); 73] = [
     ("cursor_id_conflict", "retry_with_backoff"),
     ("unsupported_query_version", "check_availability"),
     ("transaction_aborted", "refresh_state"),
+    ("tx_rollback_only", "rollback_and_restart"),
 ];
 
 fn db(code: &str) -> ClientError {
@@ -132,7 +133,7 @@ fn db(code: &str) -> ClientError {
 
 #[test]
 fn every_wire_code_follows_the_typescript_tables() {
-    assert!(WireFaultCode::all().count() >= 111, "closed code space");
+    assert!(WireFaultCode::all().count() >= 112, "closed code space");
     for code in WireFaultCode::all() {
         let label = code.label();
         let error = db(label);

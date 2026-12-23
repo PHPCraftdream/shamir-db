@@ -162,6 +162,7 @@ pub enum TransactionAbortReason {
     CursorIdConflict = 108,
     UnsupportedQueryVersion = 109,
     TransactionAborted = 110,
+    TxRollbackOnly = 111,
 }
 
 impl TransactionAbortReason {
@@ -299,6 +300,7 @@ impl TransactionAbortReason {
             Self::CursorIdConflict => WireFaultCode::CursorIdConflict,
             Self::UnsupportedQueryVersion => WireFaultCode::UnsupportedQueryVersion,
             Self::TransactionAborted => WireFaultCode::TransactionAborted,
+            Self::TxRollbackOnly => WireFaultCode::TxRollbackOnly,
         }
     }
 
@@ -426,6 +428,7 @@ impl TransactionAbortReason {
             WireFaultCode::CursorIdConflict => Self::CursorIdConflict,
             WireFaultCode::UnsupportedQueryVersion => Self::UnsupportedQueryVersion,
             WireFaultCode::TransactionAborted => Self::TransactionAborted,
+            WireFaultCode::TxRollbackOnly => Self::TxRollbackOnly,
         }
     }
 

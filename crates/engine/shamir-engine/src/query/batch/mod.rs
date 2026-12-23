@@ -165,7 +165,9 @@ pub use execution_deadline::ExecutionDeadline;
 pub use executor_traits::{
     AdminExecutor, BatchResolver, CommitClaim, FunctionInvoker, TableResolver,
 };
-pub use interactive_tx::{commit_interactive_tx, execute_in_open_tx, open_interactive_tx};
+pub use interactive_tx::{
+    commit_interactive_tx, execute_in_open_tx, open_interactive_tx, rollback_only_error,
+};
 pub use query_runner::QueryRunner;
 pub use runner::bound_value::CallInputs;
 pub use shamir_query_types::batch::{

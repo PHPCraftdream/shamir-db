@@ -123,13 +123,21 @@ impl TxWork {
             }
             Self::Commit => {
                 let open = tx.take().ok_or(ShellError::TransactionState)?;
+                let sent = sdk.tx_commit(&open.db, open.handle, None).await;
                 let CommitResult::Committed {
                     transaction,
                     visibility,
-                } = sdk
-                    .tx_commit(&open.db, open.handle, None)
-                    .await
-                    .map_err(request_error)?;
+                } = match sent {
+                    Ok(committed) => committed,
+                    Err(error) => {
+                        let failure = request_error(error);
+                        // The server still holds it: keep it for `tx rollback`.
+                        if failure == ShellError::TransactionRollbackOnly {
+                            *tx = Some(open);
+                        }
+                        return Err(failure);
+                    }
+                };
                 Ok(json!({
                     "committed": true,
                     "tx_id": transaction.tx_id.to_string(),

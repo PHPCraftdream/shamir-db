@@ -16,6 +16,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A refused batch cannot be half committed
+- Fixed: a batch refused inside an interactive transaction could leave part of
+  its writes staged, and a commit stored them (for example the children changed
+  by `ON UPDATE CASCADE` while the parent update was refused, breaking the
+  foreign key).
+- Breaking: after a refused `tx_execute` batch that staged anything, further
+  batches and the commit answer the new fault `tx_rollback_only` (111); only
+  rollback is possible. A batch refused before it staged anything leaves the
+  transaction usable. Clients name the action `rollback_and_restart`, not
+  retryable. TypeScript and Node `db.tx` roll the transaction back.
+
 ### A follower survives what is not its end
 - Fixed: a `default`, `auto_now`, `auto_now_add`, `foreign_key`, `scalar` or
   `transform` rule on the leader made every Hello and Pull fail and stopped the

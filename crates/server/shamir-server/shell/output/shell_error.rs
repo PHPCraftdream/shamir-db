@@ -157,6 +157,8 @@ pub(crate) enum ShellError {
     TransactionState,
     /// The transaction was not committed.
     TransactionAborted,
+    /// `tx_rollback_only`: a refused batch left writes staged.
+    TransactionRollbackOnly,
     /// An output file exists already or cannot be written.
     OutputFile,
 }
@@ -220,6 +222,7 @@ impl ShellError {
             ShellError::InteractiveOnly => "interactive_only",
             ShellError::TransactionState => "transaction_state",
             ShellError::TransactionAborted => "transaction_aborted",
+            ShellError::TransactionRollbackOnly => "tx_rollback_only",
             ShellError::OutputFile => "output_file_refused",
             ShellError::ObsoleteProfileField(_) => "obsolete_profile_field",
             ShellError::PrimaryLoginRequired => "primary_login_required",
@@ -321,6 +324,9 @@ impl ShellError {
                  transaction need one open on the same database"
             }
             ShellError::TransactionAborted => "the transaction was not committed",
+            ShellError::TransactionRollbackOnly => {
+                "an earlier batch left the transaction partly applied; run tx rollback and start again"
+            }
             ShellError::OutputFile => "the output file exists already or cannot be written",
             ShellError::ObsoleteProfileField(field) => field.message(),
             ShellError::PrimaryLoginRequired => "the session is no longer valid; log in again",
@@ -545,7 +551,8 @@ impl ShellError {
             | ShellError::ExportBusy
             | ShellError::ExportUnavailable
             | ShellError::ExportNotFound
-            | ShellError::TransactionAborted => 5,
+            | ShellError::TransactionAborted
+            | ShellError::TransactionRollbackOnly => 5,
             ShellError::Unsupported
             | ShellError::Plaintext
             | ShellError::Deferred

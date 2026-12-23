@@ -4265,7 +4265,7 @@ shamir-server shell --profile prod --secret-prompt -- wait main 42 --timeout-ms 
 
 Целое в документе команды, которое не помещается в 64 бита (больше `u64::MAX` или меньше `i64::MIN`), отклоняется как `invalid_document`, а не округляется; число, записанное как вещественное (`1e30`), допустимо.
 
-Интерактивная транзакция: `tx begin DB REPO [--isolation LEVEL]`, затем команды `data` той же базы идут внутри неё (`in_transaction: true`), затем `tx commit --yes` или `tx rollback --yes`. В пакетном режиме сессии нет, поэтому `tx` отвечает `interactive_only`; атомарный пакет там — `data apply` с `"transaction": true`. Неизвестный исход фиксации — код 7, отказ фиксации — `transaction_aborted` (5).
+Интерактивная транзакция: `tx begin DB REPO [--isolation LEVEL]`, затем команды `data` той же базы идут внутри неё (`in_transaction: true`), затем `tx commit --yes` или `tx rollback --yes`. В пакетном режиме сессии нет, поэтому `tx` отвечает `interactive_only`; атомарный пакет там — `data apply` с `"transaction": true`. Неизвестный исход фиксации — код 7, отказ фиксации — `transaction_aborted` (5). Если отклонённый пакет успел что-то накопить, следующие пакеты и `tx commit` отвечают `tx_rollback_only` (5): выполните `tx rollback` и начните заново.
 
 ### 16. Каталог, схемы, функции и валидаторы
 

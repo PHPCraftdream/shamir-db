@@ -340,6 +340,7 @@ Labels with a code of their own beside the ones named elsewhere on this page:
 | `cursor_id_conflict` (108) | the cursor id is already in use; retry |
 | `unsupported_query_version` (109) | the server does not support the request's query language version |
 | `transaction_aborted` (110) | a sub-batch or loop body aborted |
+| `tx_rollback_only` (111) | an earlier batch of the transaction was refused after it staged writes; roll back and start again |
 
 | Code | Source variant / meaning |
 |---|---|
@@ -474,6 +475,30 @@ commit, regardless of Visible, Pending, aborted or error outcome, including an
 invalid commit policy. Pending releases snapshot ownership normally and never
 re-registers the handle. Version/ownership/address gates still precede removal.
 Rollback also removes it (source: `crates/server/shamir-server/src/db_handler/tx_handlers.rs`).
+
+### A refused batch in an interactive transaction
+
+A refused `TxExecute` batch can have staged writes first: an earlier operation,
+an earlier loop iteration, or a referential action (`ON UPDATE` changes the
+children before the parent update is checked). A commit never stores a part of
+such a batch:
+
+- If the batch staged anything (a record write or removal, an index posting, a
+  unique reservation, a vector), the transaction can only be rolled back. Every
+  later `TxExecute` and `TxCommit` answers `tx_rollback_only` before anything
+  runs; the handle stays open until `TxRollback` (or its lifetime ends). The
+  refused batch itself answers with its own code.
+- If it staged nothing, the transaction stays usable. Reads, foreign-key
+  barriers and record locks of the refused batch are kept: they can only make
+  the commit stricter.
+- The state is held by the server (or the embedded `TxContext`), so it holds
+  when the reply is lost and on a resumed session.
+
+`tx_rollback_only` is not retryable; the client action is
+`rollback_and_restart`. Administrative writes of a batch commit at once and are
+not undone by the rollback. A transactional `Execute` drops everything of a
+refused batch, as before. Embedded `ShamirDb::tx_commit` returns the same error
+and drops the context.
 
 ## Commit outcome reasons and retry decisions
 

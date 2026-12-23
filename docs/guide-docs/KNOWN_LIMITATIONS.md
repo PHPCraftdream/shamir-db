@@ -185,6 +185,13 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     at version/timestamp X", not "what does the current transaction see
     right now").
 
+- **A refused batch of an interactive transaction has no savepoint.** If it
+  staged anything, the whole transaction can only be rolled back
+  (`tx_rollback_only`), including the earlier successful batches; see
+  [the outcome reference](client-server-protocol-spec/TRANSACTION_OUTCOMES.md#a-refused-batch-in-an-interactive-transaction).
+  Undoing only that batch would have to restore overwritten staged values,
+  index operations, reservations and read tracking.
+
 ## 2. Schemas
 
 - **Rules given to `create_table` are enforced; earlier builds ignored
