@@ -81,8 +81,8 @@ pub use query_entry::{collect_required_access, distinct_repos, QueryEntry, Reque
 pub use reference::{QueryPath, QueryReference, ReferenceParseError};
 pub use result_encoding::ResultEncoding;
 pub use scope::{
-    addressed_repos, bind_event_call, bind_event_sub_batch, field_id_op, field_id_repos,
-    keyed_reply_repos, reads_event, EventValues,
+    addressed_repos, bind_event_call, bind_event_sub_batch, data_reads_event, field_id_op,
+    field_id_repos, filter_reads_batch, keyed_reply_repos, reads_event, EventValues,
 };
 pub use sub_batch_op::SubBatchOp;
 pub use transaction_info::{TransactionAbortReason, TransactionInfo, TransactionStatus};

@@ -12,8 +12,10 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::access::Actor;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::ddl;
+use shamir_query_builder::{ddl, val};
 use shamir_query_types::batch::SubBatchOp;
+use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::wire::{DbResponse, WireFaultCode, CURRENT_QUERY_LANG_VERSION};
 
 use crate::db_handler::handler::ShamirDbHandler;
@@ -90,6 +92,41 @@ async fn a_reactive_delivery_may_not_run_an_audited_operator_action() {
                 DbResponse::Error { ref fault } if fault.code == WireFaultCode::UnsupportedOperation
             ),
             "refused with unsupported_operation, got {refusal:?}"
+        );
+    }
+    assert_eq!(registry.count(), 0);
+}
+
+/// A source filter runs for each change, outside any batch: a value that only
+/// a batch or a delivery has compared as nothing, and `ne` let every row by.
+#[tokio::test]
+async fn a_source_filter_on_a_batch_value_is_refused() {
+    let (db, registry, _conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
+    let field = FieldTarget::Source(
+        IdPath::new(vec![FieldId::new(11).expect("nonzero field id")]).expect("nonempty path"),
+    );
+    for value in [
+        val::event(val::ReactiveEventField::Key),
+        val::param(0),
+        FilterValue::query_ref(OpSlot(0)),
+    ] {
+        let mut op = Subscribe::table("users").build();
+        op.subscribe[0].filter = Some(Filter::Ne {
+            field: field.clone(),
+            value,
+        });
+        let mut batch = Batch::new();
+        batch.subscribe("s", op);
+        let result = prepare(&db, "test_db", &Actor::System, &batch.build()).await;
+        let Err(refusal) = result else {
+            panic!("a batch value in a source filter must be refused");
+        };
+        assert!(
+            matches!(
+                *refusal,
+                DbResponse::Error { ref fault } if fault.code == WireFaultCode::Validation
+            ),
+            "refused with validation, got {refusal:?}"
         );
     }
     assert_eq!(registry.count(), 0);

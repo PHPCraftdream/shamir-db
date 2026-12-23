@@ -20,6 +20,7 @@ pub(super) struct FieldUsage<'a> {
     pending: Vec<Node<'a>>,
     own: bool,
     event: bool,
+    scoped: bool,
     producers: Vec<OpSlot>,
 }
 
@@ -74,6 +75,13 @@ impl<'a> FieldUsage<'a> {
     pub(super) fn reads_event(mut self) -> bool {
         self.drain();
         self.event
+    }
+
+    /// Drain the worklist: whether any value exists only inside a running
+    /// batch or delivery (`$query`, `$param`, the event).
+    pub(super) fn reads_batch(mut self) -> bool {
+        self.drain();
+        self.event || self.scoped
     }
 
     fn drain(&mut self) {
@@ -205,8 +213,8 @@ impl<'a> FieldUsage<'a> {
             | FilterValue::Int(_)
             | FilterValue::Float(_)
             | FilterValue::Binary(_)
-            | FilterValue::String(_)
-            | FilterValue::Param { .. } => {}
+            | FilterValue::String(_) => {}
+            FilterValue::Param { .. } => self.scoped = true,
             FilterValue::Reactive { .. } => self.event = true,
             FilterValue::Array(items) => {
                 for item in items {
@@ -215,6 +223,7 @@ impl<'a> FieldUsage<'a> {
             }
             FilterValue::FieldRef { path } => self.target(path),
             FilterValue::QueryRef { reference } => {
+                self.scoped = true;
                 if has_field_step(&reference.steps) {
                     self.producers.push(reference.op);
                 }

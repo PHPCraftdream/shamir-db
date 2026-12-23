@@ -3,7 +3,9 @@ use crate::query::batch::executor_traits::BatchResolver;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::filter::FilterValue;
 use shamir_collections::{TFxSet, TMap};
-use shamir_query_types::batch::{reads_event, BatchLimits, BatchTreeVisitor, LimitKind};
+use shamir_query_types::batch::{
+    data_reads_event, reads_event, BatchLimits, BatchTreeVisitor, LimitKind,
+};
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::{OpSlot, ReadQuery, SelectExpr, SelectItem};
 use shamir_query_types::wire::codec::wire_decode;
@@ -254,13 +256,17 @@ fn validate_entry_surfaces(entry: &QueryEntry, alias: &str) -> Result<(), BatchE
 /// that is still here has no value.
 fn refuse_event(entry: &QueryEntry, alias: &str) -> Result<(), BatchError> {
     if reads_event(entry) {
-        return Err(BatchError::query_coded(
-            alias,
-            "validation",
-            "the event of a subscription has a value only inside its batch or call delivery",
-        ));
+        return Err(event_refusal(alias));
     }
     Ok(())
+}
+
+fn event_refusal(alias: &str) -> BatchError {
+    BatchError::query_coded(
+        alias,
+        "validation",
+        "the event of a subscription has a value only inside its batch or call delivery",
+    )
 }
 
 /// Refuses, before anything is read or written, a filter no row can answer.
@@ -308,7 +314,12 @@ fn validate_write_values(entry: &QueryEntry, alias: &str) -> Result<(), BatchErr
             })
             // An undecodable record is refused by the insert itself.
             .filter_map(|record| wire_decode::<DVal>(record.as_slice()).ok())
-            .try_for_each(|record| check_write_value(alias, &record)),
+            .try_for_each(|record| {
+                if data_reads_event(&record) {
+                    return Err(event_refusal(alias));
+                }
+                check_write_value(alias, &record)
+            }),
         BatchOp::Batch(sub) => sub
             .bind
             .values()

@@ -6,5 +6,8 @@ mod event;
 mod field_usage;
 mod repos;
 
-pub use event::{bind_event_call, bind_event_sub_batch, reads_event, EventValues};
+pub use event::{
+    bind_event_call, bind_event_sub_batch, data_reads_event, filter_reads_batch, reads_event,
+    EventValues,
+};
 pub use repos::{addressed_repos, field_id_op, field_id_repos, keyed_reply_repos};

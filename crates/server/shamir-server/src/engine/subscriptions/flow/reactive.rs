@@ -120,7 +120,7 @@ pub(crate) async fn execute_reactive_batch(
         .map(|s| vec![s])
         .unwrap_or_default();
     if sub_batch.bind.is_empty() {
-        let mut child = sub_batch.batch.clone();
+        let mut child = sub_batch.batch;
         child.scopes = scope_fence;
         child.limits = query_limits.clone();
         return match db.execute_as(actor.clone(), db_name, &child).await {
@@ -128,17 +128,18 @@ pub(crate) async fn execute_reactive_batch(
             Err(_) => reactive_failure(),
         };
     }
+    let id = sub_batch.batch.id;
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
         OpSlot(0),
         QueryEntry {
             op: BatchOp::Batch(SubBatchOp {
                 batch: {
-                    let mut batch = sub_batch.batch.clone();
+                    let mut batch = sub_batch.batch;
                     batch.limits = query_limits.clone();
                     batch
                 },
-                bind: sub_batch.bind.clone(),
+                bind: sub_batch.bind,
             }),
             return_result: true,
             after: Vec::new(),
@@ -147,7 +148,7 @@ pub(crate) async fn execute_reactive_batch(
         },
     );
     let wrapper = BatchRequest {
-        id: sub_batch.batch.id,
+        id,
         name: None,
         transactional: false,
         isolation: None,

@@ -38,7 +38,9 @@ fn refuse_deep_record(record: &[u8]) -> DbResult<()> {
 /// resolves each key id via the LIVE reverse interner (`get_str`) and
 /// compares EXACT names — no snapshot of marker ids is taken (a snapshot
 /// would race with concurrent interning and could miss or mislabel ids).
-const IDMSGPACK_RESERVED_MARKERS: [&str; 6] = ["$ref", "$query", "$fn", "$expr", "$cond", "$param"];
+const IDMSGPACK_RESERVED_MARKERS: [&str; 7] = [
+    "$ref", "$query", "$fn", "$expr", "$cond", "$param", "$event",
+];
 
 /// #2128: resolve `id` to its reserved-marker spelling, memoizing the live
 /// reverse-interner lookup (`Interner::get_str` — a no-mint read; ids never

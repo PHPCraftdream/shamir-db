@@ -53,6 +53,7 @@ fn may_carry_operand(record: &[u8]) -> bool {
 
 /// Whether the entry's own surfaces read the event. Nested bodies are
 /// entries of their own; a subscription's `deliver` is where the event lives.
+/// Insert records are encoded: whoever decodes them asks [`data_reads_event`].
 pub fn reads_event(entry: &QueryEntry) -> bool {
     let mut usage = FieldUsage::default();
     if let Some(when) = &entry.when {
@@ -60,21 +61,6 @@ pub fn reads_event(entry: &QueryEntry) -> bool {
     }
     match &entry.op {
         BatchOp::Read(query) => usage.read(query),
-        BatchOp::Insert(insert) => {
-            let in_records = insert
-                .records_idmsgpack
-                .iter()
-                .filter(|record| may_carry_operand(record))
-                .filter_map(|record| wire_decode::<DVal>(record.as_slice()).ok())
-                .any(|record| {
-                    let mut usage = FieldUsage::default();
-                    usage.data(&record);
-                    usage.reads_event()
-                });
-            if in_records {
-                return true;
-            }
-        }
         BatchOp::Update(update) => {
             if let Some(filter) = &update.where_clause {
                 usage.filter(filter);
@@ -107,6 +93,21 @@ pub fn reads_event(entry: &QueryEntry) -> bool {
         _ => {}
     }
     usage.reads_event()
+}
+
+/// Whether a decoded record or value reads the event.
+pub fn data_reads_event(data: &DVal) -> bool {
+    let mut usage = FieldUsage::default();
+    usage.data(data);
+    usage.reads_event()
+}
+
+/// Whether a filter compares with a value that exists only inside a running
+/// batch or delivery: `$query`, `$param` or the event.
+pub fn filter_reads_batch(filter: &Filter) -> bool {
+    let mut usage = FieldUsage::default();
+    usage.filter(filter);
+    usage.reads_batch()
 }
 
 /// Give every event reference of a delivered sub-batch (`bind` and body, at
@@ -181,9 +182,7 @@ fn bind_records(records: &mut [ByteBuf], event: &EventValues<'_>) -> Result<(), 
         let Ok(mut data) = wire_decode::<DVal>(record.as_slice()) else {
             continue;
         };
-        let mut usage = FieldUsage::default();
-        usage.data(&data);
-        if !usage.reads_event() {
+        if !data_reads_event(&data) {
             continue;
         }
         bind_data(&mut data, event);

@@ -25,6 +25,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   `{ $param: "$event.key" }` spelling is replaced by it.
 - Breaking: an event value outside a subscription's `deliver` refuses the batch
   (`validation`); in a filter it matched nothing.
+- Breaking: the filter of a subscription source refuses `$param`, `$query` and
+  an event value (`validation`). They had no value there, and `ne` let every
+  change by.
+- Breaking: `$event` is a reserved key in written data, as `$fn` and `$param`
+  are: a record cannot hold a field of this name.
 
 ### A call parameter reaches the function with its value
 - Fixed: `$param`, `$fn`, `$expr` and `$cond` in the parameters of a `Call`
