@@ -204,7 +204,20 @@ class Fixture:
         self.require_owned()
 
     def shell(self, home, *command, stdin="", expect=0):
-        """One batch command of the administrative shell, run by the runner."""
+        """One batch command of the administrative shell, run by the runner.
+
+        Every command logs in. The server limits logins of one address and
+        answers a limited one like a failed one, so that one is tried again."""
+        for _ in range(5):
+            done = self.shell_once(home, command, stdin)
+            if '"code":"authentication_failed"' not in done.stdout:
+                break
+            time.sleep(3)
+        if done.returncode != expect:
+            raise Failed("shell command failed: %s" % " ".join(command))
+        return done
+
+    def shell_once(self, home, command, stdin):
         done = subprocess.run(
             [self.server, "shell", "--profile", "switch", "--secret-stdin", "--", *command],
             input=PASSWORD + "\n" + stdin,
@@ -218,8 +231,6 @@ class Fixture:
             "$ shell %s -> %d\n%s%s" % (" ".join(command), done.returncode, done.stdout, done.stderr),
             flush=True,
         )
-        if done.returncode != expect:
-            raise Failed("shell command failed: %s" % " ".join(command))
         return done
 
     def seed_rows(self, port):

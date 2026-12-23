@@ -285,7 +285,7 @@ async fn wait_until_bookmark_covers(follower: &ShamirDb, version: u64) {
         .get_db("app")
         .and_then(|db| db.get_repo("main"))
         .expect("follower repo");
-    tokio::time::timeout(Duration::from_secs(90), async {
+    let covered = tokio::time::timeout(Duration::from_secs(90), async {
         while repo
             .replication_bookmark()
             .await
@@ -295,8 +295,34 @@ async fn wait_until_bookmark_covers(follower: &ShamirDb, version: u64) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("follower bookmark of app/main never reached v{version}"));
+    .await;
+    if covered.is_err() {
+        panic!(
+            "follower bookmark of app/main never reached v{version}: at {:?}, {}",
+            repo.replication_bookmark().await,
+            subscription_row(follower).await
+        );
+    }
+}
+
+/// State and message of the only subscription, for a failure.
+async fn subscription_row(follower: &ShamirDb) -> String {
+    let table = follower.system_store().subscriptions_table().await.unwrap();
+    let refs = shamir_db::types::common::new_map();
+    let ctx = table
+        .info_store_read_view()
+        .filter_context(&refs)
+        .await
+        .unwrap();
+    let query = shamir_db::query::read::ReadQuery::new("subscriptions");
+    let rows = table.read(&query, &ctx).await.unwrap().records;
+    let row = rows[0].as_value().into_owned();
+    let member = |name| row.get(name).and_then(|value| value.as_str());
+    format!(
+        "subscription {:?}: {:?}",
+        member("state"),
+        member("status_message")
+    )
 }
 
 async fn source_holds(source: &ShamirDb) -> Vec<SeedHold> {
