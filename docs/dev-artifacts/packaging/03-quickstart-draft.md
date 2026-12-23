@@ -1,7 +1,7 @@
 # Quick start (draft for the site)
 
 > **Status: draft.** CI runs this page from top to bottom against a real server
-> (`.github/actions/quickstart`) and checks the results named in its `expect` comments.
+> (`.github/actions/docs/quickstart`) and checks the results named in its `expect` comments.
 > The download step waits for the first release.
 
 Ten minutes from nothing to a database that stores documents, finds text, compares

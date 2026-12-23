@@ -33,14 +33,14 @@ paths = ["README.md", "docs/guide-docs/reference/OQL.md", "docs/guide-docs/refer
 crates = []
 propagate = "tests"
 flags = ["ts"]
-reason = "ts-unit type-checks the TypeScript examples of these pages against the client sources (.github/actions/doc-examples)"
+reason = "ts-unit type-checks the TypeScript examples of these pages against the client sources (.github/actions/docs/examples)"
 
 [[edge]]
 paths = ["docs/dev-artifacts/packaging/03-quickstart-draft.md"]
 crates = []
 propagate = "tests"
 flags = ["live"]
-reason = "the live TypeScript lane runs the quick start page as written against the server it built (.github/actions/quickstart)"
+reason = "the live TypeScript lane runs the quick start page as written against the server it built (.github/actions/docs/quickstart)"
 
 [[edge]]
 paths = ["crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json"]
