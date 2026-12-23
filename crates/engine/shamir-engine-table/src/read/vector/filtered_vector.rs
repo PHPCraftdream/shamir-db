@@ -15,6 +15,7 @@
 
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::FieldTarget;
+use shamir_storage::error::DbError;
 
 /// Internal planning form for `And([VectorSimilarity, ...residual])`.
 ///
@@ -121,6 +122,15 @@ pub(crate) fn snapshot_vector_query(filter: &Filter) -> Option<FilteredVectorQue
         });
     }
     try_extract_filtered_vector_query(filter)
+}
+
+/// The refusal of a vector predicate that no index can answer.
+pub(crate) fn no_vector_index() -> DbError {
+    DbError::Validation(
+        "vector similarity needs a ready vector index on the field: there is none, or it is \
+         still building"
+            .to_string(),
+    )
 }
 
 /// Build the residual predicate from the non-vector conjuncts.

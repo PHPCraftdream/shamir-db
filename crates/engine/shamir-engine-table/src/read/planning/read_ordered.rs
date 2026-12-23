@@ -286,6 +286,7 @@ impl TableManager {
         // Row accounting is single-point at the get_many_bytes fetch above;
         // do not also count matched here (same rows, would double-count).
         let records_returned = result_qv.len() as u64;
+        let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
 
         let result: Vec<QueryRecord> = match contract {
             // Local keyset rows keep the historical `InsertedRecord` shape
@@ -304,18 +305,15 @@ impl TableManager {
                 .collect(),
             // Numeric rows are the typed field-id / slot-keyed read rows with
             // the record id in the carrier.
-            RowContract::Numeric(_) => {
-                let ids: Vec<RecordId> = matched.iter().map(|(id, _)| *id).collect();
-                crate::read::numeric_row::records_from_qvs(
-                    result_qv,
-                    contract,
-                    &query.select,
-                    query.group_by.as_ref(),
-                    &ids,
-                    interner,
-                    ctx,
-                )?
-            }
+            RowContract::Numeric(_) => crate::read::numeric_row::records_from_qvs(
+                result_qv,
+                contract,
+                &query.select,
+                query.group_by.as_ref(),
+                &ids,
+                interner,
+                ctx,
+            )?,
         };
 
         Ok(Some(
@@ -329,6 +327,11 @@ impl TableManager {
                 },
             )
             .with_pagination(exec::fast_path_pagination(&query.pagination))
+            .with_versions(collect_versions(
+                query.with_version,
+                self.mvcc_store_ref(),
+                &ids,
+            ))
             .with_corrupt_records(corrupt),
         ))
     }

@@ -500,12 +500,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   BY`, `min` and `max` over such mixtures depend on row order, and an index may
   order them differently. A decimal compares with a float through `f64` (a record
   holds a decimal as text, so only computed values meet this).
-- **`ORDER BY` a nested field of a grouped query does not sort.** A grouped row
-  holds the field under its last name only.
-- **Some as-of keyset reads still ignore the key.** With `DISTINCT`, `GROUP BY`,
-  aggregates or a key value that cannot be indexed (a decimal, a list or a
-  map), a read without a usable sorted index returns the first page. Server
-  cursors detect this and continue by offset.
+- **`DISTINCT` with `ORDER BY` on plain rows sorts before it removes
+  duplicates**, so it holds every matching row in memory.
 - **`unique` and `sorted` are mutually exclusive on the same index.**
   Creating an index with both `unique: true` and `sorted: true` is
   rejected. See

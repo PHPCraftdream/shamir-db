@@ -47,10 +47,11 @@ peers that don't use them see no wire changes.
   uses).
 - The array is `Some` only when the originating `ReadQuery::with_version ==
   true` AND the table has an MVCC backing store.
-- Paths that cannot structurally attribute a single record version to a result
-  row (aggregates, `ORDER BY` / `DISTINCT` which reorder rows, non-MVCC tables)
-  leave `versions = None` even when `with_version == true`. This is opt-in
-  assistance, never a correctness contract — callers must handle `None`.
+- `with_version` with `GROUP BY`, aggregates, `DISTINCT` or an `AsOf` read is
+  refused: no version can be reported for such a row.
+- A non-MVCC table leaves `versions = None` even when `with_version == true`.
+  This is opt-in assistance, never a correctness contract — callers must handle
+  `None`.
 
 ## Write side: `expected_version`
 

@@ -693,6 +693,8 @@ impl TableManager {
         if let Some(n) = limit {
             rows.truncate(n as usize);
         }
+        // The query's own pagination then pages that timeline.
+        let (rows, pagination) = exec::apply_pagination(rows, &query.pagination, query.count_total);
 
         // ── 5. Project each version's value bytes via the RecordView lens
         //     and attach `_version` and `_ts` (numeric rows only when the
@@ -785,6 +787,7 @@ impl TableManager {
                 execution_time_us: start.elapsed().as_micros() as u64,
             },
         )
+        .with_pagination(pagination)
         .with_corrupt_records(corrupt);
         Ok(if query.with_version {
             result.with_versions(Some(out_versions))

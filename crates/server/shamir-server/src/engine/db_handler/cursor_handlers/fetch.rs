@@ -7,6 +7,7 @@ use shamir_db::engine::table::TableManager;
 use shamir_db::query::batch::BatchError;
 use shamir_db::query::read::{At, Pagination, QueryResult, ReadQuery, Temporal};
 use shamir_query_types::wire::CursorId;
+use shamir_query_types::write::DVal;
 use shamir_server_security::background::JobKind;
 use shamir_types::types::common::{new_map, TMap};
 
@@ -91,6 +92,19 @@ pub(super) async fn fetch_offset_page(
         has_more,
         new_offset,
     })
+}
+
+fn is_seek_scalar(value: &DVal) -> bool {
+    match value {
+        DVal::Float(float) => !float.is_nan(),
+        DVal::Null
+        | DVal::Bool(_)
+        | DVal::Int(_)
+        | DVal::Uint(_)
+        | DVal::String(_)
+        | DVal::Binary(_) => true,
+        _ => false,
+    }
 }
 
 impl ShamirDbHandler {
@@ -581,10 +595,15 @@ impl ShamirDbHandler {
                 // `fetch_offset_page`) already uses.
                 let internal_limit = (effective_page_size as u64).saturating_add(1);
                 let mut q = base_query.clone();
+                // A value the index cannot seek from (a list, a map, NaN)
+                // is left out: the engine refuses it as a key, while an empty
+                // key misses the seek arm and lands in the offset fallback.
                 q.pagination = Pagination::after_with_id(
                     seek_key_opt
-                        .map(|v| vec![dval_from_query_value(&v, None)])
-                        .unwrap_or_default(),
+                        .map(|v| dval_from_query_value(&v, None))
+                        .filter(is_seek_scalar)
+                        .into_iter()
+                        .collect(),
                     Some(internal_limit),
                     state.after_id,
                 );

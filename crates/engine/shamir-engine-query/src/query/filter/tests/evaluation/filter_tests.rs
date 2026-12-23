@@ -9,7 +9,11 @@ use shamir_types::mpack;
 
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 
-use crate::query::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
+use crate::query::filter::{
+    check_having_filter, check_row_filter, compile_filter, try_compile_filter, Cond, Filter,
+    FilterExpr, FilterExprOp, FilterNode, FilterValue, FnCall,
+};
+use shamir_types::core::interner::Interner;
 
 /// A one-segment numeric field path for any nonzero field id.
 fn p(id: u64) -> IdPath {
@@ -745,4 +749,30 @@ fn test_numeric_filter_is_not_named_decodable() {
         rmp_serde::from_slice(&bytes).expect("numeric bytes decode through the numeric path");
     assert_eq!(direct, filter);
     assert_eq!(wire_decode::<Filter>(&bytes).expect("wire decode"), filter);
+}
+
+/// A vector predicate has no row node, so no negation can turn it into a
+/// match, and row contexts refuse it by name.
+#[test]
+fn vector_similarity_never_matches_a_row() {
+    let vector = Filter::VectorSimilarity {
+        field: FieldTarget::Source(path1()),
+        query: vec![1.0],
+        k: 1,
+        ef_search: None,
+        oversample: None,
+    };
+    let interner = Interner::new();
+    let negated = Filter::Not {
+        filter: Box::new(vector.clone()),
+    };
+    for filter in [&vector, &negated] {
+        assert!(try_compile_filter(filter, &interner).is_err());
+        assert!(matches!(
+            compile_filter(filter, &interner),
+            FilterNode::False
+        ));
+        assert!(check_row_filter(filter).is_err());
+        assert!(check_having_filter(filter).is_err());
+    }
 }

@@ -10,7 +10,7 @@ use crate::table_manager::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::{compile_filter_with_context, eval::FilterNode};
 use shamir_engine_query::query::read::{
-    exec, CorruptRecordRef, QueryRecord, QueryResult, QueryStats, ReadQuery,
+    exec, CorruptRecordRef, PaginationInfo, QueryRecord, QueryResult, QueryStats, ReadQuery,
 };
 
 use shamir_storage::error::{DbError, DbResult};
@@ -158,6 +158,15 @@ impl TableManager {
                     .to_string(),
             ));
         }
+        if order
+            .items
+            .iter()
+            .any(|item| matches!(item.field, FieldTarget::Output(_)))
+        {
+            return Err(DbError::Validation(
+                "snapshot keyset cannot ORDER BY a selected output".to_string(),
+            ));
+        }
         let seek: Vec<Vec<u8>> = key
             .into_iter()
             .flatten()
@@ -246,6 +255,8 @@ impl TableManager {
             .map(|f| compile_filter_with_context(f, ctx));
         let mut rows: Vec<(Vec<Vec<u8>>, RecordId, Bytes)> = Vec::new();
         let mut scanned = 0;
+        // Rows `count_total` counts: every match, on either side of the key.
+        let mut total: u64 = 0;
         let mut corrupt = Vec::new();
         let batch_size = shamir_tunables::store_defaults::FULL_SCAN_BATCH;
         let mut stream: DynBatchStream<'_> = match as_of {
@@ -331,6 +342,7 @@ impl TableManager {
                     };
                     values.push(encoded);
                 }
+                total += 1;
                 let cmp = compare(&values, &seek);
                 if keyset.is_none()
                     || cmp.is_gt()
@@ -347,6 +359,7 @@ impl TableManager {
         rows.sort_unstable_by(|(a, aid, _), (b, bid, _)| {
             compare(a, b).then_with(|| compare_ids(aid, bid))
         });
+        let remaining = rows.len() as u64;
         let matched: Vec<_> = rows.into_iter().map(|(_, id, bytes)| (id, bytes)).collect();
         let (page, pagination) =
             exec::apply_pagination(matched, &query.pagination, query.count_total);
@@ -384,7 +397,11 @@ impl TableManager {
                 ctx,
             )?,
         };
-        let pagination = if seek_rows {
+        let pagination = if query.count_total && keyset.is_some() {
+            let take = query.pagination.resolve().1;
+            let info = PaginationInfo::compute(&query.pagination, Some(total));
+            Some(info.with_has_next(take.is_some_and(|take| take < remaining)))
+        } else if seek_rows {
             exec::fast_path_pagination(&query.pagination)
         } else {
             pagination
