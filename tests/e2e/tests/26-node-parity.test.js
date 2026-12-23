@@ -489,15 +489,18 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
       () => ShamirClient.connectKey({ ...tcp, ...login, sign: async () => Buffer.alloc(64, 7) }),
       (e) => /does not verify/.test(e.message)
     );
+    // Held until the end: a collected promise fails the login before its timeout.
+    const unanswered = [];
     await assertThrows(
       () => ShamirClient.connectKey({
         ...tcp,
         ...login,
         handshakeTimeoutMs: 2000,
-        sign: () => new Promise(() => {}),
+        sign: () => new Promise((resolve) => unanswered.push(resolve)),
       }),
       (e) => e.name === 'ConnectTimeoutError'
     );
+    assertEq(unanswered.length, 1);
     assertEq(await admin.revokeAuthKey(kid), kid);
   });
 

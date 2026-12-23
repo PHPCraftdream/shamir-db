@@ -161,8 +161,8 @@ transactions: {
     read_visibility_timeout_ms: 5000
 }
 
-# Memory of all read caches together; a table's buffer limits apply under it.
-# Default 536870912 (512 MiB); 0 turns read caching off.
+## Memory of all read caches together; a table's buffer limits apply under it.
+## Default 536870912 (512 MiB); 0 turns read caching off.
 read_cache: {
     max_bytes: 2147483648
 }

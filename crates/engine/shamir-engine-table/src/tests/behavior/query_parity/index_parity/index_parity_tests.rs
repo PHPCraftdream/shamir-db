@@ -15,7 +15,8 @@ use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDic
 use shamir_query_builder::Query;
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{
-    FieldId, NullsOrder, OrderBy, Pagination, QueryResult, ReadQuery, Select,
+    FieldId, NullsOrder, OrderBy, OutputSlot, Pagination, QueryRecord, QueryResult, ReadQuery,
+    Select,
 };
 use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
@@ -115,11 +116,18 @@ pub(super) async fn read(tbl: &TableManager, query: &ReadQuery) -> QueryResult {
     tbl.read(query, &ctx).await.unwrap()
 }
 
+/// `k` of every row; a row of DISTINCT holds it in the first output slot.
 pub(super) fn names(result: &QueryResult) -> Vec<String> {
     result
         .records
         .iter()
-        .map(|row| row.get_value_str("k").unwrap().to_string())
+        .map(|row| match row {
+            QueryRecord::Projection(slots, _) => match slots.get(&OutputSlot(0)) {
+                Some(DVal::String(name)) => name.clone(),
+                other => panic!("not a name: {other:?}"),
+            },
+            row => row.get_value_str("k").unwrap().to_string(),
+        })
         .collect()
 }
 

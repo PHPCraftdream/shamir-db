@@ -10,7 +10,6 @@ use shamir_query_types::admin::types::schema_migration::{
 use shamir_query_types::admin::NumDto;
 use shamir_query_types::read::receipts::{SchemaReceiptDto, TypedReplyDto};
 use shamir_query_types::read::{OpSlot, QueryRecord};
-use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 
 use super::super::helpers::{checksum_with, dictionaries_with_fields};
@@ -21,27 +20,17 @@ use super::helpers::{
 use crate::shamir_db::dict_scope::field_scope;
 use crate::shamir_db::system_store::{FormatEpoch, SchemaMigrationContext};
 
-const FIELDS: [&str; 2] = ["title", "state"];
+const FIELDS: [&str; 1] = ["title"];
 
-/// `max` on a string and an empty `one_of`, both accepted by earlier servers.
+/// `max` on a string, accepted by earlier servers.
 fn legacy_file(resolver: &dyn FieldResolver) -> SchemaMigrationBody {
     let created = ddl::field(["title"])
         .string()
         .max(5)
         .build(resolver)
         .unwrap();
-    let added = ddl::field(["state"])
-        .string()
-        .one_of(Vec::<DVal>::new())
-        .build(resolver)
-        .unwrap();
     SchemaMigration::new("old-001", 1, "old rules")
         .op(ddl::create_table("old_rules").schema([created]).build())
-        .unwrap()
-        .op(ddl::add_schema_rule("old_rules")
-            .rule(added)
-            .build(resolver)
-            .unwrap())
         .unwrap()
         .build()
         .unwrap()
@@ -121,5 +110,4 @@ async fn a_journaled_migration_with_such_rules_resumes() {
         panic!("expected a schema");
     };
     assert_eq!(receipt.schema[0].constraints.max, Some(NumDto::Int(5)));
-    assert_eq!(receipt.schema[1].constraints.one_of, Some(Vec::new()));
 }

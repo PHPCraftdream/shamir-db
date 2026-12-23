@@ -288,10 +288,11 @@ impl RecordCounter {
                 cur.checked_sub(mag)
             };
             let Some(new) = new else {
-                self.exact.store(false, Ordering::Release);
                 let what = if delta > 0 {
                     "overflow"
                 } else {
+                    // More deletes than rows: the value was wrong before.
+                    self.exact.store(false, Ordering::Release);
                     "cannot go below zero"
                 };
                 return Err(DbError::Internal(format!(

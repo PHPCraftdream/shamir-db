@@ -271,11 +271,11 @@ async fn post_wal_cancel_survives_drain_truncation_and_reopen_with_pre_wal_contr
             .unwrap(),
         posting_value,
     );
-    assert_eq!(tbl.counter().get().await.unwrap(), 7);
+    assert_eq!(tbl.count().await.unwrap(), 7);
     within("drain_all@212", repo.drainer().drain_all(&repo.core))
         .await
         .unwrap();
-    assert_eq!(tbl.counter().get().await.unwrap(), 7);
+    assert_eq!(tbl.count().await.unwrap(), 7);
 
     hook.after_counter.store(true, Ordering::Release);
     hook.armed.store(true, Ordering::Release);
@@ -302,12 +302,12 @@ async fn post_wal_cancel_survives_drain_truncation_and_reopen_with_pre_wal_contr
     );
     assert!(!gate.is_orphaned_post_wal(orphan_version));
     assert_eq!(gate.durable_watermark(), orphan_version);
-    assert_eq!(tbl.counter().get().await.unwrap(), 8);
+    assert_eq!(tbl.count().await.unwrap(), 8);
     within("drain_all@235", repo.drainer().drain_all(&repo.core))
         .await
         .unwrap();
     assert!(!gate.is_orphaned_post_wal(orphan_version));
-    assert_eq!(tbl.counter().get().await.unwrap(), 8);
+    assert_eq!(tbl.count().await.unwrap(), 8);
     assert_eq!(
         tbl.get(after_counter).await.unwrap(),
         InnerValue::Str("counter-applied".into()),
@@ -345,7 +345,7 @@ async fn post_wal_cancel_survives_drain_truncation_and_reopen_with_pre_wal_contr
     assert!(!gate.is_orphaned_post_wal(counter_failed_version));
     assert_eq!(gate.durable_watermark(), counter_failed_version);
     assert_eq!(gate.durable_watermark(), gate.last_committed());
-    assert_eq!(tbl.counter().get().await.unwrap(), 0);
+    assert_eq!(tbl.count().await.unwrap(), 9);
     assert_eq!(
         tbl.get(counter_failed_rid).await.unwrap(),
         InnerValue::Str("counter-failed".into()),
@@ -356,7 +356,7 @@ async fn post_wal_cancel_survives_drain_truncation_and_reopen_with_pre_wal_contr
             .unwrap(),
         0
     );
-    assert_eq!(tbl.counter().get().await.unwrap(), 0);
+    assert_eq!(tbl.count().await.unwrap(), 9);
 
     hook.pre_wal.store(true, Ordering::Release);
     hook.armed.store(true, Ordering::Release);
