@@ -470,7 +470,7 @@ async fn any_child_references(
     // fall through to the full numeric scan (barrier and staged behavior
     // above are unaffected).
     let idx_name = if field_path.len() == 1 {
-        table.find_single_field_index(&[lead_key.id()])
+        table.plan_single_field_index(&[lead_key.id()])
     } else {
         None
     };
@@ -488,7 +488,7 @@ async fn any_child_references(
             // pass).
             match table
                 .index_manager_ref()
-                .lookup_by_index(idx_name, std::slice::from_ref(&inner_value))
+                .lookup_planned(idx_name, std::slice::from_ref(&inner_value))
                 .await?
             {
                 Some(ids) => {

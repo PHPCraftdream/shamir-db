@@ -13,6 +13,7 @@ use shamir_engine_query::query::filter::{compile_filter_with_context, Filter};
 use shamir_engine_query::query::read::{
     exec, QueryRecord, QueryResult, QueryStats, ReadQuery, SelectItem,
 };
+use shamir_index::base_index::index_definition::PlannedIndex;
 use shamir_index::base_index::sorted_index_manager::decode_covering_projection;
 use shamir_query_types::read::FieldTarget;
 use shamir_storage::error::{DbError, DbResult};
@@ -475,7 +476,7 @@ impl TableManager {
         query: &ReadQuery,
         ctx: &FilterContext<'_>,
         interner: &Interner,
-        index_name: u64,
+        index: PlannedIndex,
         lookup_sets: &[Vec<InnerValue>],
         residual: Option<&Filter>,
         contract: RowContract,
@@ -498,7 +499,7 @@ impl TableManager {
             // matches", which is strictly worse than the pre-fix status quo.
             let ids = match self
                 .index_manager_ref()
-                .lookup_by_index(index_name, values)
+                .lookup_planned(index, values)
                 .await?
             {
                 Some(ids) => ids,
@@ -518,6 +519,8 @@ impl TableManager {
         let has_group_by = query.group_by.is_some();
         let has_agg = exec::has_aggregates(&query.select);
         let needs_inner = has_group_by || has_agg;
+
+        let index_name = index.name_interned;
 
         // Resolve index name for stats — needed by both paths below.
         let index_name_str = interner

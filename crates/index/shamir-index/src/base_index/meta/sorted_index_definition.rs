@@ -16,6 +16,7 @@
 //! `name_interned`, all entries share that prefix, so a prefix scan
 //! returns every record matching this index in **value order**.
 
+use crate::base_index::index_definition::PlannedIndex;
 use crate::state::IndexState;
 use serde::{Deserialize, Serialize};
 use shamir_tx::{IndexFamily, Provenance};
@@ -186,6 +187,13 @@ impl SortedIndexDefinition {
     /// True if this is a covering index (has included fields).
     pub fn is_covering(&self) -> bool {
         !self.included_fields_interned.is_empty()
+    }
+
+    pub fn planned(&self) -> PlannedIndex {
+        PlannedIndex {
+            name_interned: self.name_interned,
+            instance_epoch: self.instance_epoch,
+        }
     }
 
     /// R0-B (#1008): build the [`Provenance`] every `IndexWriteOp` planned

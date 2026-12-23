@@ -183,6 +183,8 @@ impl TableManager {
         if let Some((idx_name, encoded_key, after_id, limit, direction)) =
             self.try_plan_keyset_seek_with_interner(query, interner, Some(ctx))
         {
+            let planned = idx_name;
+            let idx_name = planned.name_interned;
             if self.sorted_indexes().last_mutation_version(idx_name) <= version {
                 if let Some(result) = self
                     .read_as_of_keyset_seek(
@@ -200,7 +202,9 @@ impl TableManager {
                     )
                     .await?
                 {
-                    return Ok(result);
+                    if self.sorted_indexes().is_current(planned) {
+                        return Ok(result);
+                    }
                 }
                 // `Ok(None)` — defence-in-depth fallback (concurrent_modified
                 // > 0 under a gate that should have declined). Fall through to

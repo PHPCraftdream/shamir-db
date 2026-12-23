@@ -6,6 +6,8 @@ use shamir_collections::{TFxSet, TMap};
 use shamir_query_types::batch::{BatchLimits, BatchTreeVisitor, LimitKind};
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::{OpSlot, ReadQuery, SelectExpr, SelectItem};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
 
 /// Validate that all referenced tables exist before execution.
@@ -238,6 +240,7 @@ fn validate_entry_surfaces(entry: &QueryEntry, alias: &str) -> Result<(), BatchE
         map_row_form_result(alias, crate::query::filter::check_value_row_forms(value))?;
     }
     validate_row_forms(entry, alias)?;
+    validate_write_values(entry, alias)?;
     for expression in expressions {
         let depth = shamir_query_types::filter::check_select_expr_depth(expression);
         map_depth_result(alias, depth)?;
@@ -270,6 +273,47 @@ fn validate_row_forms(entry: &QueryEntry, alias: &str) -> Result<(), BatchError>
     rows.into_iter().try_for_each(|filter| {
         map_row_form_result(alias, crate::query::filter::check_row_filter(filter))
     })
+}
+
+/// The `$cond` conditions inside the values a write stores. One no row can
+/// answer would store a branch in silence.
+fn validate_write_values(entry: &QueryEntry, alias: &str) -> Result<(), BatchError> {
+    match &entry.op {
+        BatchOp::Update(update) => check_write_value(alias, &update.set),
+        BatchOp::Set(set) => {
+            check_write_value(alias, &set.key)?;
+            check_write_value(alias, &set.value)
+        }
+        BatchOp::Insert(insert) => insert
+            .records_idmsgpack
+            .iter()
+            // Only a record with a msgpack ext byte can carry an executable.
+            .filter(|record| {
+                record
+                    .iter()
+                    .any(|byte| matches!(byte, 0xc7..=0xc9 | 0xd4..=0xd8))
+            })
+            // An undecodable record is refused by the insert itself.
+            .filter_map(|record| wire_decode::<DVal>(record.as_slice()).ok())
+            .try_for_each(|record| check_write_value(alias, &record)),
+        _ => Ok(()),
+    }
+}
+
+fn check_write_value(alias: &str, value: &DVal) -> Result<(), BatchError> {
+    match value {
+        DVal::Executable(value) => map_row_form_result(
+            alias,
+            crate::query::filter::check_write_value_row_forms(value),
+        ),
+        DVal::Map(map) => map
+            .values()
+            .try_for_each(|child| check_write_value(alias, child)),
+        DVal::Array(items) => items
+            .iter()
+            .try_for_each(|child| check_write_value(alias, child)),
+        _ => Ok(()),
+    }
 }
 
 fn map_row_form_result(alias: &str, result: Result<(), String>) -> Result<(), BatchError> {

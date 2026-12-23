@@ -51,6 +51,8 @@ pub(crate) struct ResolvedConflictTarget {
     pub(crate) fields: Vec<shamir_query_types::read::FieldId>,
     /// The index's interned field paths (probe key extraction).
     pub(crate) paths: Vec<IndexInfoItem>,
+    /// Which index of that name was resolved.
+    instance_epoch: u64,
 }
 
 impl TableManager {
@@ -153,6 +155,7 @@ impl TableManager {
                 name_interned: def.name_interned,
                 fields,
                 paths: def.paths.clone(),
+                instance_epoch: def.instance_epoch,
             }));
         }
 
@@ -298,6 +301,27 @@ impl TableManager {
         }
     }
 
+    /// Refuse a target whose index was dropped, renamed or created again
+    /// since it was resolved: its postings may arbitrate other fields. The
+    /// caller holds writers out of DDL.
+    pub(crate) fn check_conflict_target_current(
+        &self,
+        target: &ResolvedConflictTarget,
+    ) -> DbResult<()> {
+        let current = self
+            .index_manager
+            .get_unique_index_definition(target.name_interned)
+            .is_some_and(|def| def.instance_epoch == target.instance_epoch);
+        if current {
+            return Ok(());
+        }
+        Err(DbError::Validation(format!(
+            "on_conflict.target: the unique index of table '{}' changed while the insert \
+             ran; retry",
+            self.name()
+        )))
+    }
+
     /// Full tx INSERT for `InsertOp.on_conflict` (`ConflictAction::Select`)
     /// over the id-keyed row channel (`op.records_idmsgpack`, FK1 §8).
     ///
@@ -337,6 +361,7 @@ impl TableManager {
         } else {
             None
         };
+        self.check_conflict_target_current(target)?;
         // Existing = conflict resolved; Insert(slot) = the absent candidate
         // at pending[slot] (or its same-target duplicate).
         enum Plan {

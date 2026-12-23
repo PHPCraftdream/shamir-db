@@ -288,13 +288,13 @@ pub(super) async fn index_candidate_ids(
         };
         let base_field_id = shamir_types::core::interner::InternerKey::new(*field_id);
         let field_path = [base_field_id.id()];
-        let idx_name = match table.find_single_field_index(&field_path) {
+        let idx_name = match table.plan_single_field_index(&field_path) {
             Some(n) => n,
             None => return Ok(None),
         };
         let ids = match table
             .index_manager_ref()
-            .lookup_by_index(idx_name, std::slice::from_ref(&inner))
+            .lookup_planned(idx_name, std::slice::from_ref(&inner))
             .await?
         {
             // P0-3a (#1011): `None` = a DROP of this index is in its drain→sweep

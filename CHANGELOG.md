@@ -66,6 +66,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   scans the table.
 - Fixed: a read running during `RENAME INDEX` of a sorted index could take
   partly moved entries.
+- Fixed: a read, or the row search of `UPDATE`, `DELETE`, an upsert or a
+  foreign-key check, planned just before `DROP INDEX` or `RENAME INDEX` could
+  answer empty, or from an index created again on other fields. It scans now.
+- Fixed: an insert with `on_conflict` could be arbitrated by a unique index
+  created again on other fields; it is refused with `validation`.
+- Fixed: a filtered vector search could run while its index was being dropped.
+- Changed: a `$cond` in a written value whose condition no row can answer is
+  refused with `validation` before the batch runs; a condition on a selected
+  output stored the `else` branch in silence.
 
 ### An answer no longer depends on an index
 - Fixed: a sorted index compared numbers by type: ranges, `ORDER BY`, keyset

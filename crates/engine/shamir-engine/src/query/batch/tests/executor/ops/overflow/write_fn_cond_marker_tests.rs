@@ -16,7 +16,10 @@
 use super::*;
 
 use crate::query::batch::tests::executor::common::default_repo_scope;
+use crate::query::batch::BatchError;
+use shamir_query_types::filter::Filter;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp};
+use shamir_query_types::read::OutputSlot;
 use shamir_query_types::read::{FieldTarget, IdPath};
 use shamir_query_types::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER;
 
@@ -305,5 +308,51 @@ async fn insert_value_with_cond_resolves_false_branch() {
     assert_eq!(
         direct_row_str(&rows[0], &resolver, "orders", "band").await,
         Some("low".to_owned())
+    );
+}
+
+/// A condition on a selected output has nothing to read in a write: it was
+/// false for every row, and the `else` branch was stored.
+#[tokio::test]
+async fn write_value_with_an_unanswerable_cond_is_refused_at_batch_entry() {
+    let resolver = setup_resolver().await;
+    let wire_scope = default_repo_scope(&resolver.db).await;
+    let orders_scope = table_scope(&resolver, "orders", &["total", "band"]).await;
+    let band = cond(
+        Filter::Eq {
+            field: FieldTarget::Output(OutputSlot(0)),
+            value: FilterValue::Int(1),
+        },
+        "high",
+        "low",
+    );
+
+    let mut b = Batch::new();
+    b.id(1);
+    // An earlier write of the same batch must not run either.
+    b.try_insert(
+        "before",
+        write::insert("orders").row(doc().set("total", 1).unwrap()),
+        &orders_scope,
+    )
+    .unwrap();
+    b.try_insert(
+        "make_row",
+        write::insert("orders").row(doc().set("total", 10).unwrap().set("band", band).unwrap()),
+        &orders_scope,
+    )
+    .unwrap();
+    let req = {
+        b.scopes([wire_scope.clone()]);
+        b.build()
+    };
+
+    let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+        .await
+        .expect_err("a condition no row can answer must be refused");
+    assert!(
+        matches!(err, BatchError::QueryError { ref code, .. }
+            if code.as_deref() == Some("validation")),
+        "expected a validation refusal, got {err:?}"
     );
 }

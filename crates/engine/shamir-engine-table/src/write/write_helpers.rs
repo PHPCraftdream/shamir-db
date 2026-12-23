@@ -385,11 +385,11 @@ impl TableManager {
         for values in lookup_sets {
             match self
                 .index_manager_ref()
-                .lookup_by_index(idx_name, &values)
+                .lookup_planned(idx_name, &values)
                 .await?
             {
-                // P0-3a (#1011): `None` = DROP in its drain→sweep window — the
-                // index is momentarily unusable. Signal "no index plan" so the
+                // `None`: the index is being dropped or rebuilt, or is no
+                // longer the planned one. Signal "no index plan" so the
                 // caller (`execute_update`/`execute_delete`) falls back to its
                 // full scan, instead of returning a partial (wrong) row set.
                 Some(ids) => record_ids.extend(ids.iter().copied()),
@@ -447,7 +447,7 @@ impl TableManager {
         // Index fast-path — single-field key with a covering regular index.
         if key_fields.len() == 1 {
             let (path, value) = &key_fields[0];
-            if let Some(idx_name) = self.find_single_field_index(path) {
+            if let Some(idx_name) = self.plan_single_field_index(path) {
                 // P0-3a (#1011): `None` = DROP in its drain→sweep window — the
                 // index is momentarily unusable, so fall through to the full
                 // scan below instead of returning `Ok(None)` (which the INSERT
@@ -455,7 +455,7 @@ impl TableManager {
                 // duplicate / wrongly-overwritten key).
                 if let Some(ids) = self
                     .index_manager_ref()
-                    .lookup_by_index(idx_name, std::slice::from_ref(value))
+                    .lookup_planned(idx_name, std::slice::from_ref(value))
                     .await?
                 {
                     if let Some(&id) = ids.iter().next() {

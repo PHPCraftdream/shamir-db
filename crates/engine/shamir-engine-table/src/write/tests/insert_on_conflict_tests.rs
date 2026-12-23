@@ -820,3 +820,35 @@ async fn on_conflict_refuses_executable_value_in_preencoded_record() {
         "expected a typed executable-operand refusal, got {err:?}"
     );
 }
+
+/// The target is resolved before DDL is held off: an index created again under
+/// the name on other fields must not arbitrate the insert.
+#[tokio::test]
+async fn on_conflict_refuses_a_target_whose_index_was_created_again() {
+    let tbl = make_table_with_unique_name().await;
+    tbl.interner()
+        .get()
+        .await
+        .unwrap()
+        .touch_ind("name")
+        .unwrap();
+    let scope = scope_of(&tbl).await;
+    let op = write::insert("t")
+        .row(write::doc().set("name", "a").unwrap())
+        .on_conflict_select(&scope, ["name"])
+        .unwrap()
+        .build(&scope)
+        .unwrap();
+    let target = tbl.resolve_on_conflict_target(&op).unwrap().unwrap();
+    tbl.check_conflict_target_current(&target).unwrap();
+
+    tbl.drop_unique_index("by_name", None).await.unwrap();
+    tbl.create_unique_index("by_name", &["other"])
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        tbl.check_conflict_target_current(&target),
+        Err(DbError::Validation(_))
+    ));
+}

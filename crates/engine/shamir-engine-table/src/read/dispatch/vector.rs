@@ -212,11 +212,12 @@ impl TableManager {
             }
             None => Ok(None),
         };
-        let backend = match lease_result {
+        let lease = match lease_result {
             Err(e) => return Err(e),
-            Ok(Some(lease)) => lease.backend,
+            Ok(Some(lease)) => lease,
             Ok(None) => return Err(no_vector_index()),
         };
+        let backend = &lease.backend;
 
         // Compile the residual predicate once (reused across retry iterations).
         let residual_cb: Option<FilterNode> = fvq
@@ -264,29 +265,27 @@ impl TableManager {
                                 None
                             } else {
                                 let mut rids = Vec::new();
+                                let mut whole = true;
                                 for values in &lookup_sets {
-                                    // P0-3a (#1011): `Ok(None)` = DROP in its
-                                    // drain→sweep window — treat as "no
-                                    // base-index candidates" and let the vector
-                                    // scan fall back to its full (unfiltered)
-                                    // walk, exactly like the prior `Err`/empty
-                                    // handling already does. NEVER silently count
-                                    // it as an empty candidate intersection.
-                                    if let Ok(Some(ids)) = self
+                                    // Unless every set answers, the
+                                    // candidates are partial: use none, and
+                                    // the vector scan filters the residual.
+                                    match self
                                         .index_manager_ref()
-                                        .lookup_by_index(idx_name, values)
+                                        .lookup_planned(idx_name, values)
                                         .await
                                     {
-                                        // Audit 1.5/3.2: `ids` is now
-                                        // `Arc<[RecordId]>` (sorted slice) —
-                                        // iterate the contiguous buffer.
-                                        rids.extend(ids.iter().copied());
+                                        Ok(Some(ids)) => rids.extend(ids.iter().copied()),
+                                        _ => {
+                                            whole = false;
+                                            break;
+                                        }
                                     }
                                 }
                                 // Equal `In` members share postings.
                                 rids.sort_unstable();
                                 rids.dedup();
-                                if rids.is_empty() {
+                                if !whole || rids.is_empty() {
                                     None
                                 } else {
                                     Some(rids)

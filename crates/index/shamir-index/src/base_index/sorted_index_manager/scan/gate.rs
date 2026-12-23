@@ -8,6 +8,7 @@ use shamir_types::types::common::THasher;
 
 use super::super::inner::{RowProof, SortedIndexManager};
 use super::super::SortedIndexDefinition;
+use crate::base_index::index_definition::PlannedIndex;
 use crate::reader_drain_gate::ReadGuard;
 use crate::IndexState;
 
@@ -56,6 +57,17 @@ impl SortedIndexManager {
         if self.read_state.loaded.remove_sync(&old_id).is_some() {
             self.mark_loaded(new_id);
         }
+    }
+
+    /// Whether the planned definition is still the one under its name. A
+    /// read checks it after its last lookup: true then means no drop or rename
+    /// came between the plan and the answer.
+    pub fn is_current(&self, planned: PlannedIndex) -> bool {
+        self.indexes.load_local().iter().any(|d| {
+            d.name_interned == planned.name_interned
+                && d.instance_epoch == planned.instance_epoch
+                && d.state == IndexState::Ready
+        })
     }
 
     /// The reader guard, or `None` when the caller must scan instead.

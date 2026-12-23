@@ -28,6 +28,12 @@ pub fn check_value_row_forms(value: &FilterValue) -> Result<(), String> {
     walk_value(value, true)
 }
 
+/// [`check_value_row_forms`] for a value a write stores, where there is no
+/// selected output either.
+pub fn check_write_value_row_forms(value: &FilterValue) -> Result<(), String> {
+    walk_value(value, false)
+}
+
 fn walk_filter(filter: &Filter, outputs: bool) -> Result<(), String> {
     match filter {
         Filter::And { filters } | Filter::Or { filters } => {
