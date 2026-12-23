@@ -127,8 +127,11 @@ pub enum ReplError {
         observed_epoch: u64,
     },
 
-    /// The authenticated upstream key is not approved; operator action is required.
-    #[error("upstream {upstream} key mismatch: observed {observed}, expected {expected}")]
+    /// The upstream presented a key that is not expected. A presented key
+    /// proves nothing, so this is retried like a lost connection.
+    #[error(
+        "upstream {upstream} key mismatch: presented {observed}, expected {expected}. Retrying. If the leader's key was really changed, confirm the new key out of band, set it in replication.upstream_pins and restart this node"
+    )]
     UpstreamKeyMismatch {
         /// Normalized upstream address.
         upstream: std::net::SocketAddr,
@@ -137,6 +140,11 @@ pub enum ReplError {
         /// Approved public key digests, hex encoded.
         expected: String,
     },
+
+    /// A request before the Hello that opens a session. The loop says Hello
+    /// next.
+    #[error("no session with the leader: a Hello opens one")]
+    NoSession,
 
     /// Transport-level failure (connection drop, decode error, wire error
     /// envelope). Transient — the loop backs off and retries.

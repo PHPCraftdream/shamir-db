@@ -34,6 +34,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   event of its batch. The events before the rejected one are now applied.
 - Fixed: a configured (or learned) upstream pin is checked before the password
   is proven.
+- Breaking: an upstream key mismatch no longer ends the subscription in
+  `upstream_key_mismatch`; it is retried and shown at once in `status_message`.
+- Fixed: a pull could open a session and run on it before a Hello.
+- Fixed: a server answering with changing keys could be dialled without end.
 
 ### Table rights reach the field dictionary; `$query` results are named by their producer
 - Fixed (regression of the numeric field ids): a user given only some tables of

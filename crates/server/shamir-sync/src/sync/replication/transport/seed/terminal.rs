@@ -132,9 +132,7 @@ pub(crate) async fn note_stopped_target(
 ) {
     if matches!(
         error,
-        ReplError::Seed(_)
-            | ReplError::IdentityMismatch { .. }
-            | ReplError::UpstreamKeyMismatch { .. }
+        ReplError::Seed(_) | ReplError::IdentityMismatch { .. }
     ) {
         return;
     }
@@ -156,6 +154,9 @@ pub(crate) async fn note_stopped_target(
 static STATUS_NOTES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const STOPPED_NOTE: &str = "follower of ";
+
+/// Starts the note of a leader key that does not match.
+pub(crate) const KEY_NOTE: &str = "leader key mismatch: ";
 
 fn stopped_note_prefix(target: &str) -> String {
     format!("{STOPPED_NOTE}{target} stopped: ")
@@ -279,7 +280,6 @@ pub(crate) async fn persist_terminal_with_retry(
     let (state, message) = match error {
         ReplError::Seed(reason) => (reason.code(), error.to_string()),
         ReplError::IdentityMismatch { code, .. } => (code.code(), error.to_string()),
-        ReplError::UpstreamKeyMismatch { .. } => ("upstream_key_mismatch", error.to_string()),
         _ => return,
     };
     mark_with_retry(home, name, "persist_terminal", tok, generation, || {
@@ -314,7 +314,6 @@ pub(crate) async fn persist_terminal(
     let (state, message) = match error {
         ReplError::Seed(reason) => (reason.code(), error.to_string()),
         ReplError::IdentityMismatch { code, .. } => (code.code(), error.to_string()),
-        ReplError::UpstreamKeyMismatch { .. } => ("upstream_key_mismatch", error.to_string()),
         _ => return,
     };
     if let Err(mark_error) = home
@@ -538,7 +537,8 @@ fn progress_note(bookmark: u64, standing_note: Option<&str>) -> String {
 }
 
 /// On a run's first successful pull: replaces the note saying that this target
-/// had stopped, and no other. `false` when it has to be tried again.
+/// had stopped, or that the leader's key did not match,
+/// and no other. `false` when it has to be tried again.
 pub(crate) async fn clear_stopped_note(
     local: (&ShamirDb, Option<&MaintenanceGate>, &CancellationToken),
     subscription: Option<&str>,
@@ -552,7 +552,7 @@ pub(crate) async fn clear_stopped_note(
     };
     let prefix = stopped_note_prefix(&format!("{}/{}", target.0, target.1));
     let message = progress_note(bookmark, standing_note);
-    let own = |old: &str| old.starts_with(&prefix);
+    let own = |old: &str| old.starts_with(&prefix) || old.starts_with(KEY_NOTE);
     match persist_live_status(local, name, &message, generation, own).await {
         Some(Ok(())) => true,
         Some(Err(error)) => {

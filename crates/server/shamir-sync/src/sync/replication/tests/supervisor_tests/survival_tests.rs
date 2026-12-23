@@ -1,8 +1,8 @@
 //! What is not the end of a follower: a failing Hello, a schema rule a seed
-//! cannot carry, a lost session, an idle pause; and which event a rejection
+//! cannot carry, a lost session, a leader key that does not match, an idle pause; and which event a rejection
 //! names.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -412,4 +412,155 @@ async fn a_rejection_names_the_rejected_event() {
         "{error:?}"
     );
     assert_eq!(bookmark(&follower).await, versions[0]);
+}
+
+/// Answers Hello with a foreign key while `impostor` is set.
+struct ForeignKey {
+    inner: InProcessReplSource,
+    impostor: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl ReplSource for ForeignKey {
+    async fn hello(&self, node: &str) -> Result<ReplResponse, ReplError> {
+        if self.impostor.load(Ordering::Acquire) {
+            return Err(ReplError::UpstreamKeyMismatch {
+                upstream: "127.0.0.1:1".parse().expect("address"),
+                observed: "feed".into(),
+                expected: "beef".into(),
+            });
+        }
+        self.inner.hello(node).await
+    }
+
+    async fn pull(
+        &self,
+        db: &str,
+        repo: &str,
+        from: u64,
+        limit: u32,
+        wait: Option<u32>,
+    ) -> Result<ReplResponse, ReplError> {
+        if self.impostor.load(Ordering::Acquire) {
+            return Err(ReplError::NoSession);
+        }
+        self.inner.pull(db, repo, from, limit, wait).await
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_key_is_shown_at_once_and_does_not_end_the_subscription() {
+    let leader = build_db().await;
+    write_rows(&leader, 0, 3).await;
+    let version = leader.current_commit_version("app", "main").await.unwrap();
+    let follower = build_db().await;
+    create_profile_and_subscription(&follower).await;
+    let impostor = Arc::new(AtomicBool::new(true));
+    let factory: ReplSourceFactory = {
+        let (leader, impostor) = (Arc::clone(&leader), Arc::clone(&impostor));
+        Arc::new(move |_: &Subscription| {
+            Arc::new(ForeignKey {
+                inner: InProcessReplSource::new((*leader).clone()),
+                impostor: Arc::clone(&impostor),
+            }) as Arc<dyn ReplSource>
+        })
+    };
+    let sup =
+        SubscriptionSupervisor::new(follower.clone(), factory, "follower-1").with_poll_wait_ms(20);
+    sup.reconcile().await;
+    // Ten backed-off attempts would take far longer than this wait.
+    let mut note = None;
+    for _ in 0..500 {
+        note = status_message(&follower).await;
+        if note.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let note = note.expect("the mismatch is in the status");
+    assert!(
+        note.starts_with("leader key mismatch: ")
+            && note.contains("presented feed")
+            && note.contains("replication.upstream_pins"),
+        "{note}"
+    );
+    assert_eq!(
+        sub_state(&follower, "sub_a").await.as_deref(),
+        Some("active")
+    );
+    assert_eq!(bookmark(&follower).await, 0);
+
+    impostor.store(false, Ordering::Release);
+    wait_for_version(&follower, version).await;
+    let mut note = status_message(&follower).await;
+    for _ in 0..500 {
+        if !note.as_deref().is_some_and(|n| n.contains("key mismatch")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        note = status_message(&follower).await;
+    }
+    assert!(
+        !note.as_deref().is_some_and(|n| n.contains("key mismatch")),
+        "{note:?}"
+    );
+    sup.stop_all().await;
+}
+
+/// The first Hello fails; pulls are refused until a Hello has opened a session.
+struct NoSessionAtStart {
+    inner: InProcessReplSource,
+    hellos: AtomicUsize,
+    calls: Mutex<Vec<&'static str>>,
+}
+
+#[async_trait]
+impl ReplSource for NoSessionAtStart {
+    async fn hello(&self, node: &str) -> Result<ReplResponse, ReplError> {
+        self.calls.lock().unwrap().push("hello");
+        if self.hellos.fetch_add(1, Ordering::AcqRel) == 0 {
+            return Err(ReplError::Transport("leader down".into()));
+        }
+        self.inner.hello(node).await
+    }
+
+    async fn pull(
+        &self,
+        db: &str,
+        repo: &str,
+        from: u64,
+        limit: u32,
+        wait: Option<u32>,
+    ) -> Result<ReplResponse, ReplError> {
+        self.calls.lock().unwrap().push("pull");
+        if self.hellos.load(Ordering::Acquire) < 2 {
+            return Err(ReplError::NoSession);
+        }
+        self.inner.pull(db, repo, from, limit, wait).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pull_without_a_session_brings_the_hello_forward() {
+    let leader = build_db().await;
+    let follower = build_db().await;
+    let source = Arc::new(NoSessionAtStart {
+        inner: InProcessReplSource::new((*leader).clone()),
+        hellos: AtomicUsize::new(0),
+        calls: Mutex::new(Vec::new()),
+    });
+    run_follower_loop(
+        follower,
+        Arc::clone(&source) as Arc<dyn ReplSource>,
+        FollowerLoopConfig::new("follower-1", "app", "main")
+            .with_poll_wait_ms(0)
+            .with_max_iterations(2),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        ["hello", "pull", "hello", "pull"]
+    );
 }
