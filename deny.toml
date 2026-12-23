@@ -53,9 +53,12 @@ unsound = "all"
 # once the dep is patched. CI will fail on any untriaged advisory — that is the
 # point of the gate.
 ignore = [
-    # Empty: the retired binary codec and its unmaintained advisory
+    # No advisory: the retired binary codec and its unmaintained one
     # (RUSTSEC-2025-0141) left the dependency graph with the Postcard
     # migration, so no advisory is silenced here.
+    #
+    # Yanks only: an entry by crate name silences no advisory.
+    { crate = "saa", reason = "its author yanks almost every version once the next one is out; every scc 3.8 needs it" },
 ]
 
 [licenses]
