@@ -1145,7 +1145,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     (`crates/engine/shamir-engine/src/validator/schema/field_rule.rs`): the schema
     validator's `F64` type check does NOT reject `NaN`, so schema enforcement
     cannot close this gap the way it closes the mixed-type gap above — even a
-    schema-declared `F64` field can still hold a `NaN` value. `NaN`'s
+    schema-declared `F64` field can still hold a `NaN` value. The write path
+    now refuses `NaN` and infinities, so only rows stored before that, or
+    copied as stored bytes, carry one. `NaN`'s
     `partial_cmp` always returns `None` (`compare_values`'s `(F64, F64)`
     arm), so a `NaN`-valued row would still be silently dropped the same way
     if this column ever reached the keyset boundary-filter scheme; `NaN`

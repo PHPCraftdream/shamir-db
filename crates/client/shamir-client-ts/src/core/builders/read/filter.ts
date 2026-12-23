@@ -489,36 +489,16 @@ export function bin(bytes: Uint8Array | number[]): Uint8Array {
 /**
  * u64 filter literal. Mirrors Rust `lit_u64` (`filter_value.rs`).
  *
- * Unified u64 contract (FG-1): values representable in `i64`
- * (`<= 9223372036854775807`) stay a `number` (unchanged, msgpack-safe
- * integer). Values above `i64::MAX` become their EXACT decimal `string`, as
- * Rust `FilterValue::String(v.to_string())` does: a filter literal has no
- * unsigned form. The server compares such text with a stored number by value.
- *
- * JS strings are exact for arbitrary-precision decimal text, so no `bigint`
- * is needed on this side for correctness (the value only needs a wire
- * representation here, never arithmetic). The old behaviour wrapped via
- * `Number(v)`, silently losing precision above `2^53` AND sign-flipping
- * above `i64::MAX`; that silent data corruption is gone.
- *
- * NO runtime range checks are added — no throw.
+ * A `bigint` keeps its exact value: a safe integer comes back as a `number`,
+ * a larger one within `i64` stays a `bigint`, and one above `i64::MAX` becomes
+ * its decimal `string` (a filter literal has no unsigned form; the server
+ * compares such text with a stored number by value). A `number` passes
+ * through: one that cannot be exact is refused when the request is lowered.
  */
-export function litU64(v: bigint | number): number | string {
-  if (typeof v === 'bigint') {
-    if (v <= 9223372036854775807n) {
-      return Number(v);
-    }
-    return v.toString();
-  }
-  // number input: in the safe i64 range it passes through unchanged; a
-  // `number` already above i64::MAX (only reachable via lossy callers) is
-  // emitted as its exact decimal text to stay lossless.
-  if (v <= 9223372036854775807) {
-    return v;
-  }
-  // Above i64::MAX the number is emitted as its exact decimal string (no
-  // further-precision `Number()` round-trip).
-  return v.toString();
+export function litU64(v: bigint | number): number | bigint | string {
+  if (typeof v !== 'bigint') return v;
+  if (v > 9223372036854775807n) return v.toString();
+  return v <= BigInt(Number.MAX_SAFE_INTEGER) && v >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(v) : v;
 }
 
 // ── Logical combinators ──────────────────────────────────────────────

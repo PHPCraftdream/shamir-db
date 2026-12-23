@@ -319,13 +319,15 @@ export function decodeDbReply(
   const resultsMap = batch['results'] as Record<string, unknown>;
   for (const alias of expectations.keys()) {
     const decodedGrant = resultsMap[baseAlias(alias)];
-    if (decodedGrant === undefined) {
-      throw new WireStrictError('decode', `numeric dial: the reply carries no result for the designated alias "${alias}"`);
-    }
+    // Not returned (`return_only`), or skipped by `when`: no grant, no handle.
+    // The server has run the batch, so this is never a failure.
+    if (decodedGrant === undefined) continue;
     if (typeof decodedGrant !== 'object' || decodedGrant === null) {
       throw new WireStrictError('decode', `numeric dial: the designated alias "${alias}" carries no grant`);
     }
     const grant = decodedGrant as CheckedGrant;
+    // An empty result was read as an ordinary one (`isEmptyResultSlot`).
+    if (grant.kind === undefined) continue;
     if (grant.kind !== 'subscribe' && grant.kind !== 'unsubscribe') {
       throw new WireStrictError('decode', `numeric dial: the designated alias "${alias}" carries no checked grant`);
     }
@@ -366,6 +368,7 @@ export function deriveGrantExpectations(batch: object): ReadonlyMap<string, Gran
   for (const [alias, entry] of Object.entries(queries as Record<string, unknown>)) {
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const op = entry as Record<string, unknown>;
+    if (op['return_result'] === false) continue;
     const subscribe = op['subscribe'];
     if (Array.isArray(subscribe)) {
       out.set(alias, { type: 'subscribe', sourcesCount: subscribe.length });

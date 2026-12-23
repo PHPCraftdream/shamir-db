@@ -56,6 +56,7 @@ export type FilterValue =
   | null
   | boolean
   | number
+  | bigint
   | string
   | Uint8Array
   | FilterValue[]

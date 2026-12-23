@@ -87,7 +87,9 @@ not a durable replication channel. The following is the contract both sides MUST
 1. **Connection-bound lifetime.** Every subscription dies with the connection that
    carried its grant. On WS close — clean or abrupt — the server tears down every
    bridge on that connection. Clients MUST treat connection close as equivalent to
-   a `closed` push for every active subscription on that connection.
+   a `closed` push for every active subscription on that connection. The Rust
+   stream ends and names the cause in `termination()`; the TypeScript iteration
+   rejects with the connection error, while a close by the caller ends it.
 
 2. **No automatic resubscription.** Reference clients (TS / Rust) do **not** silently
    re-issue subscriptions on reconnect. A new connection starts with zero

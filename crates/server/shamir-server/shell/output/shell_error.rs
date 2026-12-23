@@ -9,6 +9,8 @@ pub(crate) enum ShellError {
     OutputVersion,
     MissingTty,
     Connection,
+    /// The connection was lost while the command waited on it.
+    ConnectionLost,
     Authentication,
     ChallengeLayout,
     Denied,
@@ -231,6 +233,7 @@ impl ShellError {
             ShellError::OutputVersion => "unsupported_output_version",
             ShellError::MissingTty => "interactive_mode_unavailable",
             ShellError::Connection => "connection_failed",
+            ShellError::ConnectionLost => "connection_lost",
             ShellError::Authentication => "authentication_failed",
             ShellError::ChallengeLayout => "challenge_layout_invalid",
             ShellError::Denied => "permission_denied",
@@ -348,6 +351,7 @@ impl ShellError {
                 "interactive mode requires a terminal on stdin and stdout; use the single-command batch form after --"
             }
             ShellError::Connection => "connection to the server failed",
+            ShellError::ConnectionLost => "the connection to the server was lost",
             ShellError::Authentication => "authentication failed",
             ShellError::ChallengeLayout => "server sent an invalid SCRAM challenge layout",
             ShellError::Denied => "permission denied by the server",
@@ -503,7 +507,7 @@ impl ShellError {
             | ShellError::InteractiveOnly
             | ShellError::TransactionState => 1,
             ShellError::ExportSessionOnly => 1,
-            ShellError::Connection => 2,
+            ShellError::Connection | ShellError::ConnectionLost => 2,
             ShellError::Authentication
             | ShellError::ChallengeLayout
             | ShellError::PrimaryLoginRequired => 3,

@@ -595,10 +595,9 @@ describe('litU64 — lossless u64 filter literal (mirrors Rust lit_u64)', () => 
     expect(result).toBe(42);
   });
 
-  it('litU64(i64::MAX) stays a number at the boundary', () => {
+  it('litU64(i64::MAX) stays an exact bigint at the boundary', () => {
     const max = 9223372036854775807n;
-    const result = filter.litU64(max);
-    expect(result).toBe(9223372036854775807);
+    expect(filter.litU64(max)).toBe(max);
   });
 
   it('litU64(i64::MAX + 1) becomes the exact decimal string', () => {

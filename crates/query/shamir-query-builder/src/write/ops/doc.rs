@@ -9,6 +9,7 @@
 
 use crate::dict::{DictError, FieldResolver};
 use crate::write::builder_error::BuilderError;
+use crate::write::finite::dval_is_finite;
 use shamir_query_types::filter::{check_filter_depth_at, FilterValue, MAX_FILTER_DEPTH};
 use shamir_query_types::read::FieldId;
 use shamir_query_types::write::DVal;
@@ -125,6 +126,9 @@ impl Doc {
                 DocValue::Ready(value) => value,
                 DocValue::Literal(value) => literal_to_dval(&value, scope, 1)?,
             };
+            if !dval_is_finite(&value) {
+                return Err(BuilderError::NonFiniteFloat);
+            }
             out.insert(id, value);
         }
         Ok(DVal::Map(out))
@@ -134,7 +138,11 @@ impl Doc {
 /// The wire form of a literal tree: object keys at any depth are field names,
 /// lowered through `scope`.
 pub fn literal_dval(value: &QueryValue, scope: &dyn FieldResolver) -> Result<DVal, BuilderError> {
-    literal_to_dval(value, scope, 1)
+    let dval = literal_to_dval(value, scope, 1)?;
+    if !dval_is_finite(&dval) {
+        return Err(BuilderError::NonFiniteFloat);
+    }
+    Ok(dval)
 }
 
 /// Lower a literal tree, spelling object keys through `scope`.

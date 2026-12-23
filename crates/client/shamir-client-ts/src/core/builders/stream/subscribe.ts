@@ -90,6 +90,10 @@ function resolveDeliverMode(src: SubscribeSource): DeliverMode | undefined {
     );
   }
 
+  if (!src.handle && src.bind && Object.keys(src.bind).length > 0) {
+    throw new Error('subscribe: `bind` is only meaningful with `handle`');
+  }
+
   if (src.handle) {
     const inner = src.handle(Batch.create());
     const req: BatchRequest = inner.build();
@@ -103,6 +107,11 @@ function resolveDeliverMode(src: SubscribeSource): DeliverMode | undefined {
   if (src.deliver === 'keys') return 'keys';
   if (src.deliver === 'records') return 'records';
   return undefined;
+}
+
+/** A comparable form of a mode; its values may hold bigints. */
+function modeKey(mode: DeliverMode): string {
+  return JSON.stringify(mode, (_key, value: unknown) => (typeof value === 'bigint' ? `${value}n` : value));
 }
 
 // ── Builder functions ───────────────────────────────────────────────
@@ -131,25 +140,16 @@ export function subscribe(
   });
 
   // Server-side `deliver` is op-level: one DeliverMode for the whole
-  // SubscribeOp. If sources disagree, user intent is ambiguous — throw
-  // rather than silently picking the first.
-  const resolvedModes: DeliverMode[] = [];
-  for (const src of arr) {
-    const m = resolveDeliverMode(src);
-    if (m !== undefined) resolvedModes.push(m);
-  }
-  let deliver: DeliverMode | undefined;
-  if (resolvedModes.length > 0) {
-    const first = resolvedModes[0];
-    const firstKey = JSON.stringify(first);
-    for (let i = 1; i < resolvedModes.length; i++) {
-      if (JSON.stringify(resolvedModes[i]) !== firstKey) {
-        throw new Error(
-          'subscribe: conflicting deliver/handle/call across sources — all sources in one subscription must agree on delivery mode',
-        );
-      }
+  // SubscribeOp. A source that names none means the default, 'records'.
+  const modes = arr.map(resolveDeliverMode);
+  const deliver = modes.find((mode) => mode !== undefined);
+  if (deliver !== undefined) {
+    const firstKey = modeKey(deliver);
+    if (modes.some((mode) => modeKey(mode ?? 'records') !== firstKey)) {
+      throw new Error(
+        'subscribe: conflicting deliver/handle/call across sources — all sources in one subscription must agree on delivery mode',
+      );
     }
-    deliver = first;
   }
 
   const op: SubscribeOp = { subscribe: wireSources };

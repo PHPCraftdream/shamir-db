@@ -164,6 +164,13 @@ export class StrictReader {
     this.bytes = bytes;
   }
 
+  /** A second cursor at the same position, for looking ahead. */
+  fork(): StrictReader {
+    const ahead = new StrictReader(this.bytes);
+    ahead.pos = this.pos;
+    return ahead;
+  }
+
   /** Bytes left unread (used by `finish`). */
   remaining(): number {
     return this.bytes.length - this.pos;

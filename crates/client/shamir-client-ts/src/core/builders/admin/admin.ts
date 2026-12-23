@@ -244,7 +244,7 @@ export function createUser(
   signer: HmacSigner,
   name: string,
   password: string,
-  opts?: { roles?: string[]; profile?: WireValue; database?: string },
+  opts?: { roles?: string[]; database?: string },
 ): CreateUserOp {
   const canonical = canonicalBatchOp('', { create_user: name, password, roles: opts?.roles ?? [], database: opts?.database });
   const op: CreateUserOp = {
@@ -253,7 +253,6 @@ export function createUser(
     roles: opts?.roles ?? [],
     hmac: signer.hmacTagHex(canonical),
   };
-  if (opts?.profile !== undefined) op.profile = opts.profile;
   if (opts?.database !== undefined) op.database = opts.database;
   return op;
 }

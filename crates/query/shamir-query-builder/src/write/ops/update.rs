@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use crate::dict::{self, require_detached, Detached, FieldResolver, LocalFieldDictionary};
 use crate::write::builder_error::BuilderError;
+use crate::write::finite::filter_is_finite;
 use crate::write::ops::doc::Doc;
 
 /// Builder for [`UpdateOp`].
@@ -129,6 +130,9 @@ impl Update {
             Some(doc) => doc.build(&*self.scope)?,
             None => return Err(BuilderError::MissingSetValue),
         };
+        if !self.where_clause.iter().all(filter_is_finite) {
+            return Err(BuilderError::NonFiniteFloat);
+        }
         Ok(UpdateOp {
             update: self.table_ref,
             where_clause: self.where_clause,

@@ -99,3 +99,59 @@ describe('bridge: a value that is no plain value', () => {
     expect(nested!.includes(0xcb)).toBe(false);
   });
 });
+
+describe('an integer goes out exactly or not at all', () => {
+  const LOSSY: readonly number[] = [2 ** 53, 2 ** 60, NaN, Infinity, -Infinity];
+  const WRITES: readonly (readonly [string, (value: number) => object])[] = [
+    ['insert row', (v) => insert('t', [{ a: v }])],
+    ['nested insert row', (v) => insert('t', [{ a: [{ b: v }] }])],
+    ['update set', (v) => update('t').set({ a: v }).build()],
+    ['upsert key', (v) => upsert('t', { a: v }, { b: 1 })],
+    ['filter value', (v) => Query.from('t').where(filter.eq(['a'], v)).build()],
+    ['filter value via litU64', (v) => Query.from('t').where(filter.eq(['a'], filter.litU64(v))).build()],
+    ['vector query', (v) => Query.from('t').where(filter.vectorSimilarity(['a'], [v], 1)).build()],
+  ];
+
+  it.each(WRITES)('refuses a number that cannot be exact: %s', (_name, build) => {
+    // A finite float is exact as a float, also inside a vector.
+    const values = _name === 'vector query' ? [NaN, Infinity] : LOSSY;
+    for (const value of values) expect(() => lowered(build(value)), String(value)).toThrow();
+  });
+
+  it('sends litU64 between 2^53 and i64::MAX exactly', () => {
+    for (const value of [(1n << 53n) + 1n, (1n << 63n) - 1n]) {
+      expect(filter.litU64(value)).toBe(value);
+      const op = lowered(Query.from('t').where(filter.eq(['a'], filter.litU64(value))).build());
+      expect((op['where'] as { value: unknown }).value).toEqual({ variant: 'Int', value });
+    }
+  });
+});
+
+describe('a member beside a $ sentinel is refused', () => {
+  const EXTRA: readonly object[] = [
+    { $param: 'p', path: 'x' },
+    { $fn: 'now', path: 'x' },
+    { $ref: ['a'], path: 'x' },
+    { $expr: { op: 'add', args: [1, 2] }, path: 'x' },
+    { $cond: { if: filter.eq(['a'], 1), then: 1, else: 2 }, path: 'x' },
+    { $event: 'table', path: 'x' },
+    { $fn: { name: 'f', args: [], extra: 1 } },
+    { $expr: { op: 'add', args: [1, 2], extra: 1 } },
+    { $cond: { if: filter.eq(['a'], 1), then: 1, else: 2, extra: 1 } },
+  ];
+
+  it.each(EXTRA.map((value) => [JSON.stringify(value), value] as const))('%s', (_name, value) => {
+    const where = { op: 'eq', field: ['a'], value } as never;
+    expect(() => lowered(Query.from('t').where(where).build())).toThrow(/carries no member|no member/);
+  });
+});
+
+describe('two aliases for one operation slot are refused', () => {
+  it('names the alias of a raw batch', () => {
+    const request = {
+      op: 'execute', query_version: 5, db: 'db',
+      batch: { id: 1, queries: { a: { from: 't' }, '@a': { from: 'u' } } },
+    };
+    expect(() => lowerDbRequest(request, { dictionary: scope() })).toThrow(/"a"/);
+  });
+});

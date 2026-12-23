@@ -8,6 +8,7 @@ use shamir_client::{NamedChange, NamedPushData};
 use shamir_query_builder::batch::{Batch, Subscribe};
 use shamir_query_types::subscription_wire::SubscriptionDataOp;
 use shamir_query_types::TableRef;
+use tokio::time::error::Elapsed;
 use tokio::time::Instant;
 
 use crate::shell::connect::{request_error, SessionClient};
@@ -50,8 +51,8 @@ impl WatchWork {
         let mut changes = Vec::new();
         let mut ended = None;
         while changes.len() < self.events as usize {
-            let Ok(Some(push)) = tokio::time::timeout_at(deadline, subscription.next()).await
-            else {
+            let step = tokio::time::timeout_at(deadline, subscription.next()).await;
+            let Some(push) = waited(step)? else {
                 break;
             };
             match push.map_err(request_error)?.data {
@@ -76,6 +77,16 @@ impl WatchWork {
     }
 }
 
+/// One wait of a watch: `None` when its time ran out. A stream that ends by
+/// itself has lost its connection.
+fn waited<T>(step: Result<Option<T>, Elapsed>) -> Result<Option<T>, ShellError> {
+    match step {
+        Err(_) => Ok(None),
+        Ok(Some(push)) => Ok(Some(push)),
+        Ok(None) => Err(ShellError::ConnectionLost),
+    }
+}
+
 fn change_value(change: &NamedChange) -> Result<Value, ShellError> {
     let mut row = json!({
         "table": output::sanitize(&change.table),
@@ -92,3 +103,7 @@ fn change_value(change: &NamedChange) -> Result<Value, ShellError> {
     }
     Ok(row)
 }
+
+#[cfg(test)]
+#[path = "tests/watch_tests.rs"]
+mod watch_tests;

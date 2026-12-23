@@ -25,9 +25,11 @@ import {
   PasswordChangedError,
   ShamirDbError,
   ShamirTimeoutError,
+  ConnectionLostError,
   isOutcomeUnknown,
 } from '../../support/errors.js';
 import { ShamirClient } from '../client.js';
+import { SubscriptionHandle } from '../subscription-handle.js';
 import {
   numericPushEnvelope,
   numericPushEnvelopeFromPayload,
@@ -578,6 +580,41 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
       await expect(client.ping()).rejects.toBeInstanceOf(ShamirDbError);
       await client.close().catch(() => undefined);
     }
+  });
+});
+
+describe('ShamirClient subscriptions end with the connection', () => {
+  const next = (handle: SubscriptionHandle) => handle.next();
+
+  it('a lost connection ends the iteration with the error of pending requests', async () => {
+    const { client, socket } = await openSession({ requestTimeoutMs: 0 });
+    const handle = new SubscriptionHandle(7, client.subscriptions);
+    socket.pushFrame(numericPushEnvelope('event', 7, 1, { data: hexToBytes('01') }));
+    const pending = client.ping().then(() => null, (e: unknown) => e);
+    await waitFor(() => socket.bodySent.length >= 3, 2000, 'ping frame');
+    await socket.close();
+    expect(await pending).toBeInstanceOf(ConnectionLostError);
+    // The queued event first, then the loss, then the end.
+    expect((await next(handle)).done).toBe(false);
+    await expect(next(handle)).rejects.toBeInstanceOf(ConnectionLostError);
+    expect((await next(handle)).done).toBe(true);
+    // A handle made after the loss does not wait either.
+    await expect(next(new SubscriptionHandle(8, client.subscriptions)))
+      .rejects.toBeInstanceOf(ConnectionLostError);
+  });
+
+  it('wakes a waiting iteration on loss', async () => {
+    const { client, socket } = await openSession();
+    const waiting = next(new SubscriptionHandle(7, client.subscriptions));
+    await socket.close();
+    await expect(waiting).rejects.toBeInstanceOf(ConnectionLostError);
+  });
+
+  it.each(['close', 'disconnect', 'logout'] as const)('%s by the caller ends it normally', async (how) => {
+    const { client } = await openSession({ requestTimeoutMs: 50 });
+    const waiting = next(new SubscriptionHandle(7, client.subscriptions));
+    await client[how]().catch(() => undefined);
+    await expect(waiting).resolves.toMatchObject({ done: true });
   });
 });
 

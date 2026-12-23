@@ -29,6 +29,7 @@ import type {
   CursorId,
 } from '../../types/read/cursor.js';
 import type { ExecCtx } from '../../support/exec-ctx.js';
+import { BatchAliasError } from './batch-alias-error.js';
 import type { SubscribeSource, SubscribeOpts, SubId } from '../stream/subscribe.js';
 import { subscribe, unsubscribeOp } from '../stream/subscribe.js';
 import { Handle } from '../handle.js';
@@ -138,8 +139,20 @@ export class Batch {
       entry.abort_on_skip = true;
     }
 
-    this.queriesMap[alias] = entry;
+    this.register(alias, entry);
     return this;
+  }
+
+  /** One alias names one operation; a leading `@` is not part of it. */
+  private register(alias: string, entry: QueryEntry): void {
+    if (alias === '__proto__') {
+      throw new BatchAliasError(alias, 'is not a usable object key');
+    }
+    const base = alias.startsWith('@') ? alias.slice(1) : alias;
+    if (Object.hasOwn(this.queriesMap, base) || Object.hasOwn(this.queriesMap, `@${base}`)) {
+      throw new BatchAliasError(base, 'is already given in this batch');
+    }
+    this.queriesMap[alias] = entry;
   }
 
   /**
@@ -222,7 +235,7 @@ export class Batch {
       entry.after = opts.after;
     }
 
-    this.queriesMap[alias] = entry;
+    this.register(alias, entry);
     return this;
   }
 
@@ -266,7 +279,7 @@ export class Batch {
       entry.after = opts.after;
     }
 
-    this.queriesMap[alias] = entry;
+    this.register(alias, entry);
     return this;
   }
 
@@ -596,7 +609,7 @@ function validateBatchRequest(req: BatchRequest): void {
 /** Recursive collector: yields every `$query` alias referenced in `fv`. */
 function collectFromFilterValue(fv: FilterValue, out: string[]): void {
   if (fv === null || fv === undefined) return;
-  if (typeof fv === 'boolean' || typeof fv === 'number' || typeof fv === 'string') {
+  if (typeof fv === 'boolean' || typeof fv === 'number' || typeof fv === 'bigint' || typeof fv === 'string') {
     return;
   }
   if (fv instanceof Uint8Array) return;
