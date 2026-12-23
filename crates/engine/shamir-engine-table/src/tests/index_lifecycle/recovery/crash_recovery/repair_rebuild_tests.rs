@@ -56,7 +56,7 @@ async fn a_failed_repair_keeps_every_definition() {
 }
 
 #[tokio::test]
-async fn a_read_during_repair_does_not_take_the_index() {
+async fn a_read_during_repair_does_not_take_the_regular_index() {
     let data: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let info: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let tbl = TableManager::create("t".into(), data, info).await.unwrap();

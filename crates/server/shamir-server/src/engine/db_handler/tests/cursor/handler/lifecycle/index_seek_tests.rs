@@ -628,6 +628,40 @@ async fn index_seek_and_scan_cursors_page_ties_alike() {
     }
 }
 
+/// A DISTINCT read has no row to seek from: over a sorted index, too, the
+/// cursor pages by offset, and every row comes once.
+#[tokio::test]
+async fn distinct_cursor_over_an_indexed_order_pages_by_offset() {
+    let handler =
+        build_handler_with_sorted_index_scores(&[20, 10, 20, 20, 30], CursorLimitsCap::UNLIMITED)
+            .await;
+    let session = alice_session();
+    let mut query = ordered_query(&handler, &["score"]).await;
+    query.select.distinct = true;
+    let request = create_cursor_req(&handler, query, 1).await;
+    let (cursor_id, page) = match send(&handler, &session, request).await {
+        DbResponse::CursorPage {
+            cursor_id, page, ..
+        } => (cursor_id, page),
+        other => panic!("expected CursorPage, got {other:?}"),
+    };
+    assert_eq!(
+        pinned_mode(&handler, cursor_id, &ALICE_SID),
+        PaginationMode::Offset
+    );
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
+    let mut seen: Vec<i64> = page
+        .records
+        .iter()
+        .map(|record| record_i64(record, seq).expect("seq"))
+        .collect();
+    drain_seqs(&handler, &session, cursor_id, 1, &mut seen).await;
+    assert_eq!(seen[0], 1, "the lowest score first");
+    assert_eq!(seen[4], 4, "the highest score last");
+    seen.sort_unstable();
+    assert_eq!(seen, [0, 1, 2, 3, 4]);
+}
+
 /// List values have no index posting and no seek key: the cursor leaves the
 /// key out and pages by offset, and every row comes once.
 #[tokio::test]

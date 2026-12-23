@@ -41,6 +41,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   `HAVING`), and a `computed` comparison with an unknown `cmp` or with
   `expr_args`, are refused.
 - Breaking: a cursor with `explain` is refused.
+- Fixed: a cursor over `GROUP BY` or `DISTINCT` always pages by offset; a page
+  could begin after a value and lose the rest of its rows.
 
 ### A read answers what was asked, or refuses
 - Breaking: a `History` read refuses `ORDER BY`, `GROUP BY`, `HAVING`,

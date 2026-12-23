@@ -7,7 +7,7 @@ use shamir_db::engine::validator::schema::TypeTag;
 use shamir_db::query::batch::BatchError;
 use shamir_db::query::filter::Filter;
 use shamir_db::query::read::{
-    At, OrderDirection, Pagination, QueryRecord, QueryResult, ReadQuery, Temporal,
+    has_aggregates, At, OrderDirection, Pagination, QueryRecord, QueryResult, ReadQuery, Temporal,
 };
 use shamir_query_types::filter::query_value_to_filter_value;
 use shamir_query_types::read::{FieldTarget, IdPath, SelectItem};
@@ -105,6 +105,12 @@ pub(super) fn boundary_filter(base_query: &ReadQuery, seek_key: &QueryValue) -> 
     })
 }
 
+/// Whether rows are collapsed, so that no row's value can continue a page:
+/// such a cursor pages by offset.
+fn collapses_rows(query: &ReadQuery) -> bool {
+    query.group_by.is_some() || query.select.distinct || has_aggregates(&query.select)
+}
+
 /// Whether this query's ORDER BY is a single, simple (top-level-field)
 /// column — the only shape [`boundary_filter`] can build a seek from. When
 /// `false`, the cursor is pinned to [`PaginationMode::Offset`] (the
@@ -112,6 +118,9 @@ pub(super) fn boundary_filter(base_query: &ReadQuery, seek_key: &QueryValue) -> 
 /// `create_cursor` time, never re-derived per `FetchNext` — see the module
 /// doc comment on why flip-flopping bookmark kinds mid-scroll is unsafe).
 pub(super) fn pagination_mode_for_query(query: &ReadQuery) -> PaginationMode {
+    if collapses_rows(query) {
+        return PaginationMode::Offset;
+    }
     match &query.order_by {
         Some(ob) if ob.items.len() == 1 && is_single_segment_source(&ob.items[0].field) => {
             PaginationMode::Keyset
@@ -135,6 +144,7 @@ pub(super) fn pagination_mode_for_query(query: &ReadQuery) -> PaginationMode {
 ///   — see the module doc comment / the settled design memo §1.1 for why
 ///   extending the seek machinery to accept a residual `WHERE` is out of
 ///   scope.
+/// - no DISTINCT, GROUP BY or aggregate: the engine refuses a key for them,
 /// - `query.order_by` is `Some` with exactly one single-segment field,
 /// - a sorted index covers that field.
 ///
@@ -161,7 +171,7 @@ pub(super) async fn probe_index_seek_eligible(
     table: &TableManager,
     query: &ReadQuery,
 ) -> shamir_db::DbResult<Option<u64>> {
-    if query.r#where.is_some() {
+    if query.r#where.is_some() || collapses_rows(query) {
         return Ok(None);
     }
     let Some(order_by) = query.order_by.as_ref() else {
