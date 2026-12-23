@@ -488,9 +488,10 @@ such a batch:
   later `TxExecute` and `TxCommit` answers `tx_rollback_only` before anything
   runs; the handle stays open until `TxRollback` (or its lifetime ends). The
   refused batch itself answers with its own code.
-- If it staged nothing, the transaction stays usable. Reads, foreign-key
-  barriers and record locks of the refused batch are kept: they can only make
-  the commit stricter.
+- If it staged nothing, the transaction stays usable. Reads, version
+  checks (`expected_version`), foreign-key barriers and record locks of the
+  refused batch are kept: they can only make the commit stricter, so it can
+  still end in a conflict on a row the transaction did not write.
 - The state is held by the server (or the embedded `TxContext`), so it holds
   when the reply is lost and on a resumed session.
 

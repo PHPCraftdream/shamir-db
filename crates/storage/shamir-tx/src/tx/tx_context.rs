@@ -672,7 +672,7 @@ impl TxContext {
     }
 
     /// Grows with every staged write, index op, unique reservation and vector.
-    /// Reads, FK barriers and locks are left out: they can only make a commit
+    /// Reads, version checks, FK barriers and locks are left out: they can only make a commit
     /// stricter, never store anything.
     fn stage_mark(&self) -> u64 {
         let writes: u64 = self.write_set.values().map(StagingStore::mutations).sum();

@@ -1,6 +1,5 @@
 import type { ShamirClient } from '../client/client.js';
 import { Tx } from '../client/db.js';
-import { ShamirDbError } from '../support/errors.js';
 import { assertCommitted } from './commit.js';
 import { validateTransactionVisibility } from './positions.js';
 import type { TransactionOptions, TransactionResult } from './types.js';
@@ -30,7 +29,8 @@ export async function runTransaction<T>(
     }
     return { status: 'committed', state: 'visible', value, transaction, visibility };
   } catch (error) {
-    if (error instanceof ShamirDbError && error.code === 'tx_rollback_only') commitAttempted = false;
+    // By code: the Node package throws its own `ShamirDbError` class.
+    if ((error as { code?: unknown } | null)?.code === 'tx_rollback_only') commitAttempted = false;
     throw error;
   } finally {
     if (!commitAttempted) await client.txRollback(db, opened.tx_handle).catch(() => {});
