@@ -1,4 +1,3 @@
-use crate::access::{Action, ResourcePath};
 #[cfg(test)]
 use crate::engine::function::NetGateway;
 use crate::engine::function::{DbGateway, DbGatewayError};
@@ -209,19 +208,25 @@ impl FacadeDbGateway {
     /// Authorize one store-resource access for `repo`; a denial is a
     /// [`DbGatewayError::Permission`] carrying the `access_denied` code
     /// (same resource path and action semantics as the admin interner ops).
-    async fn authorize_store(&self, repo: &str, action: Action) -> Result<(), DbGatewayError> {
-        self.shamir
-            .authorize_access(
-                &self.actor,
-                &ResourcePath::store(self.db_name.clone(), repo.to_owned()),
-                action,
-            )
-            .await
-            .map_err(|e| DbGatewayError::Permission {
-                message: e.to_string(),
-                code: Some("access_denied".to_string()),
-                source: Box::new(e),
-            })
+    /// Reading the dictionary of `repo`, or (`registers`) adding names to it.
+    async fn authorize_dictionary(
+        &self,
+        repo: &str,
+        registers: bool,
+    ) -> Result<(), DbGatewayError> {
+        let (actor, db) = (&self.actor, &self.db_name);
+        let outcome = if registers {
+            self.shamir
+                .authorize_dictionary_write(actor, db, repo)
+                .await
+        } else {
+            self.shamir.authorize_dictionary_read(actor, db, repo).await
+        };
+        outcome.map_err(|e| DbGatewayError::Permission {
+            message: e.to_string(),
+            code: Some("access_denied".to_string()),
+            source: Box::new(e),
+        })
     }
 
     /// The reverse dictionary (FK1 §B.2/B.4) for reply-row conversion:
@@ -316,7 +321,7 @@ impl FacadeDbGateway {
     /// sufficient — the gateway never mints. A `since` above the
     /// contiguous dictionary is an execution refusal.
     async fn dictionary_payload(&self, repo: &str, since: u64) -> Result<Vec<u8>, DbGatewayError> {
-        self.authorize_store(repo, Action::Read).await?;
+        self.authorize_dictionary(repo, false).await?;
         let instance = self
             .repo_instance(repo)
             .await
@@ -392,7 +397,7 @@ impl FacadeDbGateway {
             }
         };
         let names = guest_insert::normalize_registration_names(raw)?;
-        self.authorize_store(repo, Action::Write).await?;
+        self.authorize_dictionary(repo, true).await?;
         let instance = self
             .repo_instance(repo)
             .await
@@ -689,7 +694,7 @@ impl DbGateway for FacadeDbGateway {
         doc: QueryValue,
     ) -> Result<QueryValue, DbGatewayError> {
         guest_insert::validate_document_registration_names(&doc)?;
-        self.authorize_store(repo, Action::Write).await?;
+        self.authorize_dictionary(repo, true).await?;
         let probe = self
             .request(
                 repo,

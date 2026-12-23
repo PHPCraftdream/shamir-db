@@ -38,12 +38,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 ### Table rights reach the field dictionary; `$query` results are named by their producer
 - Fixed (regression of the numeric field ids): a user given only some tables of
   a repository, without `r` on the repository, could neither read nor write them
-  through any client. The dictionary dump now gives such a user the names held
-  by the records of the tables it may read (each table is scanned once, then
-  its names are kept as it is written). A user who may write a table may
-  register field names, whatever the repository grants.
-- A user with `r` on a repository sees the field names of all its tables, closed
-  ones included (documented, not changed).
+  through any client. `r` or `w` on a table now gives the repository's field
+  dictionary, in the login reply and the dictionary dump, and `w` on a table is
+  enough to register field names. The same holds for the functions such a user
+  calls. A read by such a user has to declare the dictionary, as any other.
+- The names of all fields of a repository are therefore visible to everyone who
+  may read or write one of its tables; the data are not. Keep tables with secret
+  field names in a repository of their own.
 - Fixed: a `$query` value in `bind`, `for_each` and `when` was resolved without
   the repository's dictionary: a whole row or nested document could not be
   bound, and a loop over whole rows ran zero times. Every reference now uses the

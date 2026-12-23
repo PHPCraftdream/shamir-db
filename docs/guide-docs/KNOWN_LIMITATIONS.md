@@ -1627,16 +1627,6 @@ each a single unrepeated run) and are a floor, not a promise.
 - No at-rest encryption (`security/data-protection.md`); the audit log covers
   authentication events only.
 
-- The field dictionary is per repository. `Read` on a repository shows the field
-  names of all its tables. A caller with rights to some tables only gets the
-  names held by the records of the tables it may read. The first such dictionary
-  dump after a table is opened (server start included) reads the table's whole
-  version log, so it costs as much as a full scan with history; concurrent dumps
-  share that scan. From then on the server keeps the table's ids in memory and
-  decodes each written record once more. A name stays listed until the table is
-  reopened; after that, a name no retained record version holds is not listed
-  (`crates/engine/shamir-db/src/shamir_db/execute/admin_meta/admin_interner.rs`).
-
 ## 13. WASM compilation tiers
 
 - **Tier mode and hot-calls threshold are engine-construction options, not
