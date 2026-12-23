@@ -1340,7 +1340,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 - **A large integer literal in an operand position is a string.** A filter,
   `for_each` list, `$fn` argument, `$cond` branch, call parameter or schema
   `default` has no unsigned literal; `lit_u64`/`litU64` send the decimal string,
-  and a write that takes it stores a string. Rows that earlier versions stored
+  and a write that takes it stores a string. A TypeScript schema `default` or a
+  `$fn` argument of a written value above `i64::MAX` is refused. Rows that earlier versions stored
   this way by `update` or upsert stay strings; see "Integers above `i64::MAX`"
   in [`guide/07-operations.md`](guide/07-operations.md).
 - **A WASM guest reads an integer above `i64::MAX` as a string** (`shamir-sdk`

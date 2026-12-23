@@ -490,14 +490,14 @@ export function bin(bytes: Uint8Array | number[]): Uint8Array {
  * u64 filter literal. Mirrors Rust `lit_u64` (`filter_value.rs`).
  *
  * A `bigint` keeps its exact value: a safe integer comes back as a `number`,
- * a larger one within `i64` stays a `bigint`, and one above `i64::MAX` becomes
- * its decimal `string` (a filter literal has no unsigned form; the server
- * compares such text with a stored number by value). A `number` passes
- * through: one that cannot be exact is refused when the request is lowered.
+ * a larger one stays a `bigint`, so a written value stores it exactly. In a
+ * filter one above `i64::MAX` is sent as its decimal text (a literal has no
+ * unsigned form; the server compares such text with a stored number by value).
+ * A `number` passes through: one that cannot be exact is refused when the
+ * request is lowered.
  */
-export function litU64(v: bigint | number): number | bigint | string {
+export function litU64(v: bigint | number): number | bigint {
   if (typeof v !== 'bigint') return v;
-  if (v > 9223372036854775807n) return v.toString();
   return v <= BigInt(Number.MAX_SAFE_INTEGER) && v >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(v) : v;
 }
 

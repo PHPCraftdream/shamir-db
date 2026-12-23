@@ -18,6 +18,16 @@ use crate::table::TableManager;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+/// Whether no float of a `set` value is `NaN` or infinite.
+pub(super) fn dval_is_finite(value: &DVal) -> bool {
+    match value {
+        DVal::Float(float) => float.is_finite(),
+        DVal::Array(items) => items.iter().all(dval_is_finite),
+        DVal::Map(entries) => entries.values().all(dval_is_finite),
+        _ => true,
+    }
+}
+
 pub(super) fn cow_to_bytes(cow: RecordCow) -> shamir_storage::error::DbResult<Bytes> {
     match cow {
         RecordCow::Borrowed(b) => Ok(b),

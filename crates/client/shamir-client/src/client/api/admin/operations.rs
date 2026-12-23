@@ -254,6 +254,7 @@ impl Client {
         let req = shamir_query_builder::wire::admin::logout(other_sessions);
         // Exported states of this session are refused from here on.
         self.ended.store(true, Ordering::Release);
+        self.state.begin_close();
         let reply = self.roundtrip(&req).await;
         self.disconnect().await;
         sessions_ended(reply?)

@@ -155,3 +155,36 @@ describe('two aliases for one operation slot are refused', () => {
     expect(() => lowerDbRequest(request, { dictionary: scope() })).toThrow(/"a"/);
   });
 });
+
+describe('float and unsigned members', () => {
+  const big = (1n << 64n) - 1n;
+
+  it('takes a fractional oversample', () => {
+    const op = lowered(Query.from('t').where(filter.vectorSimilarity(['a'], [1], 2, { oversample: 1.5 })).build());
+    expect((op['where'] as { oversample: number }).oversample).toBe(1.5);
+    for (const bad of [NaN, Infinity]) {
+      const where = filter.vectorSimilarity(['a'], [1], 2, { oversample: bad });
+      expect(() => lowered(Query.from('t').where(where).build())).toThrow(/finite/);
+    }
+  });
+
+  it('writes litU64 above i64::MAX as the number', () => {
+    const rows = [
+      lowered(update('t').set({ a: filter.litU64(big) }).build())['set'],
+      lowered(upsert('t', { a: 1 }, { b: filter.litU64(big) }))['value'],
+    ] as { entries: { value: unknown }[] }[];
+    for (const row of rows) expect(row.entries[0]!.value).toBe(big);
+    const insertRow = lowered(insert('t', [{ a: filter.litU64(big) }]))['records_idmsgpack'] as Uint8Array[];
+    expect([...insertRow[0]!].slice(-9)).toEqual([0xcf, 255, 255, 255, 255, 255, 255, 255, 255]);
+  });
+
+  it('filters by the decimal text, and refuses it computed into a written value', () => {
+    const op = lowered(Query.from('t').where(filter.eq(['a'], filter.litU64(big))).build());
+    expect((op['where'] as { value: unknown }).value).toEqual({ variant: 'String', value: big.toString() });
+    const computed = { $fn: { name: 'null/coalesce', args: [filter.litU64(big)] } };
+    expect(() => lowered(update('t').set({ a: computed }).build())).toThrow(/exactly/);
+    expect(() => lowered(insert('t', [{ a: computed }]))).toThrow(/exactly/);
+    const compared = { $cond: { if: filter.eq(['a'], filter.litU64(big)), then: 1, else: 2 } };
+    expect(() => lowered(update('t').set({ a: compared }).build())).not.toThrow();
+  });
+});

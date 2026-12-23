@@ -174,12 +174,20 @@ export class SubscriptionHandle implements AsyncIterableIterator<SubscriptionEve
   /** Callback-style listener as an alternative to async iteration. */
   on(handler: (ev: SubscriptionEvent) => void): () => void {
     const loop = async () => {
-      for await (const ev of this) {
-        handler(ev);
+      for (;;) {
+        // A lost connection ends the callbacks; the calls report it themselves.
+        const step = await this.next().catch(() => undefined);
+        if (step === undefined || step.done) return;
+        try {
+          handler(step.value);
+        } catch (error) {
+          this.close();
+          throw error;
+        }
       }
     };
-    // A lost connection ends the callbacks; the calls report it themselves.
-    void loop().catch(() => this.close());
+    // What the handler throws stays unhandled, as any callback's error.
+    void loop();
     return () => this.close();
   }
 

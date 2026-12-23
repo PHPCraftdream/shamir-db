@@ -1,4 +1,4 @@
-//! `NaN` and the infinities are refused in writes and filters: the server
+//! `NaN` and the infinities are refused in writes, filters and call parameters: the server
 //! stores no such value, and not every client can print or send one back.
 
 use shamir_query_types::batch::{BatchOp, BatchRequest};
@@ -110,6 +110,7 @@ pub(crate) fn op_is_finite(op: &BatchOp) -> bool {
         }
         BatchOp::Set(set) => dval_is_finite(&set.key) && dval_is_finite(&set.value),
         BatchOp::Delete(delete) => filter_is_finite(&delete.where_clause),
+        BatchOp::Call(call) => call.params.iter().all(value_is_finite),
         BatchOp::Subscribe(subscribe) => {
             subscribe
                 .subscribe
@@ -119,6 +120,7 @@ pub(crate) fn op_is_finite(op: &BatchOp) -> bool {
                     DeliverMode::Batch(sub) => {
                         sub.bind.values().all(value_is_finite) && request_is_finite(&sub.batch)
                     }
+                    DeliverMode::Call(call) => call.params.iter().all(value_is_finite),
                     _ => true,
                 }
         }

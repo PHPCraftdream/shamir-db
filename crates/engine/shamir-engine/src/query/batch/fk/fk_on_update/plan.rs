@@ -18,7 +18,7 @@ use crate::table::TableManager;
 use super::apply::field_is_nullable;
 use super::helpers::cow_to_bytes;
 use super::helpers::{
-    action_name, classify_row_update, index_candidate_ids, qv_is_supported_scalar,
+    action_name, classify_row_update, dval_is_finite, index_candidate_ids, qv_is_supported_scalar,
 };
 use super::scan::{any_child_references, collect_parent_values, discover_on_update_refs};
 use crate::query::batch::fk::local_fk_refs::id_path_label;
@@ -139,6 +139,16 @@ pub(crate) async fn plan_fk_on_update(
         return Ok(FkUpdatePlan {
             mutations: Vec::new(),
         });
+    }
+
+    // The table refuses such a value only after the fan-out has been staged,
+    // and an interactive transaction keeps what a failed batch staged.
+    if !dval_is_finite(&update_op.set) {
+        return Err(BatchError::query_coded(
+            alias,
+            "validation",
+            "a non-finite float (NaN or infinity) cannot be stored".to_string(),
+        ));
     }
 
     // 3. Validate the new_value is a supported literal scalar for each

@@ -33,6 +33,8 @@ import { lowerFieldTargetValue } from '../field-path.js';
 /** The `$`-sentinel keys of an untagged `FilterValue` object. */
 const SENTINELS = ['$ref', '$query', '$fn', '$expr', '$cond', '$param', '$event'] as const;
 
+const I64_MAX = 0x7fff_ffff_ffff_ffffn;
+
 /** `$event` members in wire index order (`ReactiveEventField`). */
 const EVENT_FIELDS: readonly unknown[] = ['table', 'op', 'key', 'commit_version'];
 
@@ -60,7 +62,13 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     }
     return { variant: 'Int', value: raw };
   }
-  if (typeof raw === 'bigint') return { variant: 'Int', value: raw };
+  if (typeof raw === 'bigint') {
+    if (raw <= I64_MAX) return { variant: 'Int', value: raw };
+    // No unsigned literal: a filter compares the decimal text by value, a
+    // written value would be stored as that text.
+    if (ctx.operandSlot === true) shapeError(`${raw} cannot be computed into a written value exactly: pass it as a plain value`);
+    return { variant: 'String', value: raw.toString() };
+  }
   if (typeof raw === 'string') return { variant: 'String', value: raw };
   if (raw instanceof Uint8Array) return { variant: 'Binary', value: raw };
   if (Array.isArray(raw)) {
@@ -250,10 +258,14 @@ function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: 
         shapeError('a vector_similarity "query" member requires an array of finite numbers');
       }
       return raw;
+    case 'oversample':
+      // An `f32` on the server, unlike the counts below.
+      if (raw === null || raw === undefined) return null;
+      if (!Number.isFinite(raw)) shapeError('an oversample member requires a finite number');
+      return raw;
     case 'limit':
     case 'k':
     case 'ef_search':
-    case 'oversample':
       if (raw === null || raw === undefined) return null;
       if (typeof raw === 'number' ? !Number.isSafeInteger(raw) : typeof raw !== 'bigint') {
         shapeError(`a ${kind} member requires a safe integer or a bigint`);
@@ -265,7 +277,9 @@ function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: 
 }
 
 /** Lower one internally tagged `Filter` into the adapter's variant object. */
-function lowerFilter(raw: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+function lowerFilter(raw: unknown, context: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  // A condition compares, also inside a written value.
+  const ctx: BridgeContext = context.operandSlot === true ? { ...context, operandSlot: undefined } : context;
   if (!isPlainRecord(raw)) {
     shapeError('Filter requires a discriminated object with a string "op"');
   }

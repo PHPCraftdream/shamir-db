@@ -52,7 +52,7 @@ pub enum BuildError {
     },
     /// A write value or a filter of this entry holds `NaN` or an infinity.
     #[error(
-        "entry '{alias}' holds a non-finite float (NaN or infinity) in a write value or a filter"
+        "entry '{alias}' holds a non-finite float (NaN or infinity) in a write value, a filter or a call parameter"
     )]
     NonFiniteFloat {
         /// The alias of the entry.

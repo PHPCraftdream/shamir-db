@@ -169,6 +169,26 @@ describe('SubscriptionHandle — bounds and terminal semantics (report 451 §3)'
   });
 });
 
+describe('on(): the callback form', () => {
+  it('leaves what the handler throws unhandled', async () => {
+    const router = new SubscriptionRouter();
+    const handle = new SubscriptionHandle(5, router);
+    const previous = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection');
+    try {
+      const unhandled = new Promise<unknown>((resolve) => process.once('unhandledRejection', resolve));
+      handle.on(() => {
+        throw new Error('handler failed');
+      });
+      router.route({ push: 'event', sub: 5, seq: 1 });
+      await expect(unhandled).resolves.toMatchObject({ message: 'handler failed' });
+      expect((await handle.next()).done).toBe(true);
+    } finally {
+      for (const listener of previous) process.on('unhandledRejection', listener);
+    }
+  });
+});
+
 describe('the Node package: subscriptions of db(name).runLive', () => {
   const require = createRequire(import.meta.url);
   const { liveRouter, closedByCaller } = require('../../../../../shamir-client-node/js/facade/database.js') as {
@@ -198,6 +218,20 @@ describe('the Node package: subscriptions of db(name).runLive', () => {
     const waiting = new SubscriptionHandle(1, router).next();
     end.lose(new Error('peer eof'));
     await expect(waiting).rejects.toThrow('peer eof');
+  });
+
+  it('ends quietly when the caller closed before the handle was made', async () => {
+    const client = {};
+    const native = {
+      openSubscription: () => {
+        throw new Error('client closed');
+      },
+      closeSubscription: () => undefined,
+      nextPush: () => Promise.resolve(null),
+    };
+    const router = liveRouter({ SubscriptionRouter, native, client });
+    closedByCaller(client);
+    await expect(new SubscriptionHandle(1, router).next()).resolves.toMatchObject({ done: true });
   });
 
   it('ends quietly when the caller closes, whichever way the link ends', async () => {
