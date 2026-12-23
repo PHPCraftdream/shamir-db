@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::query::filter::eval::resolve_filter_query;
 use crate::query::filter::{
     prescan_cond_cache, prescan_field_path_cache, prescan_query_ref_cache, CondCache,
-    FieldPathCache, FilterContext, FilterValue, FnCall, QueryRefCache,
+    FieldPathCache, FilterContext, FilterValue, FnCall, Producers, QueryRefCache,
 };
 use crate::query::read::aggregation::group_projection::path_spellings;
 use crate::query::read::{AggregateField, QueryResult, Select, SelectItem};
@@ -41,6 +41,8 @@ pub struct SelectProjection {
     /// the typed operation/binding slots.
     pub(in crate::query::read) resolved_refs: TMap<OpSlot, QueryResult>,
     pub(in crate::query::read) params: TMap<u64, QueryValue>,
+    /// Dictionaries of the referenced results.
+    pub(in crate::query::read) producers: Option<Arc<Producers>>,
     /// Derived output-column labels keyed by output slot (item ordinals) so
     /// ORDER BY / HAVING can resolve a visible `{0:Cₒ}` target against the
     /// projected rows. Labels are the existing defaults (last path segment
@@ -299,6 +301,7 @@ impl SelectProjection {
             funcs,
             resolved_refs: new_map_wc(0),
             params: new_map_wc(0),
+            producers: None,
             output_keys,
             funcs_cond_cache,
             funcs_field_path_cache,
@@ -310,6 +313,7 @@ impl SelectProjection {
         if let Some(ctx) = ctx {
             projection.resolved_refs = ctx.resolved_refs.clone();
             projection.params = ctx.params.clone();
+            projection.producers = ctx.producers.clone();
             projection.scalars = ctx.scalars.clone();
             for cell in projection.funcs_query_ref_cache.values_mut() {
                 *cell = std::sync::OnceLock::new();
@@ -323,6 +327,7 @@ impl SelectProjection {
     pub(crate) fn with_context(mut self, ctx: &FilterContext<'_>) -> Self {
         self.resolved_refs = ctx.resolved_refs.clone();
         self.params = ctx.params.clone();
+        self.producers = ctx.producers.clone();
         self.scalars = ctx.scalars.clone();
         // Output-slot labels are PROJECTION-OWNED (derived once in `new` from
         // this projection's declared items). Rebinding to an execution
@@ -487,6 +492,7 @@ impl SelectProjection {
                 .with_output_keys(&self.output_keys)
                 .with_scalars(self.scalars.clone())
                 .with_producer_interner(producer_interner)
+                .with_producers(self.producers.clone())
                 .with_overlay_snapshot(self.interner_overlay.clone())
                 .with_overlay_ids_snapshot(self.interner_overlay_ids.clone())
                 .with_cond_cache(&self.funcs_cond_cache)

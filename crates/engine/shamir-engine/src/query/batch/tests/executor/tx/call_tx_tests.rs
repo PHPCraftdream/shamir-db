@@ -565,6 +565,7 @@ async fn query_runner_call_with_tx_none_passes_guard() {
         depth: 0,
         params: &empty_params,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
+        producers: None,
         pending_shape: None,
     };
     let result = runner.run_with_wait("c", &entry, &empty_refs, None).await;

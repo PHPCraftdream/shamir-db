@@ -3,9 +3,8 @@ use futures::stream::unfold;
 use futures::{StreamExt, TryStreamExt};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{KvOp, RecordKey};
-use shamir_tunables::store_defaults::HISTORY_SCAN_BATCH;
-#[cfg(test)]
-use shamir_tunables::store_defaults::MAINT_SCAN_BATCH;
+use shamir_tunables::store_defaults::{HISTORY_SCAN_BATCH, MAINT_SCAN_BATCH};
+use shamir_types::record_view::FieldIdLog;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -102,6 +101,44 @@ impl MvccStore {
         }
         Ok(self.ts_index_query(ts_millis))
     }
+    /// The field ids in this table's record values, older versions included.
+    /// The first call reads the whole log; later writes add their own, so
+    /// later calls read nothing. Concurrent first calls share one scan.
+    pub async fn field_ids(&self) -> DbResult<&FieldIdLog> {
+        let log = &self.overlay.field_ids;
+        self.overlay
+            .field_scan
+            .get_or_try_init(|| async {
+                log.start();
+                // Overlay before history: what the drain moves away from the
+                // former is already in the latter.
+                for (_, _, value) in self.overlay.iter_all_le(u64::MAX) {
+                    log.note(&value);
+                }
+                let stream = self.history.iter_stream(MAINT_SCAN_BATCH);
+                futures::pin_mut!(stream);
+                while let Some(batch) = stream.next().await {
+                    for (physical, value) in batch? {
+                        if decode_version_key(&physical).is_some() {
+                            log.note(&value);
+                        }
+                    }
+                }
+                Ok::<(), DbError>(())
+            })
+            .await?;
+        Ok(log)
+    }
+
+    /// For history writes that bypass the overlay (recovery, drain).
+    fn note_field_ids(&self, ops: &[KvOp]) {
+        for op in ops {
+            if let KvOp::Set(_, value) = op {
+                self.overlay.field_ids.note(value);
+            }
+        }
+    }
+
     /// Legacy O(total) scan fallback — kept for reference and as a test oracle.
     /// Not used on the production hot path (replaced by ts_index_query).
     #[cfg(test)]
@@ -411,6 +448,9 @@ impl MvccStore {
         if !history_ops.is_empty() {
             self.history.transact(history_ops).await?;
         }
+        for (_, ops) in pass {
+            self.note_field_ids(ops);
+        }
 
         // Phase 3: maintain the in-memory ts-index for every version in the batch.
         for (version, ts_ms) in &ts_entries {
@@ -592,6 +632,8 @@ impl MvccStore {
                 "write_committed_to_history: history.transact done version={commit_version}"
             );
         }
+
+        self.note_field_ids(ops);
 
         // Phase 3: maintain the in-memory ts-index (idempotent — duplicate
         // insert into TreeIndex is a no-op).

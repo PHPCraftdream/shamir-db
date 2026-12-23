@@ -20,7 +20,7 @@ use crate::query::filter::caches::query_ref_cache::query_ref_key;
 use crate::query::filter::evaluation::filter_node::CompactPath;
 use crate::query::filter::evaluation::runtime::core::eval_context::FilterContext;
 use crate::query::filter::evaluation::semantics::numeric_cmp::cmp_i64_f64;
-use crate::query::filter::{FilterExpr, FilterExprOp, FilterValue};
+use crate::query::filter::{FilterExpr, FilterExprOp, FilterValue, Names};
 
 /// Map a numeric field path to the `RecordRef` lens key path: every segment
 /// is already a repository-published `FieldId`; the lens keys are the same
@@ -324,7 +324,7 @@ pub fn resolve_filter_query(
             // string-keyed `QueryValue` presentation — keyed by equal
             // registered spellings — is the validated destination mapping;
             // foreign IDs are never copied or re-interned here.
-            let ref_interner = ctx.producer_interner.unwrap_or(ctx.interner);
+            let names = ctx.ref_names(op);
             // F2: check the lazy per-scan cache first (slot RESERVED once by
             // `prescan_query_ref_cache`, e.g. `SelectProjection::new`; VALUE
             // filled lazily on the first row that hits this node via
@@ -360,12 +360,12 @@ pub fn resolve_filter_query(
                     .get_or_init(|| {
                         ctx.resolved_refs
                             .get(op)
-                            .and_then(|qr| resolve_query_ref_value(qr, steps, ref_interner))
+                            .and_then(|qr| resolve_query_ref_value(qr, steps, names))
                     })
                     .clone();
             }
             let qr = ctx.resolved_refs.get(op)?;
-            resolve_query_ref_value(qr, steps, ref_interner)
+            resolve_query_ref_value(qr, steps, names)
         }
         FilterValue::FnCall { call } => {
             // Args are QueryValue → straight to funclib. Result is QueryValue
@@ -450,12 +450,14 @@ pub fn resolve_filter_query(
         // record. An empty step list is the identity (the whole record).
         FilterValue::Navigation { steps } => {
             let whole = record.to_query_value(ctx.interner).ok()?;
-            navigate_query_value(&whole, steps, ctx.interner)
+            navigate_query_value(&whole, steps, Names::of(ctx.interner))
         }
         // Row-10 literal document argument: convert once to the presentation
         // `QueryValue` (document keys render through their registered
         // spellings; executable/reflective nodes are refused upstream).
-        FilterValue::LiteralDocument { value } => dval_to_query_value(value, ctx.interner),
+        FilterValue::LiteralDocument { value } => {
+            dval_to_query_value(value, Names::of(ctx.interner))
+        }
         // The subscription event: a delivery replaces it with its value and
         // batch entry refuses it elsewhere, so none is left to evaluate.
         FilterValue::Reactive { .. } => None,

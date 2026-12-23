@@ -655,6 +655,7 @@ pub(in crate::query::batch) async fn execute_plan_impl(
                 &resolved_refs,
                 params,
                 resolver.scalar_resolver(),
+                None,
             ) {
                 let result = skipped_query_result();
                 if scope.enforce_result_size() {

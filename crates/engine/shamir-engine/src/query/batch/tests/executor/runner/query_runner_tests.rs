@@ -88,6 +88,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
         params: &empty_params,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX)
             .with_scopes(insert_req.scopes.clone()),
+        producers: None,
         pending_shape: None,
     };
     let result = runner
@@ -118,6 +119,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
         params: &empty_params2,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX)
             .with_scopes(read_req.scopes.clone()),
+        producers: None,
         pending_shape: None,
     };
     let result = runner
@@ -182,6 +184,7 @@ async fn insert_returning_local_rows_are_full_dml_rows() {
         params: &empty_params,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX)
             .with_scopes(insert_req.scopes.clone()),
+        producers: None,
         pending_shape: None,
     };
     let result_id = runner

@@ -5,15 +5,20 @@
 use shamir_collections::TFxMap;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
-use shamir_query_types::admin::types::DictionaryReceipt;
+use shamir_query_builder::doc;
+use shamir_query_builder::write::insert;
+use shamir_query_types::admin::types::{DictionaryDumpReceipt, DictionaryReceipt};
 use shamir_query_types::read::receipts::TypedReplyDto;
 use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_storage::types::Repo;
+use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 use shamir_types::core::interner::InternerQuota;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
 use crate::engine::table::TableConfig;
+use crate::query::batch::BatchError;
+use crate::shamir_db::dict_scope::field_scope;
 use crate::ShamirDb;
 
 async fn setup_shamir() -> ShamirDb {
@@ -498,4 +503,210 @@ async fn dump_on_empty_repo_returns_empty_entries_and_epoch_zero() {
     };
     assert!(d.entries.is_empty(), "fresh repo dump must have no entries");
     assert_eq!(d.watermark, 0, "fresh repo epoch is 0");
+}
+
+// ── a caller who was given one table, not the repository ────────────────────
+
+const TABLE_USER: Actor = Actor::User(7);
+
+/// `users` (field `name`) and `secret` (field `ssn`) in one repository the
+/// table user may only traverse; `users` gives others `others`.
+async fn setup_table_user(others: u16) -> ShamirDb {
+    let shamir = ShamirDb::init_memory().await.unwrap();
+    shamir.create_db("testdb").await.expect("create_db");
+    shamir
+        .add_repo(
+            "testdb",
+            RepoConfig::new("main", BoxRepoFactory::in_memory())
+                .add_table(TableConfig::new("users"))
+                .add_table(TableConfig::new("secret")),
+        )
+        .await
+        .unwrap();
+    let scope = field_scope(&shamir, "testdb", "main", &["name", "ssn"]).await;
+    let mut seed = Batch::new();
+    seed.id(1);
+    seed.insert(
+        "users",
+        insert("users")
+            .row(doc! { "name" => "a" })
+            .build(scope.resolver.as_ref())
+            .expect("insert"),
+    );
+    seed.insert(
+        "secret",
+        insert("secret")
+            .row(doc! { "ssn" => "1" })
+            .build(scope.resolver.as_ref())
+            .expect("insert"),
+    );
+    seed.scopes([scope.scope]);
+    shamir.execute("testdb", &seed.build()).await.expect("seed");
+    for (path, mode) in [
+        (ResourcePath::database("testdb"), 0o755),
+        (ResourcePath::store("testdb", "main"), 0o711),
+        (
+            ResourcePath::table("testdb", "main", "users"),
+            0o700 | others,
+        ),
+        (ResourcePath::table("testdb", "main", "secret"), 0o700),
+    ] {
+        let meta = ResourceMeta {
+            owner: Actor::System,
+            group: None,
+            mode,
+        };
+        shamir.set_resource_meta(&path, &meta).await.expect("meta");
+    }
+    shamir
+}
+
+async fn run_as_table_user(
+    shamir: &ShamirDb,
+    op: impl shamir_query_builder::batch::IntoBatchOp,
+) -> Result<DictionaryReceipt, BatchError> {
+    let mut b = Batch::new();
+    b.id(1);
+    b.op("r", op);
+    let req = b.try_build().expect("batch request encoding");
+    let resp = shamir.execute_as(TABLE_USER, "testdb", &req).await?;
+    let QueryRecord::TypedReply(reply) = &resp.results[&OpSlot(0)].records[0] else {
+        panic!("expected a typed reply record");
+    };
+    match reply.as_ref() {
+        TypedReplyDto::DictionaryReceipt(receipt) => Ok(receipt.clone()),
+        other => panic!("expected DictionaryReceipt, got {other:?}"),
+    }
+}
+
+fn dumped(receipt: DictionaryReceipt) -> DictionaryDumpReceipt {
+    match receipt {
+        DictionaryReceipt::Dump(dump) => dump,
+        other => panic!("expected a dump, got {other:?}"),
+    }
+}
+
+fn names(dump: &DictionaryDumpReceipt) -> Vec<&str> {
+    dump.entries.iter().map(|(_, name)| name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_table_user_dumps_only_the_names_of_that_table() {
+    let shamir = setup_table_user(0o004).await;
+    let dump = dumped(
+        run_as_table_user(&shamir, ddl::interner_dump())
+            .await
+            .expect("dump"),
+    );
+    assert_eq!(names(&dump), ["name"]);
+    assert_eq!(dump.watermark, 0, "a partial reply claims no completeness");
+
+    let refused = run_as_table_user(&shamir, ddl::interner_touch(["nick"])).await;
+    assert_eq!(
+        refused.expect_err("a reader registers nothing").code(),
+        Some("access_denied")
+    );
+}
+
+#[tokio::test]
+async fn a_table_writer_registers_names_without_seeing_other_tables() {
+    let shamir = setup_table_user(0o002).await;
+    let dump = dumped(
+        run_as_table_user(&shamir, ddl::interner_dump())
+            .await
+            .expect("dump"),
+    );
+    assert!(dump.entries.is_empty(), "write alone reads no name");
+
+    let DictionaryReceipt::Touch(touch) =
+        run_as_table_user(&shamir, ddl::interner_touch(["name", "nick"]))
+            .await
+            .expect("touch")
+    else {
+        panic!("expected a touch reply");
+    };
+    assert_eq!(touch.ids.len(), 2);
+}
+
+#[tokio::test]
+async fn a_caller_without_any_table_learns_and_registers_nothing() {
+    let shamir = setup_table_user(0).await;
+    let dump = run_as_table_user(&shamir, ddl::interner_dump()).await;
+    assert_eq!(dump.expect_err("dump").code(), Some("access_denied"));
+    let touch = run_as_table_user(&shamir, ddl::interner_touch(["nick"])).await;
+    assert_eq!(touch.expect_err("touch").code(), Some("access_denied"));
+}
+
+/// Insert one row with the single field `field` into `table`.
+async fn write_field(shamir: &ShamirDb, table: &str, field: &str, transactional: bool) {
+    let scope = field_scope(shamir, "testdb", "main", &[field]).await;
+    let mut batch = Batch::new();
+    batch.id(1);
+    if transactional {
+        batch.transactional();
+    }
+    batch.insert(
+        "w",
+        insert(table)
+            .row(
+                shamir_query_builder::write::doc()
+                    .set(field, 1_i64)
+                    .unwrap(),
+            )
+            .build(scope.resolver.as_ref())
+            .expect("insert"),
+    );
+    batch.scopes([scope.scope]);
+    shamir
+        .execute("testdb", &batch.build())
+        .await
+        .expect("write");
+}
+
+/// The ids are kept after the first dump: later writes, plain and in a
+/// transaction, add theirs, and only the readable table's.
+#[tokio::test]
+async fn a_table_user_sees_names_written_after_the_first_dump() {
+    let shamir = setup_table_user(0o004).await;
+    let first = dumped(
+        run_as_table_user(&shamir, ddl::interner_dump())
+            .await
+            .expect("dump"),
+    );
+    assert_eq!(names(&first), ["name"]);
+
+    write_field(&shamir, "users", "plain", false).await;
+    write_field(&shamir, "users", "in_tx", true).await;
+    write_field(&shamir, "secret", "hidden", false).await;
+
+    let second = dumped(
+        run_as_table_user(&shamir, ddl::interner_dump())
+            .await
+            .expect("dump"),
+    );
+    let mut seen = names(&second);
+    seen.sort_unstable();
+    assert_eq!(seen, ["in_tx", "name", "plain"]);
+}
+
+/// `w` on a table registers names where the repository grants `r` but no `w`.
+#[tokio::test]
+async fn a_table_writer_registers_names_in_a_repository_it_may_only_read() {
+    let shamir = setup_table_user(0o006).await;
+    shamir
+        .set_resource_meta(
+            &ResourcePath::store("testdb", "main"),
+            &ResourceMeta {
+                owner: Actor::System,
+                group: None,
+                mode: 0o755,
+            },
+        )
+        .await
+        .expect("meta");
+    let touch = run_as_table_user(&shamir, ddl::interner_touch(["nick"])).await;
+    assert!(
+        matches!(touch, Ok(DictionaryReceipt::Touch(_))),
+        "{touch:?}"
+    );
 }

@@ -2,6 +2,7 @@
 //! and one that cannot be resolved is an error.
 
 use std::fmt;
+use std::sync::Arc;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::read::{NavStep, OpSlot};
@@ -11,7 +12,7 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::batch::BatchError;
 use crate::query::filter::{
-    resolve_filter_query, resolve_query_ref_column, FilterContext, FilterValue,
+    resolve_filter_query, resolve_query_ref_column, FilterContext, FilterValue, Producers,
 };
 use crate::query::read::QueryResult;
 
@@ -46,12 +47,11 @@ fn resolve_call_param(
     label: fmt::Arguments<'_>,
     value: &FilterValue,
     ctx: &FilterContext<'_>,
-    interner: &Interner,
 ) -> Result<QueryValue, BatchError> {
     match value {
         FilterValue::Array(items) => items
             .iter()
-            .map(|item| resolve_call_param(alias, label, item, ctx, interner))
+            .map(|item| resolve_call_param(alias, label, item, ctx))
             .collect::<Result<_, _>>()
             .map(QueryValue::List),
         FilterValue::QueryRef { reference } => {
@@ -62,7 +62,7 @@ fn resolve_call_param(
                 [NavStep::All, _, ..] => Ok(QueryValue::List(resolve_query_ref_column(
                     result,
                     &reference.steps,
-                    interner,
+                    ctx.ref_names(&reference.op),
                 ))),
                 [] | [NavStep::All] => resolve_bound_value(alias, label, value, ctx),
                 _ => {
@@ -81,6 +81,7 @@ pub struct CallInputs<'a> {
     resolved_refs: &'a TMap<OpSlot, QueryResult>,
     params: &'a TMap<u64, QueryValue>,
     scalars: ScalarResolver,
+    producers: Option<Arc<Producers>>,
 }
 
 impl<'a> CallInputs<'a> {
@@ -95,10 +96,18 @@ impl<'a> CallInputs<'a> {
             resolved_refs,
             params,
             scalars,
+            producers: None,
         }
     }
 
-    /// Resolve positional parameters; `interner` is the called repo's.
+    /// The dictionaries of the results the parameters may refer to.
+    pub fn with_producers(mut self, producers: Option<Arc<Producers>>) -> Self {
+        self.producers = producers;
+        self
+    }
+
+    /// Resolve positional parameters; `interner` is the called repo's, used
+    /// for results without a known producer.
     pub fn resolve(
         &self,
         values: &[FilterValue],
@@ -106,18 +115,13 @@ impl<'a> CallInputs<'a> {
     ) -> Result<Vec<QueryValue>, BatchError> {
         let ctx = FilterContext::new(interner, self.resolved_refs)
             .with_scalars(self.scalars.clone())
-            .with_params(self.params);
+            .with_params(self.params)
+            .with_producers(self.producers.clone());
         values
             .iter()
             .enumerate()
             .map(|(i, value)| {
-                resolve_call_param(
-                    self.alias,
-                    format_args!("call parameter {i}"),
-                    value,
-                    &ctx,
-                    interner,
-                )
+                resolve_call_param(self.alias, format_args!("call parameter {i}"), value, &ctx)
             })
             .collect()
     }

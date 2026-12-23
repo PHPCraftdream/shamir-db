@@ -51,11 +51,13 @@ impl<'a> QueryRunner<'a> {
         }
 
         // Resolve the `bind` map against the CURRENT scope's resolved_refs
-        // and params. Bind values read no record, so a scratch Interner does.
+        // and params. Bind values read no record; a referenced result is named
+        // by its producer's dictionary, the scratch one covers the rest.
         let scratch = shamir_types::core::interner::Interner::new();
         let bind_ctx = FilterContext::new(&scratch, resolved_refs)
             .with_scalars(self.resolver.scalar_resolver())
-            .with_params(self.params);
+            .with_params(self.params)
+            .with_producers(self.producers.clone());
         let mut resolved_params: TMap<u64, QueryValue> = new_map();
         for (slot, fv) in &sub.bind {
             let label = slot.0;
@@ -217,15 +219,14 @@ impl<'a> QueryRunner<'a> {
 
             // Resolve `over` against the CURRENT scope's resolved_refs and
             // params, exactly like `SubBatchOp.bind`'s resolution above:
-            // a scratch Interner is safe here because `over` (like `bind`
-            // values) may only reference $query aliases, $param, or
-            // literals — never a record FieldRef (see ADR's bug #651
-            // independence analysis).
+            // `over` reads no record (ADR bug #651 independence analysis); a
+            // referenced result is named by its producer's dictionary.
             let dummy_record = InnerValue::Null;
             let scratch = shamir_types::core::interner::Interner::new();
             let over_ctx = FilterContext::new(&scratch, resolved_refs)
                 .with_scalars(self.resolver.scalar_resolver())
-                .with_params(self.params);
+                .with_params(self.params)
+                .with_producers(self.producers.clone());
 
             // Column-ref form (`@alias[].field`) needs the "whole column"
             // resolver (`resolve_query_ref_column`), not the scalar
@@ -242,7 +243,7 @@ impl<'a> QueryRunner<'a> {
             {
                 if is_column_query_ref(&fe.over) {
                     match resolved_refs.get(op) {
-                        Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
+                        Some(qr) => resolve_query_ref_column(qr, steps, over_ctx.ref_names(op)),
                         None => Vec::new(),
                     }
                 } else {

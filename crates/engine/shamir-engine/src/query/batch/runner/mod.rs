@@ -3,5 +3,6 @@
 
 pub(super) mod bound_value;
 pub(super) mod param_subst;
+pub(super) mod producers;
 pub(super) mod query_runner;
 pub(super) mod result_size;
