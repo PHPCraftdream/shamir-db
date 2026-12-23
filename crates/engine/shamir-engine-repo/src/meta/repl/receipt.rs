@@ -10,7 +10,7 @@
 //! receipts in this PR; PR6b-2 activates the writer/reader.
 
 use crate::meta::MetaKey;
-use crate::record_blob;
+use crate::record_blob::{self, RecordBlobError};
 use rustc_hash::FxHasher;
 use serde::{Deserialize, Serialize};
 use shamir_storage::error::{DbError, DbResult};
@@ -19,14 +19,22 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Structural cap on `mapping`, `downstream_events` and `timestamps`:
-/// at most this many events per receipt batch.
+/// at most this many events per receipt batch. The apply path also cuts
+/// batches at this many list entries in total; one event may exceed that.
 pub const MAX_RECEIPT_EVENTS: usize = 4096;
-/// Structural cap on translated operations per receipt.
-pub const MAX_RECEIPT_OPS: usize = 65536;
+/// Structural cap on translated operations per receipt: above what one
+/// 16 MiB journal event can carry (a change takes at least 24 bytes there).
+pub const MAX_RECEIPT_OPS: usize = 1 << 20;
+/// Size the apply path aims at when it cuts a batch into receipts. One event
+/// is never split, so a receipt of a single event may be larger.
+pub const TARGET_RECEIPT_BYTES: usize = 8 * 1024 * 1024;
 /// Hard cap on one stored receipt record. Enforced BEFORE any decoding, so an
 /// oversize blob never reaches the payload decoder (the structural bounds
-/// above are re-checked after a decode that stayed inside this cap).
-pub const MAX_RECEIPT_BYTES: usize = 8 * 1024 * 1024;
+/// above are re-checked after a decode that stayed inside this cap). Fits any
+/// single event a source can serve: at most 16 MiB in its journal, up to three
+/// times that once field ids are translated, and held twice (`ops` and
+/// `downstream_events`).
+pub const MAX_RECEIPT_BYTES: usize = 128 * 1024 * 1024;
 
 /// Name every receipt-codec refusal carries.
 const RECEIPT_RECORD: &str = "replication receipt";
@@ -156,16 +164,6 @@ fn validate(receipt: &ReplicationReceipt) -> DbResult<()> {
             "replication receipt exceeds structural size bounds".into(),
         ));
     }
-    let combined = receipt.mapping.len()
-        + receipt.ops.len()
-        + receipt.downstream_events.len()
-        + receipt.timestamps.len()
-        + receipt.counters.len();
-    if combined > MAX_RECEIPT_EVENTS {
-        return Err(DbError::Storage(
-            "replication receipt exceeds combined event bound".into(),
-        ));
-    }
     if receipt.upstream_end < receipt.upstream_start {
         return Err(DbError::Storage("invalid upstream range".into()));
     }
@@ -191,14 +189,30 @@ fn validate(receipt: &ReplicationReceipt) -> DbResult<()> {
 /// Encode a receipt after validation: one versioned Postcard payload
 /// (crate::record_blob) inside the metadata envelope. The payload's own
 /// generation byte is what tells a postcard-era record from a pre-migration
-/// one, so the same binary that writes a receipt can always recover it.
+/// one, so the same binary that writes a receipt can always recover it. A
+/// record above [`MAX_RECEIPT_BYTES`] is refused here: once stored it could
+/// never be read back.
 pub fn encode_receipt(receipt: &ReplicationReceipt) -> DbResult<Vec<u8>> {
     validate(receipt)?;
-    record_blob::encode(receipt).map_err(|error| record_blob::storage_error(RECEIPT_RECORD, error))
+    encode_within(receipt, MAX_RECEIPT_BYTES)
+}
+
+/// [`encode_receipt`]'s size gate with an explicit cap.
+pub(crate) fn encode_within(receipt: &ReplicationReceipt, max_bytes: usize) -> DbResult<Vec<u8>> {
+    let bytes = record_blob::encode(receipt)
+        .map_err(|error| record_blob::storage_error(RECEIPT_RECORD, error))?;
+    if bytes.len() > max_bytes {
+        let error = RecordBlobError::TooLarge {
+            len: bytes.len(),
+            max_bytes,
+        };
+        return Err(record_blob::storage_error(RECEIPT_RECORD, error));
+    }
+    Ok(bytes)
 }
 
 /// Decode and fully verify a receipt: the record must be a postcard-era
-/// payload of exactly one value (the 8 MiB [`MAX_RECEIPT_BYTES`] budget is
+/// payload of exactly one value (the [`MAX_RECEIPT_BYTES`] budget is
 /// checked before anything is decoded), the structural bounds and range
 /// sanity are re-checked, and the decoded bytes must hash to `id` (identity
 /// binding).

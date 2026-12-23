@@ -16,6 +16,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A replica no longer stops on a large write
+- Fixed: a follower stopped for good when the changes it pulled in one step
+  took more than about 4 MiB, or when one transaction had more than about 4000
+  operations. The batch is now cut by size as well, and a single transaction is
+  applied whole. A replica already stopped by the size continues after the
+  upgrade; it needs no reseed.
+
 ### An unsigned integer above the signed range stays a number
 - Fixed: an update or an upsert stored a value above `i64::MAX` as text, while
   an insert stored a number. A `one_of` member of that size came back as text
