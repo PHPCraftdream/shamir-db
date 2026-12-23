@@ -1,6 +1,6 @@
 //! The dictionary operations of a user without superuser rights, against a live
-//! server: reading the whole dictionary takes `Read` on the repository;
-//! registering names takes `Write` on the repository or on one of its tables.
+//! server: the dictionary takes `Read` on the repository or a right on one of
+//! its tables; registering names takes `Write` on the repository or a table.
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;

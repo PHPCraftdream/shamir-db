@@ -198,3 +198,42 @@ fn registration_quota_refusal_keeps_the_structured_code() {
         other => panic!("expected a structured quota refusal, got {other:?}"),
     }
 }
+
+/// A function runs with its caller's rights: rights on one table are enough to
+/// insert into it, a right to read it is not.
+#[tokio::test]
+async fn guest_insert_needs_rights_on_the_table_only() {
+    let (shamir, gateway) = open_facade().await;
+    let meta = |mode| ResourceMeta {
+        owner: Actor::System,
+        group: None,
+        mode,
+    };
+    let table = ResourcePath::table("testdb", "main", "items");
+    shamir
+        .set_resource_meta(&ResourcePath::store("testdb", "main"), &meta(0o711))
+        .await
+        .unwrap();
+    shamir
+        .set_resource_meta(&table, &meta(0o704))
+        .await
+        .unwrap();
+    gateway
+        .insert("main", "items", doc_with(&["refused".to_string()]))
+        .await
+        .expect_err("a reader inserts nothing");
+    assert_eq!(dictionary_len(&shamir).await, 0);
+
+    shamir
+        .set_resource_meta(&table, &meta(0o706))
+        .await
+        .unwrap();
+    gateway
+        .insert("main", "items", doc_with(&["mine".to_string()]))
+        .await
+        .expect("a table writer inserts");
+    gateway
+        .dictionary_payload("main", 0)
+        .await
+        .expect("and reads the dictionary");
+}

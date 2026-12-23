@@ -686,8 +686,8 @@ fn audit_initial_password(
 /// Each exempted op still runs its OWN independent per-table/per-path
 /// `authorize_access` check further down the stack — this predicate only
 /// stops the coarse gate from blocking it outright; it grants nothing by
-/// itself. The dictionary ops are data-plane: the engine requires `Read`
-/// (dump) or `Write` (touch) on the repo (`admin_interner.rs`).
+/// itself. The dictionary ops are data-plane: the engine requires rights on
+/// the repo or on one of its tables (`admin_interner.rs`).
 ///
 /// The caller applies this allowlist only to leaves of `BatchTreeVisitor`.
 /// Containers are not exemptions: every nested leaf still undergoes the

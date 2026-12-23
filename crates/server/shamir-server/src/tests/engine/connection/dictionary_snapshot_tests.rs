@@ -12,7 +12,7 @@
 //! degrades to `complete=false` with `Inc`/`W` still accurate (never
 //! truncate-and-claim); (5) a mid-session chmod grant is learned only at
 //! the NEXT `snapshots_for` call — the service is stateless, nothing is
-//! pushed; (6) the snapshots of one reply never exceed the budget, and the
+//! pushed, and a right on one table counts; (6) the snapshots of one reply never exceed the budget, and the
 //! budget leaves the grant envelope its room.
 
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use shamir_connect::common::types::limits::{MAX_PRE_AUTH_FRAME, USERNAME_MAX_BYT
 use shamir_connect::common::wire::RepoDictionarySnapshot;
 use shamir_connect::frames::key_login::KeyLoginGrantFrame;
 use shamir_connect::frames::session::SessionGrant;
-use shamir_db::access::{principal64, Actor};
+use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, RepoInstance};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
@@ -312,6 +312,43 @@ fn budgeted_dictionaries_fit_the_largest_grant_envelope() {
         DICTIONARY_FRAME_BUDGET + GRANT_ENVELOPE_RESERVE_BYTES,
         MAX_FRAME_SIZE_DEFAULT
     );
+}
+
+/// A right on one table of a repository bob may only traverse gives him its
+/// dictionary; a repository without such a table stays absent.
+#[tokio::test]
+async fn a_table_right_gives_the_repository_snapshot() {
+    let shamir = fixture().await;
+    let cfg = RepoConfig::new("closed", BoxRepoFactory::in_memory());
+    shamir
+        .add_repo_as("app", cfg, alice())
+        .await
+        .expect("add closed repo");
+    shamir
+        .add_table("app", "main", "t", false)
+        .await
+        .expect("add table");
+    let _ = intern(&shamir, &["alpha"]).await;
+    let _ = intern_into(&shamir, "closed", &["hidden"]).await;
+    assert!(snapshots(&shamir, &bob(), LARGE_BUDGET).await.is_empty());
+
+    for (path, mode) in [
+        (ResourcePath::database("app"), 0o701),
+        (ResourcePath::store("app", "main"), 0o701),
+        (ResourcePath::table("app", "main", "t"), 0o704),
+    ] {
+        let meta = ResourceMeta {
+            owner: alice(),
+            group: None,
+            mode,
+        };
+        shamir.set_resource_meta(&path, &meta).await.expect("meta");
+    }
+
+    let out = snapshots(&shamir, &bob(), LARGE_BUDGET).await;
+    assert_eq!(out.len(), 1, "only the repository of bob's table");
+    assert_eq!(out[0].repo, "main");
+    assert_eq!(out[0].watermark, 1);
 }
 
 /// §5 statelessness: a mid-session chmod grant on the store is NOT pushed

@@ -20,6 +20,76 @@ impl AccessGate for ShamirDb {
 }
 
 impl ShamirDb {
+    /// Who may read the field dictionary of a repository: `Read` on the
+    /// repository, or `Read` or `Write` on one of its tables. Ids are small
+    /// and can be probed, so no part of a dictionary is secret from someone
+    /// who works with any of it. The refusal is that of the repository.
+    pub async fn authorize_dictionary_read(
+        &self,
+        actor: &Actor,
+        db: &str,
+        repo: &str,
+    ) -> Result<(), AccessError> {
+        self.authorize_dictionary(
+            (actor, db, repo),
+            Action::Read,
+            &[Action::Read, Action::Write],
+        )
+        .await
+    }
+
+    /// Who may register field names in a repository: `Write` on the
+    /// repository or on one of its tables. The refusal is that of the
+    /// repository.
+    pub async fn authorize_dictionary_write(
+        &self,
+        actor: &Actor,
+        db: &str,
+        repo: &str,
+    ) -> Result<(), AccessError> {
+        self.authorize_dictionary((actor, db, repo), Action::Write, &[Action::Write])
+            .await
+    }
+
+    async fn authorize_dictionary(
+        &self,
+        (actor, db, repo): (&Actor, &str, &str),
+        on_store: Action,
+        on_a_table: &[Action],
+    ) -> Result<(), AccessError> {
+        let store = ResourcePath::store(db, repo);
+        let Err(denial) = self.authorize_access(actor, &store, on_store).await else {
+            return Ok(());
+        };
+        if self.allows_on_a_table(actor, db, repo, on_a_table).await {
+            Ok(())
+        } else {
+            Err(denial)
+        }
+    }
+
+    /// Whether `actor` may take one of `actions` on some table of `repo`.
+    async fn allows_on_a_table(
+        &self,
+        actor: &Actor,
+        db: &str,
+        repo: &str,
+        actions: &[Action],
+    ) -> bool {
+        let Some(instance) = self.get_db(db).and_then(|db| db.get_repo(repo)) else {
+            return false;
+        };
+        for table in instance.list_table_names() {
+            let path = ResourcePath::table(db, repo, table);
+            for &action in actions {
+                if self.authorize_access(actor, &path, action).await.is_ok() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Whether a network server may pass an admin `op` of a non-superuser on to
     /// the engine. Schema rules are refused by their handler without `Manage` on
     /// the table. Compiling `shamir` source, which stays in process, needs

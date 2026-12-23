@@ -5,11 +5,13 @@
 use shamir_collections::TFxMap;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::doc;
+use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::types::{DictionaryDumpReceipt, DictionaryReceipt};
 use shamir_query_types::read::receipts::TypedReplyDto;
-use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_storage::types::Repo;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 use shamir_types::core::interner::InternerQuota;
@@ -590,17 +592,74 @@ fn names(dump: &DictionaryDumpReceipt) -> Vec<&str> {
     dump.entries.iter().map(|(_, name)| name.as_str()).collect()
 }
 
+/// Ids are small and can be probed, so a right on one table gives the whole
+/// dictionary of the repository, and no data of the other tables.
 #[tokio::test]
-async fn a_table_user_dumps_only_the_names_of_that_table() {
-    let shamir = setup_table_user(0o004).await;
+async fn a_table_user_works_with_his_table_through_the_dump() {
+    let shamir = setup_table_user(0o006).await;
     let dump = dumped(
         run_as_table_user(&shamir, ddl::interner_dump())
             .await
             .expect("dump"),
     );
-    assert_eq!(names(&dump), ["name"]);
-    assert_eq!(dump.watermark, 0, "a partial reply claims no completeness");
+    assert_eq!(names(&dump), ["name", "ssn"]);
+    assert_eq!(dump.watermark, 2);
 
+    let mut dict = LocalFieldDictionary::new();
+    for (id, name) in &dump.entries {
+        dict.touch(name, FieldId::new(*id).expect("nonzero id"))
+            .expect("dictionary");
+    }
+    let mut write = Batch::new();
+    write.id(1);
+    write.insert(
+        "w",
+        insert("users")
+            .row(doc! { "name" => "b" })
+            .build(&dict)
+            .expect("insert"),
+    );
+    write.scopes([ScopeTable {
+        repo: "main".to_string(),
+        incarnation: dump.incarnation.to_vec(),
+    }]);
+    shamir
+        .execute_as(TABLE_USER, "testdb", &write.build())
+        .await
+        .expect("write his table");
+
+    let read = |table: &str| {
+        let mut batch = Batch::new();
+        batch.id(1);
+        batch
+            .try_query("r", Query::from(table))
+            .expect("unfiltered query");
+        batch.build()
+    };
+    let rows = shamir
+        .execute_as(TABLE_USER, "testdb", &read("users"))
+        .await
+        .expect("read his table");
+    assert_eq!(rows.results[&OpSlot(0)].records.len(), 2);
+    let closed = shamir
+        .execute_as(TABLE_USER, "testdb", &read("secret"))
+        .await;
+    assert_eq!(
+        closed.expect_err("closed table").code(),
+        Some("unknown_table")
+    );
+
+    shamir
+        .set_resource_meta(
+            &ResourcePath::table("testdb", "main", "users"),
+            &ResourceMeta {
+                owner: Actor::System,
+                group: None,
+                mode: 0o704,
+            },
+        )
+        .await
+        .expect("meta");
     let refused = run_as_table_user(&shamir, ddl::interner_touch(["nick"])).await;
     assert_eq!(
         refused.expect_err("a reader registers nothing").code(),
@@ -609,14 +668,14 @@ async fn a_table_user_dumps_only_the_names_of_that_table() {
 }
 
 #[tokio::test]
-async fn a_table_writer_registers_names_without_seeing_other_tables() {
+async fn a_table_writer_gets_the_dictionary_and_registers_names() {
     let shamir = setup_table_user(0o002).await;
     let dump = dumped(
         run_as_table_user(&shamir, ddl::interner_dump())
             .await
             .expect("dump"),
     );
-    assert!(dump.entries.is_empty(), "write alone reads no name");
+    assert_eq!(names(&dump), ["name", "ssn"]);
 
     let DictionaryReceipt::Touch(touch) =
         run_as_table_user(&shamir, ddl::interner_touch(["name", "nick"]))
@@ -635,58 +694,6 @@ async fn a_caller_without_any_table_learns_and_registers_nothing() {
     assert_eq!(dump.expect_err("dump").code(), Some("access_denied"));
     let touch = run_as_table_user(&shamir, ddl::interner_touch(["nick"])).await;
     assert_eq!(touch.expect_err("touch").code(), Some("access_denied"));
-}
-
-/// Insert one row with the single field `field` into `table`.
-async fn write_field(shamir: &ShamirDb, table: &str, field: &str, transactional: bool) {
-    let scope = field_scope(shamir, "testdb", "main", &[field]).await;
-    let mut batch = Batch::new();
-    batch.id(1);
-    if transactional {
-        batch.transactional();
-    }
-    batch.insert(
-        "w",
-        insert(table)
-            .row(
-                shamir_query_builder::write::doc()
-                    .set(field, 1_i64)
-                    .unwrap(),
-            )
-            .build(scope.resolver.as_ref())
-            .expect("insert"),
-    );
-    batch.scopes([scope.scope]);
-    shamir
-        .execute("testdb", &batch.build())
-        .await
-        .expect("write");
-}
-
-/// The ids are kept after the first dump: later writes, plain and in a
-/// transaction, add theirs, and only the readable table's.
-#[tokio::test]
-async fn a_table_user_sees_names_written_after_the_first_dump() {
-    let shamir = setup_table_user(0o004).await;
-    let first = dumped(
-        run_as_table_user(&shamir, ddl::interner_dump())
-            .await
-            .expect("dump"),
-    );
-    assert_eq!(names(&first), ["name"]);
-
-    write_field(&shamir, "users", "plain", false).await;
-    write_field(&shamir, "users", "in_tx", true).await;
-    write_field(&shamir, "secret", "hidden", false).await;
-
-    let second = dumped(
-        run_as_table_user(&shamir, ddl::interner_dump())
-            .await
-            .expect("dump"),
-    );
-    let mut seen = names(&second);
-    seen.sort_unstable();
-    assert_eq!(seen, ["in_tx", "name", "plain"]);
 }
 
 /// `w` on a table registers names where the repository grants `r` but no `w`.

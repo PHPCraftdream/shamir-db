@@ -49,7 +49,7 @@ pub(crate) use lens::skip_value;
 #[cfg(test)]
 pub(crate) use lens::{reset_scan_steps, scan_steps};
 pub use lens::{FieldIndex, RecordView, RecordViewError, MAX_MSGPACK_DEPTH};
-pub use probe::{FieldIdLog, Kind, ProbeKey};
+pub use probe::{Kind, ProbeKey};
 pub use record_ref::{HavingView, RecordRef};
 pub use record_value::{RawSeq, RawSeqIter, RecordValue};
 pub use scalar_ref::{

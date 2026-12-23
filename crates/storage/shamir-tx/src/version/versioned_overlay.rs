@@ -27,8 +27,6 @@ use bytes::Bytes;
 use scc::{HashMap, TreeIndex};
 use shamir_collections::THasher;
 use shamir_storage::types::RecordKey;
-use shamir_types::record_view::FieldIdLog;
-use tokio::sync::OnceCell;
 
 /// Composite key for the overlay B+ tree: `(record_key, version)`.
 ///
@@ -67,11 +65,6 @@ pub struct VersionedOverlay {
     byte_size: AtomicUsize,
     /// Entry count maintained atomically (TreeIndex has no O(1) len).
     count: AtomicUsize,
-    /// Field ids of the table's records, once someone asked for them; every
-    /// inserted value is noted.
-    pub(crate) field_ids: FieldIdLog,
-    /// Done once the records stored before the log started are in it.
-    pub(crate) field_scan: OnceCell<()>,
 }
 
 // Nominal per-entry overhead for the shared entry and three indexes; this is
@@ -88,8 +81,6 @@ impl VersionedOverlay {
             mutations: HashMap::with_hasher(THasher::default()),
             byte_size: AtomicUsize::new(0),
             count: AtomicUsize::new(0),
-            field_ids: FieldIdLog::default(),
-            field_scan: OnceCell::new(),
         }
     }
 
@@ -101,7 +92,6 @@ impl VersionedOverlay {
     /// always carries the same payload (WAL determinism).
     pub fn insert(&self, key: RecordKey, version: u64, value: Bytes) {
         let composite = (key, version);
-        let noted = value.clone();
         if let scc::hash_map::Entry::Vacant(slot) = self.mutations.entry_sync(composite.clone()) {
             let entry = Arc::new(OverlayEntry {
                 bytes: composite.0.len() + value.len() + PER_ENTRY_OVERHEAD,
@@ -116,7 +106,6 @@ impl VersionedOverlay {
                 .is_ok());
             assert!(self.tree.insert_sync(composite, entry).is_ok());
         }
-        self.field_ids.note(&noted);
     }
 
     /// Exact-version point lookup: returns the value at `(key, version)`.

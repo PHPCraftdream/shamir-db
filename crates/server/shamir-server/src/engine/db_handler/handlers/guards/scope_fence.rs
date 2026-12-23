@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use shamir_db::access::{Action, Actor, ResourcePath};
+use shamir_db::access::Actor;
 use shamir_db::engine::repo::RepoInstance;
 use shamir_db::query::batch::{check_field_scopes, BatchError, BatchOp, BatchRequest};
 use shamir_db::ShamirDb;
@@ -68,9 +68,8 @@ async fn undeclared_repo(
         {
             continue;
         }
-        let path = ResourcePath::store(db_name, repo);
         if db
-            .authorize_access(actor, &path, Action::Read)
+            .authorize_dictionary_read(actor, db_name, repo)
             .await
             .is_ok()
         {
