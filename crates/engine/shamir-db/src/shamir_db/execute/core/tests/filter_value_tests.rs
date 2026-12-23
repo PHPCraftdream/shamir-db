@@ -1,31 +1,18 @@
-//! Unit tests for [`filter_value_to_query_value`] (the record-free
-//! `Call`-param positional resolver).
-//!
-//! These tests assert the observable *behavior* of the resolver:
-//!
-//! - Literals and `$query` refs resolve correctly (regression — these were
-//!   never part of the collapse).
-//! - Dynamic markers (`$ref` / `$fn` / `$expr` / `$cond`) still collapse to
-//!   `Null` (fail-open preserved) — the only change in the audit fix is that
-//!   the collapse is now also surfaced via a `warn!` log line.
-//!
-//! The `warn!` log itself is verified by code inspection rather than
-//! captured: there is no log-capture test harness in the `shamir-db` crate
-//! (the `tracing_subscriber`-based capture lives only in `shamir-server`).
-//! Inventing one for a single warning is explicitly out of scope for this
-//! task.
+//! Unit tests for `Call` parameter resolution ([`CallInputs`]) and the schema
+//! catalogue codec.
 
 use crate::query::admin::{CompareDto, ConstraintsDto, FieldRuleDto};
+use crate::query::batch::{BatchError, CallInputs};
 use crate::query::FilterValue;
-use crate::shamir_db::execute::helpers::filter_value_to_query_value;
 use crate::shamir_db::execute::schema_codec::{
     dto_list_from_catalogue, rules_to_rewrite, serialise_rules,
 };
 use crate::types::common::TMap;
+use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::filter::{FilterExpr, FilterExprOp, FnCall};
 use shamir_query_types::read::query_result::{QueryResult, QueryResultValue};
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
-use shamir_query_types::write::DVal;
+use shamir_query_types::read::{BindingSlot, FieldId, FieldTarget, IdPath, OpSlot, QueryRecord};
+use shamir_query_types::write::{DVal, InsertedRecord};
 use shamir_types::types::value::QueryValue;
 
 #[test]
@@ -50,35 +37,40 @@ fn malformed_foreign_key_actions_do_not_round_trip() {
     }
 }
 
-// ── literals (regression: never part of the collapse) ────────────────────────
+// ── Call parameters: values ──────────────────────────────────────────────────
 
-#[test]
-fn literal_int_resolves_unchanged() {
-    let refs = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::Int(7), &refs, &|_| None);
-    assert_eq!(qv, QueryValue::Int(7));
+fn resolve(value: FilterValue, refs: &TMap<OpSlot, QueryResult>) -> Result<QueryValue, BatchError> {
+    let interner = shamir_types::core::interner::Interner::new();
+    let params = TMap::default();
+    let inputs = CallInputs::new("call", refs, &params, ScalarResolver::builtins_only());
+    inputs
+        .resolve(&[value], &interner)
+        .map(|mut values| values.remove(0))
+}
+
+fn inserted_refs(interner_field: &str) -> TMap<OpSlot, QueryResult> {
+    let mut fields = crate::types::common::new_map();
+    fields.insert(interner_field.to_string(), QueryValue::Int(1));
+    let mut refs: TMap<OpSlot, QueryResult> = TMap::default();
+    refs.insert(
+        OpSlot(1),
+        QueryResult::records_only(vec![QueryRecord::Inserted(InsertedRecord {
+            id: None,
+            fields: QueryValue::Map(fields),
+        })]),
+    );
+    refs
 }
 
 #[test]
-fn literal_string_resolves_unchanged() {
+fn literals_and_arrays_resolve_unchanged() {
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::String("hi".into()), &refs, &|_| None);
-    assert_eq!(qv, QueryValue::Str("hi".into()));
-}
-
-#[test]
-fn array_of_literals_resolves_elementwise() {
-    // Arrays recurse through the resolver — literals pass through untouched.
-    let arr = FilterValue::Array(vec![FilterValue::Int(1), FilterValue::Int(2)]);
-    let refs = TMap::default();
-    let qv = filter_value_to_query_value(&arr, &refs, &|_| None);
+    let value = FilterValue::Array(vec![FilterValue::Int(1), FilterValue::String("hi".into())]);
     assert_eq!(
-        qv,
-        QueryValue::List(vec![QueryValue::Int(1), QueryValue::Int(2)])
+        resolve(value, &refs).expect("literals"),
+        QueryValue::List(vec![QueryValue::Int(1), QueryValue::Str("hi".into())])
     );
 }
-
-// ── $query / QueryRef (regression: resolves against resolved_refs) ───────────
 
 #[test]
 fn query_ref_resolves_value_from_resolved_refs() {
@@ -88,24 +80,22 @@ fn query_ref_resolves_value_from_resolved_refs() {
         OpSlot(1),
         QueryResult::with_value(QueryResultValue::Call(DVal::Int(42))),
     );
-
-    let qv = filter_value_to_query_value(&FilterValue::query_ref(OpSlot(1)), &refs, &|_| None);
-    assert_eq!(qv, QueryValue::Int(42));
+    let value = resolve(FilterValue::query_ref(OpSlot(1)), &refs).expect("call value");
+    assert_eq!(value, QueryValue::Int(42));
 }
 
 #[test]
-fn query_ref_missing_alias_collapses_to_null() {
-    // No entry under the op slot → Null (pre-existing behavior, unchanged).
-    let refs: TMap<OpSlot, QueryResult> = TMap::default();
-    let qv = filter_value_to_query_value(&FilterValue::query_ref(OpSlot(9)), &refs, &|_| None);
-    assert_eq!(qv, QueryValue::Null);
+fn whole_inserted_rows_keep_their_field_maps() {
+    let refs = inserted_refs("name");
+    let mut row = crate::types::common::new_map();
+    row.insert("name".to_string(), QueryValue::Int(1));
+    assert_eq!(
+        resolve(FilterValue::query_ref(OpSlot(1)), &refs).expect("inserted rows"),
+        QueryValue::List(vec![QueryValue::Map(row)])
+    );
 }
 
-// ── dynamic markers (collapse to Null preserved; now also warn-logged) ───────
-//
-// Each of these still resolves to `Null` (the fail-open/collapse behavior is
-// UNCHANGED by this fix).  The fix adds a `warn!` log naming the marker; the
-// log is confirmed by code inspection (see module doc-comment above).
+// ── Call parameters: refusals ────────────────────────────────────────────────
 
 fn test_field_target() -> FieldTarget {
     FieldTarget::Source(
@@ -114,46 +104,36 @@ fn test_field_target() -> FieldTarget {
 }
 
 #[test]
-fn test_field_target_constructs() {
-    assert!(matches!(test_field_target(), FieldTarget::Source(_)));
+fn a_query_ref_that_finds_nothing_is_an_error() {
+    let refs = TMap::default();
+    assert!(resolve(FilterValue::query_ref(OpSlot(9)), &refs).is_err());
 }
 
 #[test]
-fn field_ref_collapses_to_null() {
-    // $ref — no record context to resolve a field path against here.
+fn an_unbound_param_is_a_coded_error() {
     let refs = TMap::default();
-    let qv =
-        filter_value_to_query_value(&FilterValue::field_ref(test_field_target()), &refs, &|_| {
-            None
-        });
-    assert_eq!(qv, QueryValue::Null);
-}
-
-#[test]
-fn fn_call_collapses_to_null() {
-    // $fn — not meaningful as a positional param here.
-    let refs = TMap::default();
-    let fv = FilterValue::FnCall {
-        call: FnCall::simple("NOW"),
+    let value = FilterValue::Param {
+        slot: BindingSlot(3),
     };
-    let qv = filter_value_to_query_value(&fv, &refs, &|_| None);
-    assert_eq!(qv, QueryValue::Null);
+    let error = resolve(value, &refs).expect_err("unbound");
+    assert_eq!(error.code(), Some("unbound_param"));
 }
 
 #[test]
-fn array_with_nested_dynamic_marker_collapses_element_to_null() {
-    // Recursion edge case: a dynamic marker nested inside an Array collapses
-    // to Null element-wise — the surrounding list is still built.
-    let arr = FilterValue::Array(vec![
-        FilterValue::Int(1),
-        FilterValue::field_ref(test_field_target()),
-    ]);
+fn a_field_ref_is_an_error_even_inside_an_array() {
     let refs = TMap::default();
-    let qv = filter_value_to_query_value(&arr, &refs, &|_| None);
-    assert_eq!(
-        qv,
-        QueryValue::List(vec![QueryValue::Int(1), QueryValue::Null])
-    );
+    let field = FilterValue::field_ref(test_field_target());
+    assert!(resolve(field.clone(), &refs).is_err());
+    assert!(resolve(FilterValue::Array(vec![FilterValue::Int(1), field]), &refs).is_err());
+}
+
+#[test]
+fn an_unknown_function_is_an_error() {
+    let refs = TMap::default();
+    let value = FilterValue::FnCall {
+        call: FnCall::simple("no_such/function"),
+    };
+    assert!(resolve(value, &refs).is_err());
 }
 
 // ── catalogue default round-trip (named marker maps) ─────────────────────────

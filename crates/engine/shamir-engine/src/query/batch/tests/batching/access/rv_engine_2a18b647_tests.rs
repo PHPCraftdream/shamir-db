@@ -6,11 +6,12 @@ use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::{Cond, Filter, FilterValue};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryResult};
 use shamir_types::access::Actor;
-use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::common::new_map;
 
 use super::filter_guard_tests::{setup, TestResolver};
 use crate::query::batch::{
-    execute_batch_unchecked as execute_batch, AdminExecutor, BatchError, FunctionInvoker,
+    execute_batch_unchecked as execute_batch, AdminExecutor, BatchError, CallInputs,
+    FunctionInvoker,
 };
 use shamir_query_types::subscribe::{SubscribeOp, SubscriptionSource};
 use shamir_query_types::TableRef;
@@ -39,7 +40,7 @@ impl FunctionInvoker for NullInvoker {
         &self,
         _op: &CallOp,
         _actor: &Actor,
-        _resolved_refs: &TMap<OpSlot, QueryResult>,
+        _inputs: &CallInputs<'_>,
     ) -> Result<QueryResult, BatchError> {
         Ok(QueryResult::default())
     }

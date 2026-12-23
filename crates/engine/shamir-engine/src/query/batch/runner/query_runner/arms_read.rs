@@ -19,6 +19,7 @@ use crate::query::batch::batch_execute::{
     execute_batch_impl, execute_planned_batch_impl, plan_and_validate_batch,
 };
 use crate::query::batch::result_size::ResultSize;
+use crate::query::batch::runner::bound_value::resolve_bound_value;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::filter::read_budget::ReadByteMeter;
 use crate::query::filter::{
@@ -50,52 +51,16 @@ impl<'a> QueryRunner<'a> {
         }
 
         // Resolve the `bind` map against the CURRENT scope's resolved_refs
-        // and params. Each value is a FilterValue — resolve it to a
-        // QueryValue using the same machinery as filter evaluation.
-        // We use a dummy record (Null) because bind values may only
-        // reference $query aliases or literals, not record fields.
-        let dummy_record = InnerValue::Null;
-        // We need an Interner for FilterContext, but bind values must only
-        // be literals or $query refs (not FieldRefs). Use a scratch interner.
+        // and params. Bind values read no record, so a scratch Interner does.
         let scratch = shamir_types::core::interner::Interner::new();
         let bind_ctx = FilterContext::new(&scratch, resolved_refs)
             .with_scalars(self.resolver.scalar_resolver())
             .with_params(self.params);
         let mut resolved_params: TMap<u64, QueryValue> = new_map();
         for (slot, fv) in &sub.bind {
-            match fv {
-                FilterValue::Param { slot: param_slot } => {
-                    // $param in a bind value means look up from the
-                    // current (outer) scope's params — propagation.
-                    let v = self.params.get(&param_slot.0).ok_or_else(|| {
-                        BatchError::query_coded(
-                            alias,
-                            "unbound_param",
-                            format!(
-                                "$param slot {} is not bound in the current scope",
-                                param_slot.0
-                            ),
-                        )
-                    })?;
-                    resolved_params.insert(slot.0, v.clone());
-                }
-                other => {
-                    let v = crate::query::filter::eval::resolve_filter_query(
-                        other,
-                        &dummy_record,
-                        &bind_ctx,
-                    )
-                    .ok_or_else(|| BatchError::QueryError {
-                        alias: alias.to_string(),
-                        message: format!(
-                            "bind key '{}': cannot resolve filter value {:?}",
-                            slot.0, fv
-                        ),
-                        code: None,
-                    })?;
-                    resolved_params.insert(slot.0, v);
-                }
-            }
+            let label = slot.0;
+            let v = resolve_bound_value(alias, format_args!("bind key '{label}'"), fv, &bind_ctx)?;
+            resolved_params.insert(slot.0, v);
         }
 
         // Recurse into the sub-batch. When we're already inside an

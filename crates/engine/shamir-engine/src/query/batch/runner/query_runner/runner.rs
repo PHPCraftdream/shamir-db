@@ -21,7 +21,7 @@ use crate::query::batch::exec_scope::ExecScope;
 use crate::query::batch::executor_traits::{
     AdminExecutor, BatchResolver, CommitClaim, FunctionInvoker,
 };
-use crate::query::batch::{BatchError, BatchOp, QueryEntry};
+use crate::query::batch::{BatchError, BatchOp, CallInputs, QueryEntry};
 use crate::query::filter::FilterContext;
 use crate::query::read::QueryResult;
 use crate::query::shapes::ShapeKey;
@@ -249,7 +249,13 @@ impl<'a> QueryRunner<'a> {
             return match self.invoker {
                 Some(inv) => {
                     self.protect_independent_effects()?;
-                    inv.invoke_call(call_op, &self.actor, resolved_refs).await
+                    let inputs = CallInputs::new(
+                        alias,
+                        resolved_refs,
+                        self.params,
+                        self.resolver.scalar_resolver(),
+                    );
+                    inv.invoke_call(call_op, &self.actor, &inputs).await
                 }
                 None => Err(BatchError::QueryError {
                     alias: alias.to_string(),

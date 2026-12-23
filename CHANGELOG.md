@@ -16,6 +16,19 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A call parameter reaches the function with its value
+- Fixed: `$param`, `$fn`, `$expr` and `$cond` in the parameters of a `Call`
+  reached the function as `null`; so did a `$query` into a sub-batch or loop
+  result. A parameter now has the value the same expression gets in the `bind`
+  of a sub-batch.
+- Breaking: a parameter that cannot be resolved fails the call before the
+  function runs (`unbound_param` for a missing `$param`); it was `null`. This
+  includes a `$query` that finds nothing and a `$query` column over rows of
+  which one lacks the field (those rows were left out). So does a whole
+  row of a read that selected columns (it was `null`).
+- Fixed: `$query` of inserted rows as a whole resolves in `bind` and loop lists
+  too.
+
 ### A filter no row can answer is refused
 - Fixed: `DELETE` and `UPDATE` whose filter held `vector_similarity` took every
   row, foreign-key actions included. Such a write is refused before any row is

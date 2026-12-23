@@ -224,15 +224,10 @@ fn navigate_record(
         (R::Direct(value), _) => navigate_query_value(value, steps, interner),
         (R::Projection(values, _), _) => navigate_projection(values, steps, interner),
         (R::Full(dval, _) | R::Result(dval, _), _) => navigate_dval(dval, steps, interner),
-        // Read rows carry `InsertedRecord { id, fields }`. Identity is the
-        // record's own `id` (consumed at the `Identity` arm above); a plain
-        // `Field` step navigates the record's field data (string-keyed
-        // `QueryValue` document, resolved by registered spelling); any other
-        // step has no write-row meaning.
-        (R::Inserted(record), Some(NavStep::Field(_))) => {
-            navigate_query_value(&record.fields, steps, interner)
-        }
-        (R::Inserted(_), _) => None,
+        // Rows carried as `InsertedRecord { id, fields }`: identity is the
+        // record's own `id` (consumed above), every other step (none: the
+        // whole row) navigates the string-keyed field document.
+        (R::Inserted(record), _) => navigate_query_value(&record.fields, steps, interner),
         // Legacy/id-keyed rows have no numeric navigation surface.
         (R::IdBytes(_) | R::TypedReply(_), _) => None,
     }
@@ -442,6 +437,7 @@ fn record_to_query_value(record: &QueryRecord, interner: &Interner) -> Option<Qu
     match record {
         R::Direct(value) => Some(value.clone()),
         R::Full(dval, _) | R::Result(dval, _) => dval_to_query_value(dval, interner),
+        R::Inserted(record) => Some(record.fields.clone()),
         // A slot-keyed projection row has no lossless `QueryValue`
         // representation: `QueryValue::Map` is string-keyed only, and
         // stringifying `OutputSlot`s would cast a typed key into presentation
