@@ -412,7 +412,8 @@ fn check_record(
         );
     }
     match expected {
-        Some(ty) => ty,
+        // the literal builds the record; the optional is its context
+        Some(ty) => c.types.underlying_optional(ty).unwrap_or(ty),
         None => match named_record {
             Some(ty) => ty,
             None => error_type(c),
@@ -708,7 +709,8 @@ fn check_equality(
         (Some(_), Some(TypeData::Optional(inner))) => inner == lt,
         _ => false,
     };
-    if optional_compatible {
+    // a side that has no equality (an opaque value) is refused here
+    if optional_compatible && c.types.supports_equality(lt, 0) && c.types.supports_equality(rt, 0) {
         return primitive_type(c, "bool");
     }
     report(

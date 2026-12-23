@@ -77,6 +77,22 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Removed: `profile` of the TypeScript `createUser`; the server ignored it.
 - Changed: `group rename` of the shell prints `renamed_group`; it was `group_id`.
 
+### The `shamir` language: five defects
+- Fixed: a procedure failed with `field resolution failed` after its batches
+  had committed when another client had registered a field before the
+  procedure registered one of its own. A field registration no longer moves the
+  guest's dictionary watermark.
+- Fixed: the same failure when the dictionary grew between the two passes of a
+  `db_touch_fields` or `db_refresh` call. The longer reply is fetched again, up
+  to four times.
+- Fixed: `==` and `!=` with a `null`-typed side skipped an operand and its
+  effects. Both operands always run, left first.
+- Fixed: internal compiler errors for `T? == T`, for `-2147483648` as an
+  `i32`, for a call of a `-> null` function used as a value and for a record
+  literal where an optional record is expected.
+- Breaking: `==` between an opaque value (`Batch`, `Request`, `Response`) and
+  its optional is now `T003`; it ended in an internal error before.
+
 ### A reactive delivery reads its event again
 - Fixed (regression of the numeric field ids): the batch or call of a
   subscription could no longer read the event that caused it; `$event.*` was

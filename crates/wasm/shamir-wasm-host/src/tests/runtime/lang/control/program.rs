@@ -8,8 +8,21 @@ const STATEMENT_BUDGET: u32 = 24;
 /// Compound statements inside one another.
 const MAX_NESTING: u32 = 3;
 
+/// A side of a nullable comparison.
+pub(super) enum Opt {
+    Null,
+    /// A call of a `-> null` function.
+    Call,
+    /// A plain `i64`, comparable with the optional on the other side.
+    Plain(Box<Num>),
+    /// `cond ? num : null`.
+    Maybe(Box<Cond>, Box<Num>),
+}
+
 pub(super) enum Num {
     Lit(i64),
+    /// `to_i64` of an `i32` literal, so the literal is typed `i32`.
+    Narrow(i32),
     Param,
     /// The counter or item of an enclosing loop.
     Var(usize),
@@ -24,6 +37,14 @@ pub(super) enum Cond {
     And(Box<Cond>, Box<Cond>),
     Or(Box<Cond>, Box<Cond>),
     Choose(Box<Cond>, Box<Cond>, Box<Cond>),
+    /// `left == right` (`!=` when `negated`); one side is nullable and
+    /// `flipped` puts it on the right.
+    Equal {
+        maybe: Opt,
+        other: Opt,
+        negated: bool,
+        flipped: bool,
+    },
     /// `n != 0 && 6 / n > 1`: traps unless the right side is skipped.
     Guarded,
 }
@@ -221,12 +242,41 @@ impl Generator<'_> {
                 Box::new(self.num(depth - 1)),
                 Box::new(self.num(depth - 1)),
             ),
+            3 => match self.rng.below(6) {
+                0 => Num::Lit(i64::MIN),
+                1 => Num::Lit(i64::MAX),
+                2 => Num::Narrow(i32::MIN),
+                3 => Num::Narrow(i32::MAX),
+                _ => Num::Lit(self.rng.below(4) as i64),
+            },
             _ => Num::Lit(self.rng.below(4) as i64),
         }
     }
 
+    /// `cond ? num : null`; the condition keeps its type `i64?`.
+    fn maybe(&mut self, depth: u32) -> Opt {
+        let cond = self.cond(depth);
+        Opt::Maybe(Box::new(cond), Box::new(self.num(depth)))
+    }
+
+    fn equal(&mut self, depth: u32) -> Cond {
+        let maybe = self.maybe(depth);
+        let other = match self.rng.below(4) {
+            0 => Opt::Null,
+            1 => Opt::Call,
+            2 => Opt::Plain(Box::new(self.num(depth))),
+            _ => self.maybe(depth),
+        };
+        Cond::Equal {
+            maybe,
+            other,
+            negated: self.rng.below(2) == 0,
+            flipped: self.rng.below(2) == 0,
+        }
+    }
+
     fn cond(&mut self, depth: u32) -> Cond {
-        let choices = if depth == 0 { 4 } else { 8 };
+        let choices = if depth == 0 { 4 } else { 9 };
         match self.rng.below(choices) {
             0 => Cond::A,
             1 => Cond::B,
@@ -241,6 +291,7 @@ impl Generator<'_> {
                 Box::new(self.cond(depth - 1)),
                 Box::new(self.cond(depth - 1)),
             ),
+            8 => self.equal(depth - 1),
             _ => Cond::Choose(
                 Box::new(self.cond(depth - 1)),
                 Box::new(self.cond(depth - 1)),
@@ -253,6 +304,7 @@ impl Generator<'_> {
 fn num_text(num: &Num) -> String {
     match num {
         Num::Lit(value) => value.to_string(),
+        Num::Narrow(value) => format!("to_i64({value})"),
         Num::Param => "n".to_string(),
         Num::Var(var) => format!("v{var}"),
         Num::Pick(cond, yes, no) => format!(
@@ -261,6 +313,17 @@ fn num_text(num: &Num) -> String {
             num_text(yes),
             num_text(no)
         ),
+    }
+}
+
+fn opt_text(side: &Opt) -> String {
+    match side {
+        Opt::Null => "null".to_string(),
+        Opt::Call => "nothing()".to_string(),
+        Opt::Plain(num) => num_text(num),
+        Opt::Maybe(cond, num) => {
+            format!("({} ? {} : null)", cond_text(cond), num_text(num))
+        }
     }
 }
 
@@ -278,6 +341,19 @@ fn cond_text(cond: &Cond) -> String {
             cond_text(yes),
             cond_text(no)
         ),
+        Cond::Equal {
+            maybe,
+            other,
+            negated,
+            flipped,
+        } => {
+            let (mut left, mut right) = (opt_text(maybe), opt_text(other));
+            if *flipped {
+                std::mem::swap(&mut left, &mut right);
+            }
+            let op = if *negated { "!=" } else { "==" };
+            format!("({left} {op} {right})")
+        }
         Cond::Guarded => "(n != 0 && 6 / n > 1)".to_string(),
     }
 }
@@ -384,9 +460,18 @@ impl Machine {
     fn num(&self, num: &Num) -> i64 {
         match num {
             Num::Lit(value) => *value,
+            Num::Narrow(value) => i64::from(*value),
             Num::Param => self.n,
             Num::Var(var) => self.vars[*var],
             Num::Pick(cond, yes, no) => self.num(if self.cond(cond) { yes } else { no }),
+        }
+    }
+
+    fn opt(&self, side: &Opt) -> Option<i64> {
+        match side {
+            Opt::Null | Opt::Call => None,
+            Opt::Plain(num) => Some(self.num(num)),
+            Opt::Maybe(cond, num) => self.cond(cond).then(|| self.num(num)),
         }
     }
 
@@ -399,6 +484,12 @@ impl Machine {
             Cond::And(left, right) => self.cond(left) && self.cond(right),
             Cond::Or(left, right) => self.cond(left) || self.cond(right),
             Cond::Choose(cond, yes, no) => self.cond(if self.cond(cond) { yes } else { no }),
+            Cond::Equal {
+                maybe,
+                other,
+                negated,
+                ..
+            } => (self.opt(maybe) == self.opt(other)) != *negated,
             Cond::Guarded => self.n != 0 && 6 / self.n > 1,
         }
     }
