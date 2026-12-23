@@ -167,6 +167,7 @@ pub use executor_traits::{
 };
 pub use interactive_tx::{commit_interactive_tx, execute_in_open_tx, open_interactive_tx};
 pub use query_runner::QueryRunner;
+pub use runner::bound_value::CallInputs;
 pub use shamir_query_types::batch::{
     collect_required_access, BatchError, BatchLimits, BatchOp, BatchPlan, BatchPlanner,
     BatchRequest, BatchResponse, InternerDelta, QueryEntry, QueryPath, QueryReference,

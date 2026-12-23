@@ -7,17 +7,15 @@
 //! `table::support::table_resolver` and is re-exported here.
 
 use crate::query::batch::authorized::registration_changed;
-use crate::query::batch::{BatchError, BatchOp};
+use crate::query::batch::{BatchError, BatchOp, CallInputs};
 use crate::query::read::QueryResult;
 use crate::query::TableRef;
 use crate::table::TableManager;
 use shamir_engine_query::query::filter::read_budget::QueryMetrics;
-use shamir_query_types::read::OpSlot;
 use shamir_query_types::CallOp;
 use shamir_storage::error::DbResult;
 use shamir_tx::{CancelHandle, CancelState};
 use shamir_types::access::Actor;
-use shamir_types::types::common::TMap;
 use std::sync::Arc;
 
 pub use crate::table::TableResolver;
@@ -120,14 +118,14 @@ pub trait AdminExecutor: Send + Sync {
 /// Injected alongside [`AdminExecutor`] (same pattern, same lifecycle).
 #[async_trait::async_trait]
 pub trait FunctionInvoker: Send + Sync {
-    /// Invoke a stored procedure named by `op.call` with the given
-    /// positional `op.params` (already resolved — `$query` refs
-    /// expanded by the executor) under authority of `actor`, returning
-    /// the function's `QueryValue` mapped into a `QueryResult.value`.
+    /// Invoke a stored procedure named by `op.call` under authority of
+    /// `actor`, returning the function's `QueryValue` mapped into a
+    /// `QueryResult.value`. The implementor resolves `op.params` with
+    /// [`CallInputs::resolve`] before the function runs.
     async fn invoke_call(
         &self,
         op: &CallOp,
         actor: &Actor,
-        resolved_refs: &TMap<OpSlot, QueryResult>,
+        inputs: &CallInputs<'_>,
     ) -> Result<QueryResult, BatchError>;
 }

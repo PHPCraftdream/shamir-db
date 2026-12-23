@@ -33,7 +33,8 @@ use crate::query::batch::exec::exec_scope::ScopeRowMeter;
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::tests::executor::common::test_repo_scope;
 use crate::query::batch::{
-    execute_batch, Authorized, BatchError, BatchResolver, ExecScope, FunctionInvoker, TableResolver,
+    execute_batch, Authorized, BatchError, BatchResolver, CallInputs, ExecScope, FunctionInvoker,
+    TableResolver,
 };
 use crate::query::read::{QueryRecord, QueryResult};
 use crate::query::TableRef;
@@ -448,7 +449,7 @@ impl FunctionInvoker for Invoker {
         &self,
         op: &CallOp,
         _: &Actor,
-        _: &TMap<OpSlot, QueryResult>,
+        _: &CallInputs<'_>,
     ) -> Result<QueryResult, BatchError> {
         if op.call == "source" {
             Ok(QueryResult::with_value(QueryResultValue::Call(
