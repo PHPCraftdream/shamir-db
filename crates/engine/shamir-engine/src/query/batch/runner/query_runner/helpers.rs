@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::batch::{
     BatchLimits, LimitKind, TransactionAbortReason, TransactionInfo, TransactionStatus,
@@ -11,7 +13,7 @@ use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::batch::{BatchError, QueryEntry};
-use crate::query::filter::FilterContext;
+use crate::query::filter::{FilterContext, Producers};
 use crate::query::read::QueryResult;
 
 pub(in crate::query::batch) fn is_typed_refusal(error: &BatchError) -> bool {
@@ -208,7 +210,7 @@ pub(in crate::query::batch) fn resolve_skip(
     resolved_refs: &TMap<OpSlot, QueryResult>,
     params: &TMap<u64, QueryValue>,
     scalars: ScalarResolver,
-    producers: Option<&TMap<OpSlot, &Interner>>,
+    producers: Option<Arc<Producers>>,
 ) -> bool {
     // Cascade: a genuine (DataFlow/Both) dependency was itself skipped.
     // Takes precedence over the entry's own `when` — see this function's

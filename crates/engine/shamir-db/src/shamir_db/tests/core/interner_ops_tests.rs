@@ -636,3 +636,77 @@ async fn a_caller_without_any_table_learns_and_registers_nothing() {
     let touch = run_as_table_user(&shamir, ddl::interner_touch(["nick"])).await;
     assert_eq!(touch.expect_err("touch").code(), Some("access_denied"));
 }
+
+/// Insert one row with the single field `field` into `table`.
+async fn write_field(shamir: &ShamirDb, table: &str, field: &str, transactional: bool) {
+    let scope = field_scope(shamir, "testdb", "main", &[field]).await;
+    let mut batch = Batch::new();
+    batch.id(1);
+    if transactional {
+        batch.transactional();
+    }
+    batch.insert(
+        "w",
+        insert(table)
+            .row(
+                shamir_query_builder::write::doc()
+                    .set(field, 1_i64)
+                    .unwrap(),
+            )
+            .build(scope.resolver.as_ref())
+            .expect("insert"),
+    );
+    batch.scopes([scope.scope]);
+    shamir
+        .execute("testdb", &batch.build())
+        .await
+        .expect("write");
+}
+
+/// The ids are kept after the first dump: later writes, plain and in a
+/// transaction, add theirs, and only the readable table's.
+#[tokio::test]
+async fn a_table_user_sees_names_written_after_the_first_dump() {
+    let shamir = setup_table_user(0o004).await;
+    let first = dumped(
+        run_as_table_user(&shamir, ddl::interner_dump())
+            .await
+            .expect("dump"),
+    );
+    assert_eq!(names(&first), ["name"]);
+
+    write_field(&shamir, "users", "plain", false).await;
+    write_field(&shamir, "users", "in_tx", true).await;
+    write_field(&shamir, "secret", "hidden", false).await;
+
+    let second = dumped(
+        run_as_table_user(&shamir, ddl::interner_dump())
+            .await
+            .expect("dump"),
+    );
+    let mut seen = names(&second);
+    seen.sort_unstable();
+    assert_eq!(seen, ["in_tx", "name", "plain"]);
+}
+
+/// `w` on a table registers names where the repository grants `r` but no `w`.
+#[tokio::test]
+async fn a_table_writer_registers_names_in_a_repository_it_may_only_read() {
+    let shamir = setup_table_user(0o006).await;
+    shamir
+        .set_resource_meta(
+            &ResourcePath::store("testdb", "main"),
+            &ResourceMeta {
+                owner: Actor::System,
+                group: None,
+                mode: 0o755,
+            },
+        )
+        .await
+        .expect("meta");
+    let touch = run_as_table_user(&shamir, ddl::interner_touch(["nick"])).await;
+    assert!(
+        matches!(touch, Ok(DictionaryReceipt::Touch(_))),
+        "{touch:?}"
+    );
+}

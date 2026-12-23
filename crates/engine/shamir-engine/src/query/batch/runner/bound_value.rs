@@ -2,6 +2,7 @@
 //! and one that cannot be resolved is an error.
 
 use std::fmt;
+use std::sync::Arc;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
 use shamir_query_types::read::{NavStep, OpSlot};
@@ -11,7 +12,7 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::batch::BatchError;
 use crate::query::filter::{
-    resolve_filter_query, resolve_query_ref_column, FilterContext, FilterValue,
+    resolve_filter_query, resolve_query_ref_column, FilterContext, FilterValue, Producers,
 };
 use crate::query::read::QueryResult;
 
@@ -61,7 +62,7 @@ fn resolve_call_param(
                 [NavStep::All, _, ..] => Ok(QueryValue::List(resolve_query_ref_column(
                     result,
                     &reference.steps,
-                    ctx.ref_interner(&reference.op),
+                    ctx.ref_names(&reference.op),
                 ))),
                 [] | [NavStep::All] => resolve_bound_value(alias, label, value, ctx),
                 _ => {
@@ -80,7 +81,7 @@ pub struct CallInputs<'a> {
     resolved_refs: &'a TMap<OpSlot, QueryResult>,
     params: &'a TMap<u64, QueryValue>,
     scalars: ScalarResolver,
-    producers: Option<&'a TMap<OpSlot, &'a Interner>>,
+    producers: Option<Arc<Producers>>,
 }
 
 impl<'a> CallInputs<'a> {
@@ -100,7 +101,7 @@ impl<'a> CallInputs<'a> {
     }
 
     /// The dictionaries of the results the parameters may refer to.
-    pub fn with_producers(mut self, producers: Option<&'a TMap<OpSlot, &'a Interner>>) -> Self {
+    pub fn with_producers(mut self, producers: Option<Arc<Producers>>) -> Self {
         self.producers = producers;
         self
     }
@@ -115,7 +116,7 @@ impl<'a> CallInputs<'a> {
         let ctx = FilterContext::new(interner, self.resolved_refs)
             .with_scalars(self.scalars.clone())
             .with_params(self.params)
-            .with_producers(self.producers);
+            .with_producers(self.producers.clone());
         values
             .iter()
             .enumerate()

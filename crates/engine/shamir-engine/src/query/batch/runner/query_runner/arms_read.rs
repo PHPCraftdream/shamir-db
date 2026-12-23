@@ -57,7 +57,7 @@ impl<'a> QueryRunner<'a> {
         let bind_ctx = FilterContext::new(&scratch, resolved_refs)
             .with_scalars(self.resolver.scalar_resolver())
             .with_params(self.params)
-            .with_producers(self.producers);
+            .with_producers(self.producers.clone());
         let mut resolved_params: TMap<u64, QueryValue> = new_map();
         for (slot, fv) in &sub.bind {
             let label = slot.0;
@@ -226,7 +226,7 @@ impl<'a> QueryRunner<'a> {
             let over_ctx = FilterContext::new(&scratch, resolved_refs)
                 .with_scalars(self.resolver.scalar_resolver())
                 .with_params(self.params)
-                .with_producers(self.producers);
+                .with_producers(self.producers.clone());
 
             // Column-ref form (`@alias[].field`) needs the "whole column"
             // resolver (`resolve_query_ref_column`), not the scalar
@@ -243,7 +243,7 @@ impl<'a> QueryRunner<'a> {
             {
                 if is_column_query_ref(&fe.over) {
                     match resolved_refs.get(op) {
-                        Some(qr) => resolve_query_ref_column(qr, steps, over_ctx.ref_interner(op)),
+                        Some(qr) => resolve_query_ref_column(qr, steps, over_ctx.ref_names(op)),
                         None => Vec::new(),
                     }
                 } else {

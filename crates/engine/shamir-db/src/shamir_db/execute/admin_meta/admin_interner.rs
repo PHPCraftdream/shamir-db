@@ -9,75 +9,40 @@ use crate::engine::repo::RepoInstance;
 use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::QueryResult;
 use crate::{DbError, DbResult};
-use futures::StreamExt;
-use shamir_collections::TFxSet;
 use shamir_query_types::admin::types::{
     DictionaryDumpReceipt, DictionaryReceipt, DictionaryTouchReceipt,
 };
 use shamir_query_types::read::receipts::TypedReplyDto;
+use shamir_tx::MvccStore;
 use shamir_types::core::interner::quota::{
     MAX_REGISTRATION_NAMES_PER_REQUEST, MAX_REGISTRATION_NAME_BYTES, MAX_REPO_REGISTRATION_BYTES,
     MAX_REPO_REGISTRATION_NAMES,
 };
 use shamir_types::core::interner::Interner;
-use shamir_types::types::value::InnerValue;
+use std::sync::Arc;
 
 const MAX_REGISTRATION_BYTES_PER_REQUEST: usize = 60 * 1024;
-const FIELD_SCAN_BATCH: usize = 256;
 /// Names the server attaches to history rows once they are registered.
 const HISTORY_NAMES: [&str; 2] = ["_version", "_ts"];
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::admin_typed_result;
 
-fn collect_field_ids(value: &InnerValue, ids: &mut TFxSet<u64>) {
-    match value {
-        InnerValue::Map(map) => {
-            for (key, item) in map {
-                ids.insert(key.id());
-                collect_field_ids(item, ids);
-            }
-        }
-        InnerValue::List(items) => items.iter().for_each(|item| collect_field_ids(item, ids)),
-        InnerValue::Set(items) => items.iter().for_each(|item| collect_field_ids(item, ids)),
-        _ => {}
-    }
-}
-
-/// The field ids held by the records of `tables`, older versions included.
-/// A full scan: what the caller's own reads of these tables may cost.
-async fn field_ids_of(repo: &RepoInstance, tables: &[String]) -> DbResult<TFxSet<u64>> {
-    let mut ids = TFxSet::default();
+/// The version stores of `tables`: each keeps the field ids of its records.
+async fn version_stores(repo: &RepoInstance, tables: &[String]) -> DbResult<Vec<Arc<MvccStore>>> {
+    let mut stores = Vec::with_capacity(tables.len());
     for name in tables {
         let table = match repo.get_table(name).await {
             Ok(table) => table,
             Err(DbError::NotFound(_)) => continue,
             Err(error) => return Err(error),
         };
-        let rows = table.list_stream(FIELD_SCAN_BATCH);
-        futures::pin_mut!(rows);
-        while let Some(batch) = rows.next().await {
-            let batch = batch?;
-            if let Some(mvcc) = table.mvcc_store_ref() {
-                let keys: Vec<&[u8]> = batch
-                    .iter()
-                    .map(|(id, _)| id.as_bytes().as_slice())
-                    .collect();
-                for version in mvcc.history_of_many(&keys).await?.into_iter().flatten() {
-                    // A tombstone does not decode and holds no field.
-                    if let Ok(value) = InnerValue::from_bytes(&version.value) {
-                        collect_field_ids(&value, &mut ids);
-                    }
-                }
-            }
-            for (_, row) in batch {
-                if let Ok(value) = row.into_inner() {
-                    collect_field_ids(&value, &mut ids);
-                }
-            }
-        }
+        let store = table
+            .mvcc_store()
+            .ok_or_else(|| DbError::Internal(format!("table '{name}' has no version store")))?;
+        stores.push(store);
     }
-    Ok(ids)
+    Ok(stores)
 }
 
 impl ShamirAdminExecutor {
@@ -180,14 +145,16 @@ impl ShamirAdminExecutor {
                 self.db_name, op.interner_dump
             ))
         })?;
-        let own_ids = match &own_tables {
-            Some(tables) => Some(
-                field_ids_of(&repo, tables)
-                    .await
-                    .map_err(|e| err(e.to_string()))?,
-            ),
-            None => None,
+        let own_stores = match &own_tables {
+            Some(tables) => version_stores(&repo, tables)
+                .await
+                .map_err(|e| err(e.to_string()))?,
+            None => Vec::new(),
         };
+        let mut own_ids = Vec::with_capacity(own_stores.len());
+        for store in &own_stores {
+            own_ids.push(store.field_ids().await.map_err(|e| err(e.to_string()))?);
+        }
         let permit = repo
             .write_domain()
             .admit()
@@ -207,16 +174,17 @@ impl ShamirAdminExecutor {
                 "interner cursor is ahead of the contiguous dictionary".to_string(),
             )
         })?;
-        if let Some(mut ids) = own_ids {
-            if own_tables.is_some_and(|tables| !tables.is_empty()) {
-                ids.extend(
-                    HISTORY_NAMES
-                        .iter()
-                        .filter_map(|name| interner.get_ind(name))
-                        .map(|key| key.id()),
-                );
-            }
-            snapshot.entries.retain(|(key, _)| ids.contains(&key.id()));
+        if let Some(tables) = &own_tables {
+            let history: Vec<u64> = HISTORY_NAMES
+                .iter()
+                .filter(|_| !tables.is_empty())
+                .filter_map(|name| interner.get_ind(name))
+                .map(|key| key.id())
+                .collect();
+            snapshot.entries.retain(|(key, _)| {
+                let id = key.id();
+                history.contains(&id) || own_ids.iter().any(|ids| ids.contains(id))
+            });
             snapshot.watermark = since;
         }
         Ok(admin_typed_result(TypedReplyDto::DictionaryReceipt(
@@ -235,9 +203,8 @@ impl ShamirAdminExecutor {
     /// Register field NAMES, returning the assigned ids in request order.
     ///
     /// Write-style admin op: authorizes `Action::Write` on the repo Store
-    /// resource. A caller the repo does not let read either is one given only
-    /// tables: `Write` on one of them is enough, as his writes need the ids.
-    /// Where the repo grants `Read`, its `Write` bit alone decides.
+    /// resource, or on one of the repo's tables: writing that table needs the
+    /// ids of its new field names.
     /// Newly-minted ids are persisted (`mgr.persist()`) so they survive a
     /// crash. §9.4: a key is ALWAYS a name; `"42"` interns to whatever id
     /// the interner assigns, never raw id 42.
@@ -271,20 +238,10 @@ impl ShamirAdminExecutor {
             )
             .await
         {
-            let repo_readable = self
-                .shamir
-                .authorize_access(
-                    &self.actor,
-                    &ResourcePath::store(self.db_name.clone(), op.interner_touch.clone()),
-                    Action::Read,
-                )
-                .await
-                .is_ok();
             let repo = self
                 .shamir
                 .get_db(&self.db_name)
-                .and_then(|db| self.pinned.resolve(&db, &op.interner_touch))
-                .filter(|_| !repo_readable);
+                .and_then(|db| self.pinned.resolve(&db, &op.interner_touch));
             let writes_a_table = match repo {
                 Some(repo) => !self
                     .tables_allowing(&repo, &op.interner_touch, Action::Write)

@@ -8,12 +8,19 @@
 
 use shamir_query_builder::dict::FieldResolver;
 use shamir_query_types::batch::BatchOp;
+use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 
+use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::{BatchResolver, TableResolver};
+use crate::query::TableRef;
+use crate::repo::repo_types::BoxRepoFactory;
+use crate::repo::RepoConfig;
+use crate::table::{TableConfig, TableManager};
 use shamir_collections::new_map;
 use shamir_query_types::filter::{FilterValue, FnCall};
-use shamir_query_types::read::{BindingSlot, OpSlot};
+use shamir_query_types::read::{BindingSlot, NavStep, OpSlot};
 
 use super::support::{
     batch_req, entry, entry_after, entry_silent, f_eq, insert_row_op, nav_field, nav_index, param,
@@ -426,4 +433,88 @@ async fn bind_takes_a_whole_referenced_row() {
         .await
         .expect("a whole row must bind");
     assert_eq!(sub_batch_map(result(&resp, 1))[&OpSlot(0)].records.len(), 1);
+}
+
+/// Repositories `main` and `b`, each with its own dictionary.
+struct TwoRepos {
+    db: DbInstance,
+}
+
+#[async_trait::async_trait]
+impl TableResolver for TwoRepos {
+    async fn resolve(&self, table_ref: &TableRef) -> DbResult<TableManager> {
+        self.db.get_table(&table_ref.repo, &table_ref.table).await
+    }
+}
+
+#[async_trait::async_trait]
+impl BatchResolver for TwoRepos {
+    async fn resolve_repo(&self, repo_name: &str) -> DbResult<crate::tx::RepoCore> {
+        self.db
+            .get_repo(repo_name)
+            .map(|repo| repo.core.clone())
+            .ok_or_else(|| DbError::NotFound(format!("repo '{repo_name}' not found")))
+    }
+}
+
+/// A sub-batch over two repositories: a whole row of the second one is named
+/// by the second one's dictionary.
+#[tokio::test]
+async fn bind_takes_a_row_of_a_sub_batch_spanning_repositories() {
+    let repo = |name: &str| RepoConfig {
+        name: name.to_string(),
+        factory: BoxRepoFactory::in_memory(),
+        tables: vec![TableConfig::new("users")],
+    };
+    let db = DbInstance::with_repos(vec![repo("main"), repo("b")])
+        .await
+        .unwrap();
+    let mut dict = super::support::empty_scope();
+    let second = db.get_repo("b").unwrap();
+    super::support::intern_ids_repo(&second, "users", &["title"], &mut dict).await;
+    let title = dict.field("title").unwrap();
+    let resolver = TwoRepos { db };
+
+    let read_in = |repo: &str| {
+        let mut query = super::support::read_all("users");
+        query.from.repo = repo.to_string();
+        BatchOp::Read(query)
+    };
+    let mut insert = insert_row_op("users", &[(title, RowVal::Str("t".to_string()))]);
+    insert.insert_into.repo = "b".to_string();
+    let seed = batch_req(0, false, vec![(0, entry_silent(BatchOp::Insert(insert)))]);
+    execute_batch(&seed, &resolver, None, None, Actor::System, "test")
+        .await
+        .unwrap();
+
+    let reads = shamir_query_types::batch::SubBatchOp {
+        batch: batch_req(
+            60,
+            false,
+            vec![(0, entry(read_in("main"))), (1, entry(read_in("b")))],
+        ),
+        bind: new_map(),
+    };
+    let mut bind = new_map();
+    bind.insert(
+        BindingSlot(0),
+        qref(0, vec![NavStep::NestedResult(OpSlot(1)), nav_index(0)]),
+    );
+    let consumer = shamir_query_types::batch::SubBatchOp {
+        batch: batch_req(61, false, vec![(0, entry(read_in("main")))]),
+        bind,
+    };
+    let outer = batch_req(
+        9,
+        false,
+        vec![
+            (0, entry(BatchOp::Batch(reads))),
+            (1, entry_after(BatchOp::Batch(consumer), &[0])),
+        ],
+    );
+
+    let resp = execute_batch(&outer, &resolver, None, None, Actor::System, "test")
+        .await
+        .expect("the row's keys are named by the second repository");
+    assert_eq!(sub_batch_map(result(&resp, 1)).len(), 1);
 }

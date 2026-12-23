@@ -469,7 +469,7 @@ impl FilterNode {
                                         let column = resolve_query_ref_column(
                                             qr,
                                             &reference.steps,
-                                            ctx.ref_interner(&reference.op),
+                                            ctx.ref_names(&reference.op),
                                         );
                                         return Some(Arc::new(column.into_iter().collect()));
                                     }

@@ -20,15 +20,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed (regression of the numeric field ids): a user given only some tables of
   a repository, without `r` on the repository, could neither read nor write them
   through any client. The dictionary dump now gives such a user the names held
-  by the records of the tables it may read (found by scanning them), and a user
-  who may write one of those tables may register field names. With `r` on the
-  repository, registration still needs `w` on it.
+  by the records of the tables it may read (each table is scanned once, then
+  its names are kept as it is written). A user who may write a table may
+  register field names, whatever the repository grants.
 - A user with `r` on a repository sees the field names of all its tables, closed
   ones included (documented, not changed).
 - Fixed: a `$query` value in `bind`, `for_each` and `when` was resolved without
   the repository's dictionary: a whole row or nested document could not be
   bound, and a loop over whole rows ran zero times. Every reference now uses the
-  dictionary of the repository that produced the result, call parameters too.
+  dictionary of the repository that produced the result, call parameters,
+  SELECT expressions, aggregate inputs and sub-batches over several
+  repositories too.
 
 ### A reactive delivery reads its event again
 - Fixed (regression of the numeric field ids): the batch or call of a

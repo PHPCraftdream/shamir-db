@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_collections::TFxSet;
@@ -22,7 +23,7 @@ use crate::query::batch::executor_traits::{
     AdminExecutor, BatchResolver, CommitClaim, FunctionInvoker,
 };
 use crate::query::batch::{BatchError, BatchOp, CallInputs, QueryEntry};
-use crate::query::filter::FilterContext;
+use crate::query::filter::{FilterContext, Producers};
 use crate::query::read::QueryResult;
 use crate::query::shapes::ShapeKey;
 use crate::query::TableRef;
@@ -60,7 +61,7 @@ pub struct QueryRunner<'a> {
     /// The borrow is bounded by this runner's execution lifetime.
     pub scope: &'a ExecScope,
     /// Dictionaries of the repositories behind this op's `resolved_refs`.
-    pub producers: Option<&'a TMap<OpSlot, &'a Interner>>,
+    pub producers: Option<Arc<Producers>>,
     /// Canonical shape of the data op this runner executes, recorded once
     /// the table and interner are resolved. Never cleared: both call sites
     /// (`run` and `execute_plan`) construct one runner per op, so exactly one
@@ -257,7 +258,7 @@ impl<'a> QueryRunner<'a> {
                         self.params,
                         self.resolver.scalar_resolver(),
                     )
-                    .with_producers(self.producers);
+                    .with_producers(self.producers.clone());
                     inv.invoke_call(call_op, &self.actor, &inputs).await
                 }
                 None => Err(BatchError::QueryError {
@@ -397,7 +398,7 @@ impl<'a> QueryRunner<'a> {
             .with_max_accumulator_bytes(self.scope.limits().max_result_size)
             .with_scalars(self.resolver.scalar_resolver())
             .with_params(self.params)
-            .with_producers(self.producers);
+            .with_producers(self.producers.clone());
         if let (BatchOp::Read(_), Some(tx)) = (&entry.op, self.tx.as_deref()) {
             if !tx.implicit && !tx.interner_overlay.is_empty() {
                 ctx = ctx.with_read_overlay(&tx.interner_overlay);

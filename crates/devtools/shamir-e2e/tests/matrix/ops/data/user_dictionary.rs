@@ -1,6 +1,6 @@
 //! The dictionary operations of a user without superuser rights, against a live
-//! server: the engine's `Read`/`Write` check on the repository is the authority.
-//! The database and the table are opened, so only the repository decides.
+//! server: reading the whole dictionary takes `Read` on the repository;
+//! registering names takes `Write` on the repository or on one of its tables.
 
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
@@ -125,6 +125,13 @@ async fn chmod(admin: &Client, repo: &str, mode: u16) {
         .expect("chmod repository");
 }
 
+async fn chmod_items(admin: &Client, mode: u16) {
+    admin
+        .chmod(DB, ddl::res::table(DB, "main", "items"), mode)
+        .await
+        .expect("chmod table");
+}
+
 /// An ordinary user, logged in while both repositories are closed to it.
 async fn setup(matrix: &Matrix) -> (Client, Client) {
     let admin = Client::connect(options(matrix.tcp))
@@ -149,7 +156,7 @@ async fn setup(matrix: &Matrix) -> (Client, Client) {
     chmod(&admin, "hidden", 0o700).await;
     for (resource, mode) in [
         (ddl::res::database(DB), 0o755),
-        (ddl::res::table(DB, "main", "items"), 0o777),
+        (ddl::res::table(DB, "main", "items"), 0o755),
     ] {
         admin
             .chmod(DB, resource, mode)
@@ -186,7 +193,8 @@ async fn an_ordinary_user_uses_the_dictionaries_its_rights_allow() {
         assert_denied(refused);
     }
 
-    // A later read grant: the client dumps and reads by name; no new names.
+    // A later read grant: the client dumps and reads by name; no new names
+    // while neither the repository nor the table grants `w`.
     chmod(&admin, "main", 0o755).await;
     assert!(has_field(
         &rows(&user).await.expect("read after grant"),
@@ -197,8 +205,9 @@ async fn an_ordinary_user_uses_the_dictionaries_its_rights_allow() {
         assert_denied(refused);
     }
 
-    // A write grant: a new field name is written and read back.
-    chmod(&admin, "main", 0o777).await;
+    // A write grant on the table alone: a new field name is written and read
+    // back, though the repository still grants no `w`.
+    chmod_items(&admin, 0o777).await;
     write_row(&user, "main", "items", "colour")
         .await
         .expect("write a new field");
