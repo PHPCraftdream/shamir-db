@@ -620,7 +620,8 @@ async fn a_table_reader_declares_the_dictionary_as_well() {
     let handler = build_handler().await;
     let (_, scope) = repo_scope(handler.db(), "main", &[]).await;
     for (path, mode) in [
-        (ResourcePath::database("app"), 0o711),
+        // A batch needs `Read` on its database as well.
+        (ResourcePath::database("app"), 0o715),
         (ResourcePath::store("app", "main"), 0o711),
         (ResourcePath::table("app", "main", "items"), 0o704),
     ] {

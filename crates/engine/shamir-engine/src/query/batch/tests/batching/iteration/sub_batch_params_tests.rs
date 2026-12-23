@@ -482,7 +482,8 @@ async fn bind_takes_a_row_of_a_sub_batch_spanning_repositories() {
     };
     let mut insert = insert_row_op("users", &[(title, RowVal::Str("t".to_string()))]);
     insert.insert_into.repo = "b".to_string();
-    let seed = batch_req(0, false, vec![(0, entry_silent(BatchOp::Insert(insert)))]);
+    let mut seed = batch_req(0, false, vec![(0, entry_silent(BatchOp::Insert(insert)))]);
+    seed.scopes[0].repo = "b".to_string();
     execute_batch(&seed, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
