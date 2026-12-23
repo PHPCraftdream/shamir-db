@@ -20,8 +20,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: a follower stopped for good when the changes it pulled in one step
   took more than about 4 MiB, or when one transaction had more than about 4000
   operations. The batch is now cut by size as well, and a single transaction is
-  applied whole. A replica already stopped by the size continues after the
-  upgrade; it needs no reseed.
+  applied whole. A replica already stopped by the size needs no reseed:
+  after the upgrade, resume its subscription if it is `reopen_required`.
 
 ### An unsigned integer above the signed range stays a number
 - Fixed: an update or an upsert stored a value above `i64::MAX` as text, while
