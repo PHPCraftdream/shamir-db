@@ -245,22 +245,27 @@ fn qv_sort_permutation(
         }
     }
 
+    let items = match ids {
+        Some(_) => deciding_items(&order_by.items),
+        None => &order_by.items[..],
+    };
+
     // Phase 1: pre-resolve canonical sort keys per record.
     let keys: Vec<QvPreResolvedKeys> = records
         .iter()
         .enumerate()
         .map(|(at, r)| {
             let row = stored.and_then(|stored| stored.get(at));
-            resolve_qv_order_keys(r, &order_by.items, interner, overlay, slot_keys, row)
+            resolve_qv_order_keys(r, items, interner, overlay, slot_keys, row)
         })
         .collect();
 
     // Phase 2: sort index array by pre-resolved keys.
     let mut idx: Vec<usize> = (0..records.len()).collect();
     idx.sort_by(|&a, &b| {
-        compare_qv_preresolved(&keys[a], &keys[b], &order_by.items).then_with(|| {
+        compare_qv_preresolved(&keys[a], &keys[b], items).then_with(|| {
             ids.map_or(std::cmp::Ordering::Equal, |ids| {
-                compare_tied_ids(&ids[a], &ids[b], &order_by.items)
+                compare_tied_ids(&ids[a], &ids[b], items)
             })
         })
     });
@@ -460,7 +465,7 @@ impl<'ob> TopKHeap<'ob> {
         let k = skip.saturating_add(take);
         Self {
             heap: BinaryHeap::with_capacity(k.min(PREALLOC_CAP)),
-            items: &order_by.items[..],
+            items: deciding_items(&order_by.items),
             interner,
             overlay,
             slot_keys,
@@ -757,6 +762,15 @@ fn compare_qv_preresolved(
         }
     }
     std::cmp::Ordering::Equal
+}
+
+/// The items that decide an order: none after the record id, which has no
+/// ties. The id itself is then the tie-break of the last one.
+fn deciding_items(items: &[OrderByItem]) -> &[OrderByItem] {
+    let identity = items
+        .iter()
+        .position(|item| matches!(item.field, FieldTarget::RecordIdentity));
+    &items[..identity.map_or(items.len(), |at| at + 1)]
 }
 
 /// Order of two rows with equal sort keys: by record id, in the direction of

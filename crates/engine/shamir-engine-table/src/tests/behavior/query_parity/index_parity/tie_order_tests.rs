@@ -7,7 +7,7 @@ use super::index_parity_tests::{names, read, table};
 use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_query_types::read::{At, OrderBy, Pagination, ReadQuery, Temporal};
+use shamir_query_types::read::{At, FieldTarget, OrderBy, Pagination, ReadQuery, Temporal};
 use shamir_query_types::write::DVal;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -87,13 +87,22 @@ async fn fixture() -> Fixture {
 }
 
 async fn page(f: &Fixture, path: Path, desc: bool, pagination: Pagination) -> Vec<String> {
-    let interner = f.tbl.interner().get().await.unwrap();
-    let n = field_target(interner, "n");
+    let n = field_target(f.tbl.interner().get().await.unwrap(), "n");
     let order = if desc {
         OrderBy::desc(n)
     } else {
         OrderBy::asc(n)
     };
+    page_ordered(f, path, order, pagination).await
+}
+
+async fn page_ordered(
+    f: &Fixture,
+    path: Path,
+    order: OrderBy,
+    pagination: Pagination,
+) -> Vec<String> {
+    let interner = f.tbl.interner().get().await.unwrap();
     let mut query = ReadQuery::new("data")
         .order_by(order)
         .pagination(pagination);
@@ -197,6 +206,43 @@ async fn a_large_integer_is_not_rounded_to_a_float() {
         ));
         if index == "sorted" {
             assert_eq!(names(&read(&tbl, &after).await), ["big"]);
+        }
+    }
+}
+
+/// Nothing sorts after the record id, whatever items follow it.
+#[tokio::test]
+async fn items_after_the_record_id_decide_nothing() {
+    let f = fixture().await;
+    let n = field_target(f.tbl.interner().get().await.unwrap(), "n");
+    let mut ids: Vec<(RecordId, &str)> = f.rows.iter().map(|(name, id, _)| (*id, *name)).collect();
+    ids.sort_unstable();
+    for desc in [false, true] {
+        let mut order = if desc {
+            OrderBy::desc(FieldTarget::RecordIdentity)
+        } else {
+            OrderBy::asc(FieldTarget::RecordIdentity)
+        };
+        order.items.extend(OrderBy::desc(n.clone()).items);
+        let mut want: Vec<String> = ids.iter().map(|(_, name)| name.to_string()).collect();
+        if desc {
+            want.reverse();
+        }
+        for pagination in [
+            Pagination::None,
+            Pagination::LimitOffset {
+                limit: Some(4),
+                offset: 0,
+            },
+        ] {
+            let taken = match pagination {
+                Pagination::None => want.len(),
+                _ => 4,
+            };
+            for path in PATHS {
+                let got = page_ordered(&f, path, order.clone(), pagination.clone()).await;
+                assert_eq!(got, want[..taken], "{path:?}, desc {desc}");
+            }
         }
     }
 }

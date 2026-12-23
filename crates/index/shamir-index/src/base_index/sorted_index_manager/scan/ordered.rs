@@ -338,6 +338,43 @@ impl SortedIndexManager {
         self.walk(name_interned, k, position).await
     }
 
+    /// The record a scan's `min` (`forward`) or `max` keeps: the first one with
+    /// the extreme non-null value, equal values by ascending record id.
+    pub async fn lookup_extreme(
+        &self,
+        name_interned: u64,
+        forward: bool,
+    ) -> DbResult<Option<RecordId>> {
+        // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
+        let Some(_guard) = self.reader_gate.enter() else {
+            return Err(drain_error(name_interned));
+        };
+        let value_start = self.entry_prefix(name_interned).len();
+        let from_end = Position {
+            value_start,
+            forward,
+            seek: None,
+            after_id: None,
+            after_key: None,
+            skip_null: true,
+        };
+        let (ids, last_key) = self.walk(name_interned, 1, from_end).await?;
+        let Some(key) = last_key.filter(|_| !forward) else {
+            return Ok(ids.first().copied());
+        };
+        // Back to the first record of the greatest value; no id is all zeros.
+        let from_value = Position {
+            value_start,
+            forward: true,
+            seek: Some(key_value_slice(key.as_ref(), value_start)),
+            after_id: Some(&RecordId([0; 16])),
+            after_key: None,
+            skip_null: true,
+        };
+        let (first, _) = self.walk(name_interned, 1, from_value).await?;
+        Ok(first.first().or(ids.first()).copied())
+    }
+
     /// Which families the index holds: null, boolean, number, text, bytes.
     pub async fn families(&self, name_interned: u64) -> DbResult<[bool; 5]> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.

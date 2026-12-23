@@ -273,9 +273,19 @@ async fn min_and_max_do_not_depend_on_an_index() {
     null_first.extend(numbers());
     let mut null_last = numbers();
     null_last.push(("null", InnerValue::Null));
+    // The first of two equal extremes answers, of whichever type.
+    let int_first = vec![
+        ("i-1", InnerValue::Int(-1)),
+        ("f-1", InnerValue::F64(-1.0)),
+        ("i10", InnerValue::Int(10)),
+        ("f10", InnerValue::F64(10.0)),
+    ];
+    let float_first: Vec<_> = int_first.iter().rev().cloned().collect();
     for (rows, absent) in [
         (numbers(), false),
         (numbers(), true),
+        (int_first, false),
+        (float_first, false),
         (floats, false),
         (null_first, false),
         (null_last, true),

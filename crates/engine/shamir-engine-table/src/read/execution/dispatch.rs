@@ -861,10 +861,8 @@ impl TableManager {
         if bytes || comparable.iter().filter(|held| **held).count() != 1 {
             return Ok(None);
         }
-        let (ids, _cursor) = self
-            .sorted_indexes()
-            .lookup_page_in_scan_order(index_name, None, None, None, 1, forward)
-            .await?;
-        Ok(ids.first().copied())
+        self.sorted_indexes()
+            .lookup_extreme(index_name, forward)
+            .await
     }
 }
