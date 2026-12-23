@@ -15,6 +15,8 @@ const COMMIT_QUIESCE_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl ShamirDb {
     /// Drain all repositories, retaining every failure in the compatibility error.
+    /// The caller stops its own writes first: one that runs during the flush
+    /// can report its repository unclean. Removal of dropped data is held off.
     pub async fn flush_all(&self) -> DbResult<()> {
         self.flush_all_with_quiesce_timeout(COMMIT_QUIESCE_TIMEOUT)
             .await
@@ -100,6 +102,8 @@ impl ShamirDb {
                 );
             }
         }
+        // Past the deadline the flush still runs and reports what it finds.
+        let _paused = tokio::time::timeout_at(deadline, self.reclaimer.pause()).await;
         let remaining = deadline.saturating_duration_since(Instant::now());
         let started = Instant::now();
         let result = self

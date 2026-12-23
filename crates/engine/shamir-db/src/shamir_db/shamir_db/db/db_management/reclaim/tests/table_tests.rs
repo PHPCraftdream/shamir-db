@@ -258,3 +258,40 @@ async fn a_create_cut_off_after_the_table_row_keeps_its_retention() {
     let stored = table.retention_config().await.unwrap();
     assert_eq!(stored.and_then(|policy| policy.max_count), Some(3));
 }
+
+async fn listed_count(backing: &BoxRepo, stores: &[String]) -> usize {
+    let listed = backing.stores_list().await.unwrap();
+    stores.iter().filter(|store| listed.contains(store)).count()
+}
+
+/// A removal writes the system store when it ends: a flush waits for it
+/// instead of certifying that store under the write.
+#[tokio::test]
+async fn flush_all_waits_for_a_running_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = database_with_table(temp.path()).await;
+    write_row(&db, "main", "items").await;
+    let repo = db.get_db("app").unwrap().get_repo("main").unwrap();
+    let stores = repo.table_stores("items");
+    let backing = repo.seed_backing_repo();
+    let reader = repo.get_table("items").await.unwrap();
+    assert!(db.drop_table("app", "main", "items").await.unwrap());
+    let before = listed_count(&backing, &stores).await;
+    let list = db.reclaimer.hold_list().await;
+    drop(reader);
+    // The first store is gone, its entry cannot be struck: the removal runs.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while listed_count(&backing, &stores).await == before {
+        assert!(tokio::time::Instant::now() < deadline, "no removal ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut flush = Box::pin(db.flush_all_waiting());
+    tokio::select! {
+        done = &mut flush => panic!("flushed past a running removal: {done:?}"),
+        () = db.reclaimer.flush_waiting() => {}
+    }
+    drop(list);
+
+    flush.await.unwrap();
+}
