@@ -8,8 +8,9 @@ use crate::types::common::TMap;
 use crate::types::value::QueryValue;
 use shamir_engine::index2::kind::IndexKind;
 use shamir_query_types::read::receipts::{
-    BindingDestination, ListPublicationsReceipt, ListSubscriptionsReceipt, PublicationCatalogueRow,
-    PublicationScope, SeedIdentityRow, SeedReceiptRow, SubscriptionCatalogueRow, TypedReplyDto,
+    is_admin_reply, BindingDestination, ListPublicationsReceipt, ListSubscriptionsReceipt,
+    PublicationCatalogueRow, PublicationScope, SeedIdentityRow, SeedReceiptRow,
+    SubscriptionCatalogueRow, TypedReplyDto,
 };
 use shamir_query_types::write::DVal;
 use shamir_types::codecs::basic::to_query_value;
@@ -55,6 +56,11 @@ fn admin_payload_dval(value: &QueryValue, path: &str) -> Result<DVal, BatchError
 fn admin_payload_record(data: QueryValue) -> Result<QueryRecord, BatchError> {
     match data {
         QueryValue::Map(entries) => {
+            debug_assert!(
+                is_admin_reply(&entries.keys().map(String::as_str).collect::<Vec<_>>()),
+                "admin reply {:?} is not in ADMIN_REPLY_MEMBERS",
+                entries.keys().collect::<Vec<_>>()
+            );
             let mut values = Vec::with_capacity(entries.len());
             for (key, value) in entries.iter() {
                 values.push(admin_payload_dval(value, key)?);

@@ -8,7 +8,7 @@
 import { lowerDbRequest } from '../../wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { BridgeDictionary } from '../../wire-dict/adapters/impl/c4d/bridge/lower-schema.js';
 import { decodeSubscriptionData } from '../../wire-dict/adapters/impl/c4k/subscription/data.js';
-import type { DictionaryCache } from '../dictionary-cache.js';
+import { DictionaryFieldError, type DictionaryCache } from '../dictionary-cache.js';
 import { dbFaultDetail, ShamirDbError, type FieldFault } from '../../errors.js';
 import { collectReposDeep, type DictionaryTransport } from '../dictionary-execute.js';
 import { ReplyNamer } from './name-reply.js';
@@ -66,6 +66,27 @@ function isFenced(op: unknown): boolean {
 function fencedRepo(req: Rec): string | undefined {
   if (req['op'] === 'get_record') return String(req['repo']);
   return req['op'] === 'create_cursor' && isRec(req['query']) ? planRead(req['query']).repo : undefined;
+}
+
+/** Members of a `SubscribeOp`; the rest of a batch entry is not subscribed. */
+const SUBSCRIBE_MEMBERS = new Set(['subscribe', 'deliver', 'initial', 'from_version', 'incarnations']);
+
+/**
+ * A subscription is compiled once and lives on: a name no record has yet,
+ * lowered to match nothing, would match nothing for good.
+ */
+function refuseAbsentSubscriptions(db: string, plan: BatchPlan, absent: AbsentNames): void {
+  for (const alias of plan.values()) {
+    if (alias.body) refuseAbsentSubscriptions(db, alias.body, absent);
+    if (alias.op !== 'subscribe') continue;
+    const op = Object.fromEntries(Object.entries(alias.request).filter(([key]) => SUBSCRIBE_MEMBERS.has(key)));
+    for (const [repo, names] of wantedNames({ op: 'execute', db, batch: { id: 1, queries: { s: op } } })) {
+      const name = [...names].find((wanted) => absent.get(repo)?.has(wanted));
+      if (name === undefined) continue;
+      throw new DictionaryFieldError(name, `field '${name}' cannot be used in a subscription: no record has it `
+        + 'yet (write one record with it first, or subscribe as an account that may write)');
+    }
+  }
 }
 
 /** Repos whose data a batch reads or subscribes to; none of a fenced request. */
@@ -439,7 +460,10 @@ export class NumericSession {
     // `send` lowers synchronously: what is cached now is what it declares.
     const dispatch = (absent: AbsentNames) => {
       pins ??= this.declared(record, db);
-      if (plan !== undefined) slots = this.slots(record, db);
+      if (plan !== undefined) {
+        if (absent.size > 0) refuseAbsentSubscriptions(db, plan, absent);
+        slots = this.slots(record, db);
+      }
       return send(record, absent);
     };
     const sent = pending.length === 0

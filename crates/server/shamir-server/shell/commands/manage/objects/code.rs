@@ -24,18 +24,6 @@ use crate::shell::output::{self, ShellError};
 /// The first bytes of a WASM module.
 const WASM_MAGIC: &[u8] = b"\0asm";
 
-/// The positional reply of a module check.
-const CHECK_FIELDS: &[&str] = &[
-    "ok",
-    "size",
-    "abi",
-    "origin",
-    "hash",
-    "functions",
-    "imports",
-    "exports",
-];
-
 #[derive(clap::Subcommand)]
 pub(in crate::shell) enum FunctionCli {
     /// List functions, optionally restricted to a folder.
@@ -348,7 +336,7 @@ impl FunctionCli {
                 "CheckFunction",
                 Guard::Read,
                 check_op(&file, lang, optimize)?,
-                Reply::Fields(CHECK_FIELDS),
+                Reply::Fields("check_function"),
             ),
             Self::Describe { name } => code_plan(
                 id,
@@ -404,7 +392,7 @@ impl FunctionCli {
                 "AlterFunction",
                 Guard::Change { yes },
                 ddl::alter_function(name, optimize),
-                Reply::Fields(&["altered_function", "optimize"]),
+                Reply::Fields("alter_function"),
             ),
             Self::Folders => code_plan(id, "List", Guard::Read, CodeWork::Folders),
             Self::FolderCreate { path, yes } => Plan::admin(
@@ -531,7 +519,7 @@ impl ValidatorCli {
                 "CheckFunction",
                 Guard::Read,
                 check_op(&file, lang, optimize)?,
-                Reply::Fields(CHECK_FIELDS),
+                Reply::Fields("check_function"),
             ),
             Self::Drop {
                 name,

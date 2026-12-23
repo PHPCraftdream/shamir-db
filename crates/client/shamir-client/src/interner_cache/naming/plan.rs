@@ -6,7 +6,7 @@ use std::sync::Arc;
 use shamir_collections::{TFxMap, TFxSet, TMap};
 use shamir_query_types::batch::{BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::read::{
-    AggregateField, FieldTarget, IdPath, OpSlot, ReadQuery, SelectItem,
+    admin_reply_key, AggregateField, FieldTarget, IdPath, OpSlot, ReadQuery, SelectItem,
 };
 use shamir_query_types::subscribe::DeliverMode;
 
@@ -80,7 +80,9 @@ pub(crate) enum SlotPlan {
     Batch(NamePlan),
     ForEach(NamePlan),
     Subscribe(Arc<SubscribePlan>),
-    /// Admin and other replies that carry no field ids.
+    /// A positional admin reply, named by its [`admin_reply_key`].
+    Admin(&'static str),
+    /// Other replies that carry no field ids.
     Opaque,
 }
 
@@ -112,7 +114,7 @@ impl SlotPlan {
                     reactive.collect_repos(out);
                 }
             }
-            SlotPlan::Opaque => {}
+            SlotPlan::Admin(_) | SlotPlan::Opaque => {}
         }
     }
 }
@@ -252,7 +254,7 @@ impl NamePlan {
                         reactive,
                     }))
                 }
-                _ => SlotPlan::Opaque,
+                op => admin_reply_key(op).map_or(SlotPlan::Opaque, SlotPlan::Admin),
             };
             plan.slots.insert(slot.0, slot_plan);
         }

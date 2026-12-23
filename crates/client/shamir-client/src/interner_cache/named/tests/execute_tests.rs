@@ -1,16 +1,17 @@
 //! The one-call path: registration before lowering, reads that may not
 //! register, retries after a stale dictionary.
 
-use shamir_query_builder::batch::{Batch, Handle};
+use shamir_query_builder::batch::{Batch, Handle, SourceBuilder, Subscribe};
 use shamir_query_builder::ddl;
 use shamir_query_builder::dict::LocalFieldDictionary;
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::response::BatchResponseExt;
 use shamir_query_builder::write::{doc, insert, Insert};
-use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::batch::{BatchOp, SubBatchOp};
+use shamir_query_types::read::{FieldId, QueryRecord};
 use shamir_query_types::wire::WireFaultCode;
+use shamir_query_types::write::DVal;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -217,5 +218,83 @@ async fn a_cursor_with_a_stale_fence_reopens_with_the_live_one() {
     assert_eq!(
         fake.lock().expect("fake state").log,
         ["dump", "cursor", "dump", "cursor"]
+    );
+}
+
+fn watch_filtered(batch: &mut Batch, names: &NameScopes) -> Result<Handle, NamedBuildError> {
+    let status = filter::eq(names.repo("main").as_ref(), "status", "paid")?;
+    let source = SourceBuilder::table("users").filter(status).build();
+    Ok(batch.subscribe("watch", Subscribe::source(source).build()))
+}
+
+fn watch_delivered(batch: &mut Batch, names: &NameScopes) -> Result<Handle, NamedBuildError> {
+    let mut body = Batch::new();
+    let query = Query::from("users")
+        .with_scope(names.repo("main"))
+        .where_eq("status", "paid");
+    body.try_query("read", query)?;
+    let sub = SubBatchOp {
+        batch: body.try_into_request()?,
+        bind: shamir_collections::new_map(),
+    };
+    let watch = Subscribe::table("users").deliver_batch(sub);
+    Ok(batch.subscribe("watch", watch.build()))
+}
+
+#[tokio::test]
+async fn a_subscription_on_a_never_written_field_is_refused_before_it_is_sent() {
+    let mut fake = Fake::new(&["name"]);
+    fake.read_only = true;
+    let (client, fake) = connect(fake);
+
+    let errors = [
+        client
+            .execute_named("db", filtered)
+            .await
+            .expect_err("filter"),
+        client
+            .execute_named("db", delivered)
+            .await
+            .expect_err("delivery"),
+    ];
+
+    for error in errors {
+        assert!(
+            matches!(&error, ClientError::Db { code, message, .. }
+                if code == "unknown_field" && message.contains("\"status\"")),
+            "{error}"
+        );
+    }
+    assert!(!fake.lock().expect("fake state").log.contains(&"batch"));
+}
+
+#[tokio::test]
+async fn admin_replies_come_back_with_their_member_names() {
+    let fake = Fake::new(&[]).on_batch(|_, _| {
+        let text = |value: &str| DVal::String(value.to_owned());
+        let values = vec![text("t"), text("main"), DVal::Bool(true), DVal::Bool(false)];
+        rows(vec![(
+            0,
+            vec![QueryRecord::Result(DVal::Array(values), None)],
+        )])
+    });
+    let (client, _fake) = connect(fake);
+
+    let reply = client
+        .execute_named("db", |batch, _| {
+            Ok(batch.create_table("create", ddl::create_table("t")))
+        })
+        .await
+        .expect("admin batch");
+
+    let found: Vec<QueryValue> = reply.response.rows_as(&reply.handles).expect("rows");
+    assert_eq!(
+        found,
+        vec![mpack!({
+            "created_table": "t",
+            "repo": "main",
+            "created": true,
+            "existed": false,
+        })]
     );
 }

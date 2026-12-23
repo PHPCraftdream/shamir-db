@@ -631,6 +631,17 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 
 ## 4. Subscriptions
 
+- **A subscription cannot name a field no record has yet, unless the account
+  may write.** A subscription is compiled once, so the clients refuse it with
+  `unknown_field` (naming the field) instead of subscribing to something that
+  would never match; this covers source filters and every name in a `deliver`
+  body, a resumed or repeated subscription included. Write one record with the
+  field first, or subscribe as an account that may write (it registers the
+  name). The server refuses the reserved absent ids (2^63 and above) with
+  `unknown_field_id`. One-time reads of such a field keep matching nothing.
+  Sources: `crates/client/shamir-client/src/interner_cache/named/execute.rs`,
+  `crates/client/shamir-client-ts/src/core/support/dictionary/numeric/session.ts`,
+  `crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_prevalidate.rs`.
 - **Best-effort delivery; a supported subset of filter shapes only.**
   Subscription filters only support
   `Eq, Ne, Gt, Gte, Lt, Lte, In, NotIn, IsNull, IsNotNull, Exists,

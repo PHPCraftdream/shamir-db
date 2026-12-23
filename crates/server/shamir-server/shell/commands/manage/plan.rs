@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use shamir_client::is_long_operation;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
+use shamir_query_types::read::{admin_reply_members, OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::write::DVal;
 use zeroize::Zeroizing;
 
@@ -94,8 +94,8 @@ impl Plan {
 pub(in crate::shell) enum Reply {
     /// `{"ok": true}`.
     Ack,
-    /// The server's positional echo under these names.
-    Fields(&'static [&'static str]),
+    /// The server's positional echo, named by the reply table of this key.
+    Fields(&'static str),
 }
 
 pub(in crate::shell) enum Work {
@@ -229,11 +229,9 @@ pub(super) fn project(reply: Reply, result: &QueryResult) -> Result<Value, Shell
         Reply::Ack => {
             out.insert("ok".into(), Value::Bool(true));
         }
-        Reply::Fields(names) => {
+        Reply::Fields(key) => {
             let values = echo(result)?;
-            if values.len() != names.len() {
-                return Err(ShellError::Server);
-            }
+            let names = admin_reply_members(key, values.len()).ok_or(ShellError::Server)?;
             for (name, value) in names.iter().zip(values) {
                 out.insert((*name).to_owned(), output::dval_value(value)?);
             }

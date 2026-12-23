@@ -313,6 +313,15 @@ After successful preflight and batch execution, activation rechecks source avail
 | `unknown_table`                            | Any source is absent, closed, or unreadable to the actor.                                                |
 | `multi_repo_subscriptions_not_supported`   | All sources are available, but distinct `table.repo` values across `subscribe[]` have cardinality > 1.  |
 | `subscription_filter_unsupported_operator` | The filter on any source contains a variant not in the supported list below.                             |
+| `unknown_field_id`                         | A source filter or the `deliver` body uses a reserved absent field id (2^63 and above).                  |
+
+**A field no record has yet.** A subscription is compiled once and lives on, so
+it needs the field's real id. An account that may write registers the name when
+it subscribes. An account that may not is refused by the client (`unknown_field`,
+naming the field): write one record with the field first, or subscribe as an
+account that may write. A client that lowers names itself must not send a
+placeholder id in a subscription; ids from 2^63 up are never issued and the
+server refuses them.
 
 **Supported filter variants** (others → rejected):
 

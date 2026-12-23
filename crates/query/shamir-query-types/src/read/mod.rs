@@ -15,6 +15,7 @@ pub use clause::order_by;
 pub use clause::temporal;
 pub use core::field_path::{
     BindingSlot, FieldId, FieldTarget, IdPath, LabelSlot, OpSlot, OutputSlot, ScopeTable,
+    RESERVED_ABSENT_FIELD_ID_FLOOR,
 };
 pub use core::query_record;
 pub use core::query_ref::{NavStep, RefStep};
@@ -32,7 +33,9 @@ pub use query_record::QueryRecord;
 pub use query_result::{CorruptRecordRef, ExplainPlan, PlanType, QueryResult, QueryStats};
 pub use read_query::ReadQuery;
 pub use receipts::{
-    ReplyTypeId, TypedReplyDto, VisibilityDependencyCode, VisibilityDependencyPending,
+    admin_reply_key, admin_reply_members, is_admin_reply, ReplyTypeId, TypedReplyDto,
+    VisibilityDependencyCode, VisibilityDependencyPending, ADMIN_REPLY_MEMBERS,
+    JOURNAL_HOLD_MEMBERS,
 };
 pub use select::{Select, SelectItem};
 pub use select_expr::{SelectExpr, SelectExprValue};
