@@ -6,6 +6,7 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 
 use super::event::{JournalEvent, JournalEventKind};
+use super::step::split_carried;
 use super::DatabaseIdentity;
 use crate::{DbError, DbResult};
 
@@ -213,7 +214,8 @@ pub(super) fn validate_history(
                     ));
                 }
                 state.pending = Some(expected_index);
-                state.intents.push(event.evidence.clone());
+                let (_, pre_state) = split_carried(event.evidence.as_deref());
+                state.intents.push(pre_state.map(str::to_owned));
                 state.status = event.kind;
                 state.status_event = event.clone();
             }

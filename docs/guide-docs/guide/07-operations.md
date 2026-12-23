@@ -3424,6 +3424,11 @@ refused step is proven to have changed nothing, the run ends:
   operation is judged from its start, so a create of what exists is refused.
   `apply_next` sends the corrected set as usual. A response lost after a refusal
   resolves as `ReadyToApply`, and applying the unchanged body is refused again.
+* A corrected run that is stopped while it records the applied operations is
+  resumed like any other: apply the same body again. The applied operations are
+  not run a second time. This also resumes a database that an earlier server
+  left in `schema_migration_in_doubt` at such a stop; an object such a server
+  created a second time stays and has to be removed by hand.
 
 "Changed nothing" means that what the step may write reads the same before and
 after it: for a table, index or schema-rule step, the tables and indexes it names
