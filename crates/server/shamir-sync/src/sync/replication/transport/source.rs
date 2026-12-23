@@ -85,6 +85,12 @@ pub trait ReplSource: Send + Sync {
         let _ = claim;
         self.pull(db, repo, from_version, limit, wait_ms).await
     }
+
+    /// How many sessions with the leader this source has given up. The loop
+    /// asks for a new Hello before it pulls over the next one.
+    fn sessions_lost(&self) -> u64 {
+        0
+    }
 }
 
 /// Helper: extract `leader_epoch` from any [`ReplResponse`] variant.

@@ -23,6 +23,9 @@
 //! is momentarily unreachable at reconcile time does not stall boot (the
 //! connect error surfaces as a transient [`ReplError::Transport`] the loop
 //! retries with backoff).
+//!
+//! A session that fails a request is given up: the next request opens a new
+//! one, checks the pin again, and the loop sends a Hello before it pulls.
 
 #[cfg(test)]
 #[path = "../tests/recovery_gap/pin_tests.rs"]
@@ -33,11 +36,12 @@ mod pin_tests;
 mod codec_tests;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use scc::hash_map::Entry;
-use shamir_client::{Client, ConnectOptions};
+use shamir_client::{Client, ClientError, ConnectOptions, IdentityFailure};
 use shamir_collections::THasher;
 use shamir_query_types::wire::repl::ReplResponse;
 use tokio::sync::Mutex;
@@ -115,8 +119,19 @@ fn check_pin(addr: SocketAddr, observed: [u8; 32], expected: &[[u8; 32]]) -> Res
 }
 
 impl PinPolicy {
-    /// All handshake checks have succeeded and no replication data has been sent;
-    /// this post-handshake comparison is equivalent to the in-handshake pin check.
+    /// The keys the handshake may accept: configured, else learned earlier.
+    fn expected(&self, addr: SocketAddr) -> Vec<[u8; 32]> {
+        match self.configured.0.get(&addr) {
+            Some(pins) => pins.clone(),
+            None => self
+                .learned
+                .read_sync(&addr, |_, pin| *pin)
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Enrolls the key of a first contact; the handshake itself checks a known one.
     fn check(&self, addr: SocketAddr, observed: [u8; 32]) -> Result<(), ReplError> {
         if let Some(expected) = self.configured.0.get(&addr) {
             return check_pin(addr, observed, expected);
@@ -134,8 +149,8 @@ impl PinPolicy {
     }
 }
 
-/// A [`ReplSource`] that connects to its upstream on first use and caches the
-/// connected [`WireReplSource`] for subsequent calls.
+/// A [`ReplSource`] that connects to its upstream on first use and keeps the
+/// connected [`WireReplSource`] until a request over it fails.
 ///
 /// One source (and one client connection) serves every pull target of its
 /// subscription. Connection state lives behind a `tokio::sync::Mutex`
@@ -147,6 +162,7 @@ struct LazyWireSource {
     upstream: String,
     creds: ReplicatorCreds,
     inner: Mutex<Option<Arc<WireReplSource>>>,
+    lost: AtomicU64,
 }
 
 impl LazyWireSource {
@@ -155,18 +171,23 @@ impl LazyWireSource {
             upstream,
             creds,
             inner: Mutex::new(None),
+            lost: AtomicU64::new(0),
         }
     }
 
-    fn dial_options(creds: &ReplicatorCreds, addr: SocketAddr) -> ConnectOptions {
-        let opts = ConnectOptions {
+    fn dial_options(
+        creds: &ReplicatorCreds,
+        addr: SocketAddr,
+        pin: Option<[u8; 32]>,
+    ) -> ConnectOptions {
+        ConnectOptions {
             addr,
             server_name: creds.server_name.clone(),
             username: creds.user.clone(),
             password: Zeroizing::new(creds.password.reveal().as_bytes().to_vec()),
-            // Pin policy is enforced after all handshake checks, before replication requests.
-            accept_new_host: true,
-            trusted_pin: None,
+            // A known key is checked before the password is proven.
+            accept_new_host: pin.is_none(),
+            trusted_pin: pin,
             // Production inter-node replication traffic: bound both the
             // connect attempt and each pull round-trip so an unresponsive or
             // partitioned upstream surfaces as a transient `ReplError` (the
@@ -175,8 +196,33 @@ impl LazyWireSource {
             connect_timeout: Some(std::time::Duration::from_secs(10)),
             handshake_timeout: None,
             request_timeout: Some(std::time::Duration::from_secs(35)),
-        };
-        opts
+        }
+    }
+
+    /// One login under the pin policy. The client takes one pin, so another of
+    /// the expected keys costs a second dial.
+    async fn dial(&self, addr: SocketAddr) -> Result<Client, ReplError> {
+        let expected = self.creds.pins.expected(addr);
+        let mut pin = expected.first().copied();
+        loop {
+            let error = match Client::connect(Self::dial_options(&self.creds, addr, pin)).await {
+                Ok(client) => return Ok(client),
+                Err(error) => error,
+            };
+            if let ClientError::ServerIdentityChanged(change) = &error {
+                if let (IdentityFailure::PinMismatch, Some(presented)) =
+                    (change.reason, change.presented_pin)
+                {
+                    check_pin(addr, presented, &expected)?;
+                    if pin != Some(presented) {
+                        pin = Some(presented);
+                        continue;
+                    }
+                }
+            }
+            warn!(upstream = %self.upstream, error = %error, "supervisor: upstream connect failed");
+            return Err(ReplError::Transport(error.to_string()));
+        }
     }
 
     /// Return the connected inner source, establishing the session on first
@@ -189,12 +235,7 @@ impl LazyWireSource {
         }
         let addr = parse_upstream_addr(&self.upstream)
             .map_err(|e| ReplError::Transport(format!("upstream '{}': {e}", self.upstream)))?;
-        let client = Client::connect(Self::dial_options(&self.creds, addr))
-            .await
-            .map_err(|e| {
-                warn!(upstream = %self.upstream, error = %e, "supervisor: upstream connect failed");
-                ReplError::Transport(e.to_string())
-            })?;
+        let client = self.dial(addr).await?;
         self.creds.pins.check(addr, client.server_pub_key_pin())?;
         let src = Arc::new(WireReplSource::new(client));
         *guard = Some(src.clone());
@@ -202,10 +243,31 @@ impl LazyWireSource {
     }
 }
 
+impl LazyWireSource {
+    /// Gives up the session a request failed on, unless another pull target
+    /// has replaced it already.
+    async fn settle(
+        &self,
+        used: &Arc<WireReplSource>,
+        reply: Result<ReplResponse, ReplError>,
+    ) -> Result<ReplResponse, ReplError> {
+        if reply.is_err() {
+            let mut guard = self.inner.lock().await;
+            if guard.as_ref().is_some_and(|live| Arc::ptr_eq(live, used)) {
+                *guard = None;
+                self.lost.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        reply
+    }
+}
+
 #[async_trait]
 impl ReplSource for LazyWireSource {
     async fn hello(&self, node_id: &str) -> Result<ReplResponse, ReplError> {
-        self.connected().await?.hello(node_id).await
+        let session = self.connected().await?;
+        let reply = session.hello(node_id).await;
+        self.settle(&session, reply).await
     }
 
     async fn pull(
@@ -216,10 +278,9 @@ impl ReplSource for LazyWireSource {
         limit: u32,
         wait_ms: Option<u32>,
     ) -> Result<ReplResponse, ReplError> {
-        self.connected()
-            .await?
-            .pull(db, repo, from_version, limit, wait_ms)
-            .await
+        let session = self.connected().await?;
+        let reply = session.pull(db, repo, from_version, limit, wait_ms).await;
+        self.settle(&session, reply).await
     }
 
     async fn pull_as(
@@ -231,10 +292,15 @@ impl ReplSource for LazyWireSource {
         wait_ms: Option<u32>,
         claim: PullClaim<'_>,
     ) -> Result<ReplResponse, ReplError> {
-        self.connected()
-            .await?
+        let session = self.connected().await?;
+        let reply = session
             .pull_as(db, repo, from_version, limit, wait_ms, claim)
-            .await
+            .await;
+        self.settle(&session, reply).await
+    }
+
+    fn sessions_lost(&self) -> u64 {
+        self.lost.load(Ordering::Acquire)
     }
 }
 

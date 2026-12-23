@@ -707,7 +707,23 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   seeded anew. A source `RENAME` also gives the table a
   new incarnation, and rows that moved with it are not in the journal. See
   [`guide/08-interconnect.md`](guide/08-interconnect.md).
-- **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment. Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. During leader-key rotation, add the new pin alongside the old one during the 7-day overlap; otherwise the subscription stops with `upstream_key_mismatch`. Sources: `crates/server/shamir-server/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-server/src/sync/replication/transport/replication_config.rs`.
+- **What stops a follower, and what it retries.** Only a proven difference ends
+  a subscription: another leader lineage or history epoch, a schema digest that
+  differs from the seed's (seeded followers only), a regressed leader epoch, a
+  listing without identity, or a wrong leader key. A failed Hello (transport
+  error, any error reply, or a reply that does not list the repository) is
+  retried with back-off and reported in `status_message` after 10 attempts.
+  After a lost connection the follower opens a new session and sends a Hello
+  before it pulls. A leader leaves a repository it cannot describe out of the
+  Hello and still serves the others.
+- **The live schema digest covers every rule.** `default`, `auto_now`,
+  `auto_now_add`, `foreign_key`, `scalar` and `transform` rules still cannot be
+  exported into a seed, but no longer make the leader's Hello and Pull fail. The
+  digest of a schema without them is unchanged, so followers seeded earlier are
+  not affected. A rule of that kind added after a seed changes the digest, and
+  the seeded follower stops with `seed_wrong_schema` (state `resync_required`);
+  it could not be served at all before. Unseeded followers do not compare it.
+- **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment, and are checked before the password is proven (so is a learned one on reconnect). Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. During leader-key rotation, add the new pin alongside the old one during the 7-day overlap; otherwise the subscription stops with `upstream_key_mismatch`. Sources: `crates/server/shamir-server/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-server/src/sync/replication/transport/replication_config.rs`.
 - **Follower secondary indexes are unsupported and fail closed.** An event
   touching a table with any index (hash, unique, sorted, FTS, functional or
   vector) is rejected before any data or version is applied; the typed
