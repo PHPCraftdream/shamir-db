@@ -152,7 +152,7 @@ pub(crate) use exec::exec_scope;
 use exec::{batch_execute, batch_validate, execution_deadline, executor_traits, interactive_tx};
 pub use fk::reverse_fk_scan::build_reverse_fk_entries;
 use fk::{fk_actions, fk_on_update, fk_restrict};
-use runner::{param_subst, query_runner, result_size};
+use runner::{param_subst, producers, query_runner, result_size};
 // Only the executor (which actually drives a TableManager) lives here.
 // DTOs, the topological planner, and the `$query` reference parser are
 // all pure-data and live in `shamir-query-types::batch` — re-exported
@@ -165,8 +165,11 @@ pub use execution_deadline::ExecutionDeadline;
 pub use executor_traits::{
     AdminExecutor, BatchResolver, CommitClaim, FunctionInvoker, TableResolver,
 };
-pub use interactive_tx::{commit_interactive_tx, execute_in_open_tx, open_interactive_tx};
+pub use interactive_tx::{
+    commit_interactive_tx, execute_in_open_tx, open_interactive_tx, rollback_only_error,
+};
 pub use query_runner::QueryRunner;
+pub use runner::bound_value::CallInputs;
 pub use shamir_query_types::batch::{
     collect_required_access, BatchError, BatchLimits, BatchOp, BatchPlan, BatchPlanner,
     BatchRequest, BatchResponse, InternerDelta, QueryEntry, QueryPath, QueryReference,

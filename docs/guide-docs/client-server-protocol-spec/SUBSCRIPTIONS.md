@@ -87,7 +87,9 @@ not a durable replication channel. The following is the contract both sides MUST
 1. **Connection-bound lifetime.** Every subscription dies with the connection that
    carried its grant. On WS close — clean or abrupt — the server tears down every
    bridge on that connection. Clients MUST treat connection close as equivalent to
-   a `closed` push for every active subscription on that connection.
+   a `closed` push for every active subscription on that connection. The Rust
+   stream ends and names the cause in `termination()`; the TypeScript iteration
+   rejects with the connection error, while a close by the caller ends it.
 
 2. **No automatic resubscription.** Reference clients (TS / Rust) do **not** silently
    re-issue subscriptions on reconnect. A new connection starts with zero
@@ -245,18 +247,28 @@ require a superuser, and the audited operator actions `alter_repo` and
 `cancel_journal_hold` are refused for everyone (`unsupported_operation`), since
 a delivery writes no audit entry.
 
-For `batch` and `call`, the following bindings are injected into the bind map of the
-wrapper batch before execution, so the sub-batch / function can reference them:
+A `batch` or `call` delivery reads the change that caused it through the event
+value, `FilterValue` member `16`: `{16: {0: member}}`.
 
-| Binding                    | Type     | Source                              |
-|----------------------------|----------|-------------------------------------|
-| `$event.table`             | string   | the changed table                   |
-| `$event.op`                | string   | `"put"` \| `"delete"`               |
-| `$event.key`               | string   | hex-encoded raw key bytes           |
-| `$event.commit_version`    | i64      | the commit version of the change    |
+| Member | Builder field | Type | Value |
+|---|---|---|---|
+| `0` | `table` | string | the changed table |
+| `1` | `op` | string | `"put"` \| `"delete"` |
+| `2` | `key` | string | the raw record key in lowercase hex |
+| `3` | `commit_version` | i64 | the commit version of the change |
 
-User-supplied bindings on the sub-batch take precedence only when their keys do not
-collide with `$event.*`; collisions are overwritten by the injected values.
+It stands wherever a value does, at any depth of the delivered batch or call:
+filters and `when`, written values (also as a write operand, MessagePack
+extension `1`), `bind`, loop lists, call parameters, and the bodies of nested
+sub-batches and loops. The delivery replaces each reference with the value of
+its own change before the batch runs, so nothing carries over from one delivery
+to the next. A body that reads an event value through `$param` binds it in
+`bind` (`{0: {16: {0: 2}}}`). Outside the `deliver` of a subscription the value
+is refused before anything runs (`validation`), a source filter included.
+
+Clients write it with one helper: Rust `val::event(ReactiveEventField::Key)`,
+TypeScript and Node `filter.event('key')` (the object `{ $event: 'key' }`).
+The `initial` snapshot is not delivered through the batch or call.
 
 ---
 
@@ -303,6 +315,15 @@ After successful preflight and batch execution, activation rechecks source avail
 | `unknown_table`                            | Any source is absent, closed, or unreadable to the actor.                                                |
 | `multi_repo_subscriptions_not_supported`   | All sources are available, but distinct `table.repo` values across `subscribe[]` have cardinality > 1.  |
 | `subscription_filter_unsupported_operator` | The filter on any source contains a variant not in the supported list below.                             |
+| `unknown_field_id`                         | A source filter or the `deliver` body uses a reserved absent field id (2^63 and above).                  |
+
+**A field no record has yet.** A subscription is compiled once and lives on, so
+it needs the field's real id. An account that may write registers the name when
+it subscribes. An account that may not is refused by the client (`unknown_field`,
+naming the field): write one record with the field first, or subscribe as an
+account that may write. A client that lowers names itself must not send a
+placeholder id in a subscription; ids from 2^63 up are never issued and the
+server refuses them.
 
 **Supported filter variants** (others → rejected):
 

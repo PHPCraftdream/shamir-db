@@ -16,7 +16,16 @@ impl FieldId {
     pub const fn get(self) -> u64 {
         self.0
     }
+
+    /// Whether this is an id no dictionary ever issues: a client lowers a name
+    /// it may not register to one of these, so that it matches nothing.
+    pub const fn is_reserved_absent(self) -> bool {
+        self.0 >= RESERVED_ABSENT_FIELD_ID_FLOOR
+    }
 }
+
+/// Dictionaries issue ids from 1 upwards and never reach this half.
+pub const RESERVED_ABSENT_FIELD_ID_FLOOR: u64 = 1 << 63;
 
 impl Serialize for FieldId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

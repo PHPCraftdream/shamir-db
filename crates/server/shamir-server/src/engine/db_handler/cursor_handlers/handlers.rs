@@ -129,6 +129,14 @@ impl ShamirDbHandler {
         if query.with_version {
             return error_response(&BatchError::CursorWithVersionNotSupported);
         }
+        // Every page is an `AsOf` read, which has no plan to report.
+        if query.explain {
+            return error_response(&BatchError::query_coded(
+                "",
+                "validation",
+                "explain is not supported on a cursor",
+            ));
+        }
 
         // S5c-X PR8b: quarantine is checked after target-dependent request
         // validation, but before opening a snapshot or resolving a manager.

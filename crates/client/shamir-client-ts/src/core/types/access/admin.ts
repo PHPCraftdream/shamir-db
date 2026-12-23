@@ -200,14 +200,13 @@ export interface AccessTreeOp {
  * - `password` is a `SecretString` on the Rust side → plain string on wire.
  * - `roles` is `#[serde(default)]` WITHOUT skip → **always present** on the
  *   wire (emit `roles: []` when none).
- * - `profile` / `database` / `hmac` are `skip_serializing_if = "Option::is_none"`.
+ * - `database` / `hmac` are `skip_serializing_if = "Option::is_none"`.
  * - HMAC canonical v2 covers name, roles, and database, but excludes password.
  */
 export interface CreateUserOp {
   create_user: string;
   password: string;
   roles: string[];
-  profile?: WireValue;
   database?: string;
   hmac?: string;
 }

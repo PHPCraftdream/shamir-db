@@ -99,6 +99,8 @@ function shapeError(message: string): never {
 }
 
 const DECIMAL_SLOT = /^\d+$/;
+const I64_MIN = -0x8000_0000_0000_0000n;
+const U64_MAX = 0xffff_ffff_ffff_ffffn;
 
 /** The builder's canonical alias marker (`builders/write/batch.ts`
  * `extractBaseAlias`): a leading `@` is presentation-only and never part of
@@ -138,6 +140,9 @@ export function assignBodySlots(body: unknown): BodySlots {
       return;
     }
     const alias = baseAlias(key);
+    if (aliasToSlot.has(alias)) {
+      shapeError(`the op alias "${alias}" is given twice (a leading "@" is not part of it): one of the two operations would be lost`);
+    }
     aliasToSlot.set(alias, String(slot));
     slotToAlias.set(String(slot), alias);
   });
@@ -339,6 +344,8 @@ function lowerDeliverMode(value: unknown, ctx: BridgeContext, lower: LowerFn): u
   const hasBatch = Object.hasOwn(value, 'batch');
   const hasCall = Object.hasOwn(value, 'call');
   if (hasBatch === hasCall) shapeError('SubscribeOp deliver must carry exactly one of "batch" or "call"');
+  const extra = Object.keys(value).find((key) => key !== 'batch' && key !== 'call');
+  if (extra !== undefined) shapeError(`SubscribeOp deliver has undeclared member "${extra}"`);
   if (hasBatch) {
     const inner = value['batch'];
     if (!isPlainRecord(inner) || !('batch' in inner)) {
@@ -349,7 +356,7 @@ function lowerDeliverMode(value: unknown, ctx: BridgeContext, lower: LowerFn): u
   return { variant: 'call', 0: lower('CallOp', value['call'], ctx) };
 }
 
-/** `SubscribeOp`: sources, the op-level deliver mode, initial, from_version. */
+/** `SubscribeOp`: sources, the op-level deliver mode and the optional members. */
 function lowerSubscribeOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('SubscribeOp requires an object');
   const out: Record<string, unknown> = { subscribe: [] };
@@ -363,7 +370,7 @@ function lowerSubscribeOp(value: unknown, ctx: BridgeContext, lower: LowerFn): R
       if (raw !== undefined) out['deliver'] = lowerDeliverMode(raw, ctx, lower);
       continue;
     }
-    if (key === 'initial') {
+    if (key === 'initial' || key === 'incarnations') {
       if (raw !== undefined) out[key] = checkTerminal('bool', raw, 'SubscribeOp.initial');
       continue;
     }
@@ -398,6 +405,9 @@ function lowerSubBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Re
     Object.keys(bind).forEach((name, slot) => {
       if (DECIMAL_SLOT.test(name)) {
         shapeError(`SubBatchOp bind alias "${name}" is itself a decimal slot number and cannot name a binding`);
+      }
+      if (slots.has(baseAlias(name))) {
+        shapeError(`SubBatchOp bind alias "${baseAlias(name)}" is given twice (a leading "@" is not part of it)`);
       }
       slots.set(baseAlias(name), String(slot));
       loweredBind![String(slot)] = lower('FilterValue', bind[name], ctx);
@@ -659,9 +669,9 @@ function lowerInsertOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Reco
 
 // ── id-keyed insert-row encoding (the Rust DValRef contract) ────────────────
 
-/** The five keys that make a map an EXECUTABLE operand (`operand.rs`). */
-const ROW_EXECUTABLE_KEYS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr'];
-/** The six reserved keys (`operand.rs` `RESERVED_KEYS`). */
+/** The six keys that make a map an EXECUTABLE operand (`operand.rs`). */
+const ROW_EXECUTABLE_KEYS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr', '$event'];
+/** The seven reserved keys (`operand.rs` `RESERVED_KEYS`). */
 const ROW_RESERVED_KEYS: readonly string[] = ['$ref', ...ROW_EXECUTABLE_KEYS];
 
 /** True when a map inside a row is an executable operand (the `$ref`-only
@@ -698,6 +708,11 @@ function writeRowValue(writer: WireWriter, value: unknown, dictionary: BridgeDic
     return;
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
+    // `writeDValNumber` would round an unsafe number into an integer.
+    if (typeof value === 'number' ? !Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))
+      : value < I64_MIN || value > U64_MAX) {
+      shapeError(`${String(value)} has no exact wire form: pass an integer beyond the safe range as bigint`);
+    }
     writeDValNumber(writer, value);
     return;
   }

@@ -209,6 +209,8 @@ const receipt = await client.txCommit('shop', tx.tx_handle, { mode: 'strict' });
 await client.waitForVisibility('shop', 'main', receipt.commit_version, { mode: 'strict' });
 ```
 
+Отклонённый `txExecute`, успевший что-то накопить, оставляет транзакции только откат: следующие `txExecute` и `txCommit` отвечают `tx_rollback_only` (не повторяемо, действие `rollback_and_restart`) — вызовите `txRollback` и начните заново. `db.tx` откатывает сам.
+
 `txCommit` делает одну попытку и разрешается только для закоммиченной транзакции: `aborted` и `indeterminate` — `ShamirDbError` с исходом в `error.transaction`. Если ответа нет (`RequestTimeoutError`, `ConnectionClosedError`), исход неизвестен: повторять вслепую нельзя.
 
 ## Объект базы `db(name)`
@@ -283,7 +285,7 @@ for await (const push of subscription) {
 - Таблицу источника, репозиторий или базу удалили либо переименовали: последнее событие несёт `push.data.variant === 'reactive-error'` и `push.data.code === 'unknown_table'`, затем цикл заканчивается. Ещё не доставленные изменения удалённой или переименованной таблицы получает только суперпользователь, остальные источники подписки дочитываются. `dictionary_mismatch` там же — под именем репозитория другой экземпляр. Правила общие для всех клиентов: `SUBSCRIPTIONS.md`, §1.
 - `push.kind`: `ready` (живая доставка началась), `event`, `gap` (сервер пропустил версии начиная с `gapAt`), `slow_consumer` (сервер закрыл подписку, цикл заканчивается).
 - **Медленный читатель.** Пуши ждут в клиенте, не больше 256 на подписку. Дальше новый пуш отбрасывается, а соединение продолжает читаться, поэтому сервер этого не замечает. Следующий доставленный пуш сообщает в `missed`, сколько потеряно: перечитайте данные или подпишитесь заново с `fromVersion`.
-- Разрыв соединения — отклонённый `next()` с `ConnectionClosedError`.
+- Разрыв соединения — отклонённый `next()` с `ConnectionClosedError`. То же у подписок `db(name).runLive`; `close`, `disconnect` и `logout` заканчивают их цикл без ошибки.
 
 ## Чтение записи и статус
 

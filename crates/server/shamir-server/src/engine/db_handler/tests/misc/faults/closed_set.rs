@@ -4,7 +4,7 @@ use shamir_query_types::wire::WireFaultCode;
 
 /// The entire closed `WireFaultCode` namespace: numeric id, canonical label,
 /// and the code both must agree on.
-pub(super) const CLOSED_SET: [(u64, &str, WireFaultCode); 111] = [
+pub(super) const CLOSED_SET: [(u64, &str, WireFaultCode); 112] = [
     (0, "invalid_request", WireFaultCode::InvalidRequest),
     (1, "unknown_field_id", WireFaultCode::UnknownFieldId),
     (2, "dictionary_mismatch", WireFaultCode::DictionaryMismatch),
@@ -296,4 +296,5 @@ pub(super) const CLOSED_SET: [(u64, &str, WireFaultCode); 111] = [
         "transaction_aborted",
         WireFaultCode::TransactionAborted,
     ),
+    (111, "tx_rollback_only", WireFaultCode::TxRollbackOnly),
 ];

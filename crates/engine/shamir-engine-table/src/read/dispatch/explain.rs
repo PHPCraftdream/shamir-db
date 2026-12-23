@@ -101,7 +101,7 @@ impl TableManager {
             {
                 return ExplainPlan {
                     plan_type: PlanType::IndexScan,
-                    index_used: Some(format!("idx_{idx_name}")),
+                    index_used: Some(format!("idx_{}", idx_name.name_interned)),
                     estimated_rows: None,
                 };
             }
@@ -140,7 +140,7 @@ impl TableManager {
         {
             return ExplainPlan {
                 plan_type: PlanType::KeysetSeek,
-                index_used: Some(format!("sorted_idx_{idx_name}")),
+                index_used: Some(format!("sorted_idx_{}", idx_name.name_interned)),
                 estimated_rows: None,
             };
         }
@@ -151,7 +151,7 @@ impl TableManager {
         {
             return ExplainPlan {
                 plan_type: PlanType::OrderLimitFast,
-                index_used: Some(format!("sorted_idx_{idx_name}")),
+                index_used: Some(format!("sorted_idx_{}", idx_name.name_interned)),
                 estimated_rows: Some((skip + take) as u64),
             };
         }
@@ -163,7 +163,7 @@ impl TableManager {
             {
                 return ExplainPlan {
                     plan_type: PlanType::SortedIndexScan,
-                    index_used: Some(format!("sorted_idx_{idx_name}")),
+                    index_used: Some(format!("sorted_idx_{}", idx_name.name_interned)),
                     estimated_rows: None,
                 };
             }
@@ -176,7 +176,7 @@ impl TableManager {
             {
                 return ExplainPlan {
                     plan_type: PlanType::AndRangeIndexScan,
-                    index_used: Some(format!("sorted_idx_{idx_name}")),
+                    index_used: Some(format!("sorted_idx_{}", idx_name.name_interned)),
                     estimated_rows: None,
                 };
             }

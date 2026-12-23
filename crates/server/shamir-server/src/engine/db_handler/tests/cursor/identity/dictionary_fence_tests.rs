@@ -12,7 +12,7 @@ use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionPermissions};
-use shamir_db::access::{principal64, Actor};
+use shamir_db::access::{principal64, Actor, ResourceMeta, ResourcePath};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
@@ -610,6 +610,41 @@ async fn undeclared_tx_read_body() {
         .await;
     assert!(
         matches!(response, DbResponse::TxBatch { .. }),
+        "{response:?}"
+    );
+}
+
+/// A right on one table gives the dictionary, so its holder declares it too.
+#[tokio::test]
+async fn a_table_reader_declares_the_dictionary_as_well() {
+    let handler = build_handler().await;
+    let (_, scope) = repo_scope(handler.db(), "main", &[]).await;
+    for (path, mode) in [
+        // A batch needs `Read` on its database as well.
+        (ResourcePath::database("app"), 0o715),
+        (ResourcePath::store("app", "main"), 0o711),
+        (ResourcePath::table("app", "main", "items"), 0o704),
+    ] {
+        let meta = ResourceMeta {
+            owner: Actor::System,
+            group: None,
+            mode,
+        };
+        handler
+            .db()
+            .set_resource_meta(&path, &meta)
+            .await
+            .expect("meta");
+    }
+    let mut batch = whole_read("main");
+    assert_fault(
+        execute(&handler, batch.build()).await,
+        WireFaultCode::DictionaryMismatch,
+    );
+    batch.scopes([scope]);
+    let response = execute(&handler, batch.build()).await;
+    assert!(
+        !matches!(response, DbResponse::Error { .. }),
         "{response:?}"
     );
 }

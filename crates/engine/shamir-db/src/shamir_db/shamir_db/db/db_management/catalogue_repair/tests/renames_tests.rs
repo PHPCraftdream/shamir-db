@@ -5,6 +5,7 @@ use shamir_query_builder::doc;
 use shamir_query_builder::response::BatchResponseExt;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::QueryRecord;
+use shamir_test_diag::FlakeGuard;
 use shamir_types::types::record_id::RecordId;
 
 use crate::access::{Actor, ResourceMeta};
@@ -134,6 +135,7 @@ async fn holds(db: &ShamirDb, table: &str, ids: &[RecordId]) -> Vec<bool> {
 /// again under that name must not receive them.
 #[tokio::test]
 async fn a_start_keeps_old_journal_writes_out_of_a_table_created_again() {
+    let guard = FlakeGuard::new("a_start_keeps_old_journal_writes_out_of_a_table_created_again");
     let temp = tempfile::tempdir().unwrap();
     let (db, _) = database(temp.path()).await;
     legacy_table(&db, "legacy").await;
@@ -141,9 +143,12 @@ async fn a_start_keeps_old_journal_writes_out_of_a_table_created_again() {
     db.rename_table("a", "main", "legacy", "moved")
         .await
         .unwrap();
+    guard.mark("renamed: removal of the old stores is scheduled");
     db.add_table("a", "main", "legacy", false).await.unwrap();
     let fresh = commit_row(&db, "legacy", "fresh").await;
+    guard.mark("table created again and written, flushing");
     db.flush_all().await.unwrap();
+    guard.mark("flushed");
     drop(db);
 
     let db = open(temp.path()).await;

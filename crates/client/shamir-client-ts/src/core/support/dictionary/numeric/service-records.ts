@@ -11,8 +11,11 @@ import { ShamirDbError } from '../../errors.js';
 
 type Rec = Record<string, unknown>;
 
-/** Op -> the member lists its handlers emit, told apart by arity. */
-const ADMIN_MEMBERS: Readonly<Record<string, readonly (readonly string[])[]>> = {
+/**
+ * Op -> the member lists its handlers emit, told apart by arity. Mirrors
+ * `ADMIN_REPLY_MEMBERS` of the Rust wire types, pinned by a shared vector.
+ */
+export const ADMIN_MEMBERS: Readonly<Record<string, readonly (readonly string[])[]>> = {
   create_db: [['created', 'existed', 'db']],
   drop_db: [['dropped', 'existed']],
   rename_db: [['renamed_db', 'to']],
@@ -22,7 +25,12 @@ const ADMIN_MEMBERS: Readonly<Record<string, readonly (readonly string[])[]>> = 
   create_table: [['created_table', 'repo', 'created', 'existed']],
   drop_table: [['dropped_table', 'existed']],
   rename_table: [['renamed_table', 'to', 'repo']],
-  create_index: [['created_index', 'table', 'index_type'], ['created_index', 'table', 'unique', 'sorted']],
+  create_index: [
+    ['created_index', 'table', 'index_type'],
+    ['created_index', 'table', 'unique', 'sorted'],
+    // `if_not_exists` on an index that is already there.
+    ['created_index', 'table', 'repo', 'created', 'existed'],
+  ],
   drop_index: [['dropped_index', 'existed']],
   rename_index: [['renamed_index', 'existed'], ['renamed_index', 'to', 'table', 'repo', 'existed']],
   create_user: [['created_user']],
@@ -68,9 +76,9 @@ const ADMIN_MEMBERS: Readonly<Record<string, readonly (readonly string[])[]>> = 
 };
 
 /** The members of one row of `list_journal_holds`, itself a nameless array. */
-const HOLD_MEMBERS = ['id', 'account', 'follower_id', 'node_id', 'floor', 'expires_in_secs'] as const;
+export const HOLD_MEMBERS = ['id', 'account', 'follower_id', 'node_id', 'floor', 'expires_in_secs'] as const;
 
-const LIST_MEMBERS: Readonly<Record<string, readonly string[]>> = {
+export const LIST_MEMBERS: Readonly<Record<string, readonly string[]>> = {
   databases: ['databases'],
   repos: ['repos'],
   tables: ['tables', 'repo'],
@@ -78,13 +86,6 @@ const LIST_MEMBERS: Readonly<Record<string, readonly string[]>> = {
 
 function membersFor(op: string, request: Rec, values: readonly unknown[]): readonly string[] | undefined {
   if (op === 'list') return LIST_MEMBERS[String(request['list'])];
-  // `if_not_exists` on an existing index answers {.., created:false, existed:true};
-  // a new sorted non-unique index has the same values, so the request decides.
-  if (op === 'create_index' && request['if_not_exists'] === true && values.length === 4
-    && values[2] === false && values[3] === true
-    && !(request['sorted'] === true && request['unique'] !== true)) {
-    return ['created_index', 'table', 'created', 'existed'];
-  }
   return ADMIN_MEMBERS[op]?.find((members) => members.length === values.length);
 }
 

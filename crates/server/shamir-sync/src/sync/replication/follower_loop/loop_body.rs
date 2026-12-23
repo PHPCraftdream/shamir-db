@@ -21,16 +21,16 @@ use crate::replication::identity_fence::followed_tables::FollowedTables;
 use crate::replication::identity_fence::greeting::Greeting;
 use crate::replication::source;
 use crate::replication::source::seed::terminal::{
-    clear_stall, note_swallowed_failure, report_note,
+    apply_batch, clear_stall, clear_stopped_note, note_swallowed_failure, report_note, PendingStall,
 };
 use crate::replication::source::{leader_epoch_of, PullClaim, ReplSource};
 
 use super::config::FollowerLoopConfig;
-use super::metrics;
+use super::metrics::{self, sleep_backoff, INITIAL_BACKOFF_MS};
 use shamir_server_security::observability::StreamState;
 
 #[cfg(test)]
-use super::test_hooks::{ApplyParkHook, IdentityStoreOverride};
+use super::test_hooks::{apply_park_wait, IdentityStoreOverride};
 
 /// Default pull batch size (REPLICATION §6.1 `pull_limit`). Each pull returns
 /// up to this many events; a larger batch amortises the per-pull overhead,
@@ -41,15 +41,6 @@ const DEFAULT_PULL_LIMIT: u32 = 1000;
 /// though the leader already long-polled `wait_ms`. Keeps the loop polite
 /// without relying solely on the leader's wait budget.
 const IDLE_BACKOFF_MS: u64 = 50;
-
-/// Initial backoff for transient transport errors. Doubled on each
-/// consecutive failure, capped at `MAX_BACKOFF_MS`. Reset to this on the
-/// first success after a failure streak.
-const INITIAL_BACKOFF_MS: u64 = 200;
-
-/// Cap for the transient-error exponential backoff. Matches the
-/// `reconnect_backoff_ms.max` tunable in REPLICATION §6.1.
-const MAX_BACKOFF_MS: u64 = 30_000;
 
 /// PR6b-3 stall visibility: after this many consecutive swallowed failures
 /// WITHOUT durable-bookmark progress, persist a `status_message` on the
@@ -63,39 +54,6 @@ const MAX_BACKOFF_MS: u64 = 30_000;
 /// also small enough that, under the capped exponential backoff (200 ms →
 /// 30 s), a genuinely stuck loop surfaces within minutes.
 pub(crate) const STALL_VISIBILITY_THRESHOLD: usize = 10;
-
-/// Round 12 F1: a stall/clear DECISION recorded while the apply-gate READ
-/// guard is held. Persistence (which takes the replication control lock
-/// inside `set_subscription_status_message`) happens only after the guard
-/// is dropped — see the loop's post-`drop(_apply_guard)` block.
-enum PendingStall {
-    /// Bookmark advanced: overwrite a reported stall with a progress note.
-    Clear(u64),
-    /// Another swallowed failure: report a stall at the current streak.
-    Note(String),
-}
-
-/// Test-only park at the configured phase; cancellation releases a parked loop.
-#[cfg(test)]
-async fn apply_park_wait(
-    repo: &str,
-    hook: Option<&ApplyParkHook>,
-    cancel: &CancellationToken,
-) -> bool {
-    if let Some(hook) = hook {
-        if hook.repo.as_deref() == Some(repo) {
-            hook.arrived.notify_one();
-            tokio::select! {
-                _ = hook.release.notified() => true,
-                _ = cancel.cancelled() => false,
-            }
-        } else {
-            true
-        }
-    } else {
-        true
-    }
-}
 
 /// Decode exactly one numeric Pull event payload and preserve loop refusal.
 pub(super) fn decode_events_strict(bytes: &[u8]) -> Result<Vec<ReplicatedEvent>, ReplError> {
@@ -271,6 +229,14 @@ pub(super) async fn run_follower_loop_internal(
         info_override,
         identity_fence,
         accepted: false,
+        required: false,
+        session: 0,
+        failures: 0,
+        failure: String::new(),
+        reported: false,
+        key_mismatch: None,
+        key_reported: None,
+        retry_at: None,
         followed: None,
         trust: Default::default(),
     };
@@ -296,6 +262,8 @@ pub(super) async fn run_follower_loop_internal(
     let mut consecutive_failures: usize = 0;
     let mut prev_bookmark: Option<u64> = None;
     let mut stall_reported = false;
+    // An earlier run may have left a note saying that this target stopped.
+    let mut stopped_note_pending = true;
     // Names this follower's journal hold on the leader: the local repository's
     // lineage, which survives restarts. Read once per run.
     let mut follower_id: Option<String> = None;
@@ -422,8 +390,51 @@ pub(super) async fn run_follower_loop_internal(
         // Before anything of this run is applied, and before the loop's apply
         // gate: the status writer takes the replication control lock.
         greeting.trust.survey(&repo_instance, bookmark).await;
-        if !greeting.accepted && upstream_answers {
+        greeting.observe_session();
+        if greeting.due(upstream_answers) {
             greeting.ask(&mut max_seen_epoch, &cancel).await?;
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            if greeting.accepted {
+                if std::mem::take(&mut greeting.reported) {
+                    clear_stall(
+                        status_local,
+                        &node_id,
+                        subscription,
+                        bookmark,
+                        lease_generation,
+                        &mut stall_reported,
+                        greeting.trust.note().as_deref(),
+                    )
+                    .await;
+                }
+            } else if greeting.required {
+                consecutive_failures += 1;
+                greeting
+                    .report_blocked(
+                        status_local,
+                        subscription,
+                        lease_generation,
+                        consecutive_failures,
+                        &mut stall_reported,
+                    )
+                    .await;
+                sleep_backoff(&cancel, &mut backoff_ms, &stream_metrics).await;
+                continue;
+            } else {
+                // Pulls go on, so their progress must not hide the Hello.
+                note_swallowed_failure(
+                    status_local,
+                    &node_id,
+                    subscription,
+                    lease_generation,
+                    greeting.failures,
+                    &greeting.failure,
+                    &mut greeting.reported,
+                )
+                .await;
+            }
         }
         if let Some(note) = greeting.trust.unwritten() {
             if report_note(
@@ -483,10 +494,12 @@ pub(super) async fn run_follower_loop_internal(
             Ok(r) => r,
             Err(e @ ReplError::StaleLeaderEpoch { .. })
             | Err(e @ ReplError::ReopenRequired { .. })
-            | Err(e @ ReplError::UpstreamKeyMismatch { .. })
             | Err(e @ ReplError::IdentityMismatch { .. })
             | Err(e @ ReplError::Seed(_)) => return Err(e),
             Err(e) => {
+                // Also after a failed first Hello, when pulls went on without one.
+                greeting.required |= matches!(e, ReplError::NoSession);
+                greeting.accepted &= !greeting.required;
                 warn!(node_id = %node_id, error = %e, "follower_loop: pull failed, backing off");
                 consecutive_failures += 1;
                 note_swallowed_failure(
@@ -686,6 +699,18 @@ pub(super) async fn run_follower_loop_internal(
             }
         }
 
+        if stopped_note_pending {
+            stopped_note_pending = !clear_stopped_note(
+                status_local,
+                subscription,
+                (&db_name, &repo),
+                bookmark,
+                lease_generation,
+                greeting.trust.note().as_deref(),
+            )
+            .await;
+        }
+
         // Before the apply below: its changes may follow those tables.
         FollowedTables::record_when_due(
             &mut greeting.followed,
@@ -739,6 +764,21 @@ pub(super) async fn run_follower_loop_internal(
                     &mut stall_reported,
                 )
                 .await;
+            } else {
+                // Caught up: the failures before this pull are over.
+                consecutive_failures = 0;
+                if stall_reported {
+                    clear_stall(
+                        status_local,
+                        &node_id,
+                        subscription,
+                        bookmark,
+                        lease_generation,
+                        &mut stall_reported,
+                        greeting.trust.note().as_deref(),
+                    )
+                    .await;
+                }
             }
             // The leader already long-polled `poll_wait_ms`; a tiny extra
             // backoff keeps us polite but is not required.
@@ -809,14 +849,9 @@ pub(super) async fn run_follower_loop_internal(
         // quiesce.
         let mut pending_stall: Option<PendingStall> = None;
         let mut backoff_after_apply = false;
-        match shamir_db::engine::tx::apply_replicated::apply_replicated_batch(
-            repo_instance.core(),
-            &events,
-            bookmark,
-            apply_policy,
-        )
-        .await
-        {
+        let (leader_version, outcome) =
+            apply_batch(&repo_instance, &events, bookmark, apply_policy).await;
+        match outcome {
             Ok(_outcome @ (ApplyOutcome::Applied { .. } | ApplyOutcome::Skipped)) => {
                 let post_apply_bookmark = repo_instance
                     .replication_bookmark()
@@ -843,7 +878,6 @@ pub(super) async fn run_follower_loop_internal(
                 }
             }
             Ok(ApplyOutcome::Rejected { reason }) => {
-                let leader_version = events[0].event.commit_version;
                 return Err(match reason {
                     ApplyRejectReason::TableReplaced { table } => ReplError::TableReplaced {
                         leader_version,
@@ -954,23 +988,6 @@ pub(super) async fn run_follower_loop_internal(
             if hook.after_apply && !apply_park_wait(&repo, Some(hook), &cancel).await {
                 return Ok(());
             }
-        }
-    }
-}
-/// Exponential backoff sleep that is cancellation-aware. Doubles
-/// `backoff_ms` on each call (capped at `MAX_BACKOFF_MS`); leaves it
-/// untouched on cancellation (the loop is about to return anyway).
-async fn sleep_backoff(
-    cancel: &CancellationToken,
-    backoff_ms: &mut u64,
-    stream_metrics: &metrics::StreamMetrics,
-) {
-    stream_metrics.set_state(StreamState::BackingOff);
-    let this = *backoff_ms;
-    tokio::select! {
-        _ = cancel.cancelled() => {}
-        _ = tokio::time::sleep(std::time::Duration::from_millis(this)) => {
-            *backoff_ms = (*backoff_ms * 2).min(MAX_BACKOFF_MS);
         }
     }
 }

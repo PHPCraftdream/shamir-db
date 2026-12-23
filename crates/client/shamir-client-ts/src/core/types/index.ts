@@ -10,6 +10,7 @@
 export type {
   FieldPath,
   FilterValue,
+  EventField,
   FnCall,
   ExprOp,
   FilterExprValue,

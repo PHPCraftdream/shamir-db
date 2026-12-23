@@ -49,13 +49,20 @@ class Subscription {
   on(handler) {
     const loop = async () => {
       for (;;) {
-        const { value, done } = await this.next();
-        if (done) return;
-        handler(value);
+        // As in `@shamir/client`, an ended connection ends the callbacks.
+        const step = await this.next().catch(() => undefined);
+        if (step === undefined) return this.close();
+        if (step.done) return;
+        try {
+          handler(step.value);
+        } catch (error) {
+          this.close();
+          throw error;
+        }
       }
     };
-    // As in `@shamir/client`, an ended connection ends the callbacks.
-    loop().catch(() => this.close());
+    // What the handler throws stays unhandled, as any callback's error.
+    void loop();
     return () => this.close();
   }
 

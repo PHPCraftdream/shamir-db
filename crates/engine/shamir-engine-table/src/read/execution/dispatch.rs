@@ -7,12 +7,14 @@ use std::time::Instant;
 
 use crate::read::dispatch::explain::contains_vector_similarity;
 use crate::read::dispatch::scan::KeysetSource;
+use crate::read::planning::read_shape::check_read_shape;
 use crate::read::vector::filtered_vector::{
-    snapshot_vector_query, try_extract_filtered_vector_query,
+    no_vector_index, snapshot_vector_query, try_extract_filtered_vector_query,
 };
 use crate::support::storage::record_cow::RecordCow;
 use crate::table_manager::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_engine_query::query::filter::Filter;
 use shamir_engine_query::query::read::{
     exec, GroupBy, QueryResult, QueryStats, ReadQuery, Select, SelectItem, Temporal,
 };
@@ -267,6 +269,16 @@ impl TableManager {
         let batch_size = shamir_tunables::store_defaults::FULL_SCAN_BATCH;
         let interner = self.interner().get().await?;
 
+        let checked = check_read_shape(query, interner, ctx.interner_overlay_reverse())?;
+        let query = checked.as_ref().unwrap_or(query);
+
+        if let Some(t) = tx.filter(|t| t.isolation == shamir_tx::IsolationLevel::Pessimistic) {
+            if let Some(fvq) = query.r#where.as_ref().and_then(snapshot_vector_query) {
+                self.lock_vector_candidates(fvq.residual.as_ref(), ctx, t)
+                    .await?;
+            }
+        }
+
         // T4: temporal reads. `History` returns the per-key version
         // timeline for the records that currently match `where`;
         // `AsOf` (point-in-time via versioned indexes) is a later
@@ -405,12 +417,13 @@ impl TableManager {
                 // half-populated index.
                 // P0-3a (#1037): IndexDrainInProgress also falls through.
                 if let Some(def) = self.sorted_indexes().find_by_field_ready(&field_path) {
+                    let planned = def.planned();
                     match self.sorted_extreme(def.name_interned, true).await {
                         Err(DbError::IndexDrainInProgress(_)) => {
                             // Index is in drain window — fall through to full scan.
                         }
                         Err(e) => return Err(e),
-                        Ok(Some(id)) => {
+                        Ok(Some(id)) if self.sorted_indexes().is_current(planned) => {
                             // Load the record and extract the field value.
                             let record = self.get(id).await?;
                             let val = shamir_engine_query::query::filter::eval::resolve_field(
@@ -447,8 +460,9 @@ impl TableManager {
                                 std::slice::from_ref(&id),
                             )));
                         }
-                        Ok(None) => {
-                            // No entries, or no answer a scan would share.
+                        Ok(_) => {
+                            // No entries, no answer a scan would share, or
+                            // the index changed since the plan.
                         }
                     }
                 }
@@ -526,6 +540,11 @@ impl TableManager {
             }
         }
 
+        // No vector index answered it, and no scan can.
+        if matches!(query.r#where, Some(Filter::VectorSimilarity { .. })) {
+            return Err(no_vector_index());
+        }
+
         // Try index scan first (base_index btree)
         if let Some(ref filter) = query.r#where {
             if let Some((idx_name, lookup_sets, residual)) =
@@ -559,7 +578,7 @@ impl TableManager {
                             // recomputes the count correctly.
                             match self
                                 .index_manager_ref()
-                                .lookup_by_index(idx_name, values)
+                                .lookup_planned(idx_name, values)
                                 .await?
                             {
                                 Some(ids) if lookup_sets.len() == 1 => total = ids.len() as u64,
@@ -584,7 +603,7 @@ impl TableManager {
                             return Ok(QueryResult::with_stats(
                                 vec![row],
                                 QueryStats {
-                                    index_used: Some(format!("idx_{idx_name}")),
+                                    index_used: Some(format!("idx_{}", idx_name.name_interned)),
                                     records_scanned: total,
                                     records_returned: 1,
                                     execution_time_us: start.elapsed().as_micros() as u64,
@@ -643,12 +662,13 @@ impl TableManager {
                 // F-72 (#899, P0): state-filtered — see the MIN arm above.
                 // P0-3a (#1037): IndexDrainInProgress also falls through.
                 if let Some(def) = self.sorted_indexes().find_by_field_ready(&field_path) {
+                    let planned = def.planned();
                     match self.sorted_extreme(def.name_interned, false).await {
                         Err(DbError::IndexDrainInProgress(_)) => {
                             // Index is in drain window — fall through to full scan.
                         }
                         Err(e) => return Err(e),
-                        Ok(Some(id)) => {
+                        Ok(Some(id)) if self.sorted_indexes().is_current(planned) => {
                             let record = self.get(id).await?;
                             let val = shamir_engine_query::query::filter::eval::resolve_field(
                                 &record,
@@ -689,8 +709,9 @@ impl TableManager {
                                 ..Default::default()
                             });
                         }
-                        Ok(None) => {
-                            // No entries, or no answer a scan would share.
+                        Ok(_) => {
+                            // No entries, no answer a scan would share, or
+                            // the index changed since the plan.
                         }
                     }
                 }
@@ -716,7 +737,7 @@ impl TableManager {
                     query,
                     ctx,
                     interner,
-                    idx_name,
+                    idx_name.name_interned,
                     &encoded_key,
                     after_id.as_ref(),
                     limit,
@@ -726,8 +747,11 @@ impl TableManager {
                 )
                 .await
             {
-                Ok(Some(result)) => return Ok(result),
-                Ok(None) => {
+                Ok(Some(result)) if self.sorted_indexes().is_current(idx_name) => {
+                    return Ok(result)
+                }
+                // No answer from the index, or it changed since the plan.
+                Ok(_) | Err(DbError::IndexDrainInProgress(_)) => {
                     return self
                         .read_keyset_scan(
                             query,
@@ -738,9 +762,6 @@ impl TableManager {
                             start,
                         )
                         .await;
-                }
-                Err(DbError::IndexDrainInProgress(_)) => {
-                    // Index is in drain window — fall through to full scan below.
                 }
                 Err(e) => return Err(e),
             }
@@ -769,12 +790,22 @@ impl TableManager {
         {
             match self
                 .read_order_limit_fast(
-                    query, ctx, interner, idx_name, take, skip, direction, contract, start,
+                    query,
+                    ctx,
+                    interner,
+                    idx_name.name_interned,
+                    take,
+                    skip,
+                    direction,
+                    contract,
+                    start,
                 )
                 .await
             {
-                Ok(Some(result)) => return Ok(result),
-                Ok(None) => {}
+                Ok(Some(result)) if self.sorted_indexes().is_current(idx_name) => {
+                    return Ok(result)
+                }
+                Ok(_) => {}
                 Err(DbError::IndexDrainInProgress(_)) => {
                     // Index is in drain window — fall through to full scan below.
                 }
@@ -797,7 +828,7 @@ impl TableManager {
                         query,
                         ctx,
                         interner,
-                        idx_name,
+                        idx_name.name_interned,
                         lo.as_deref(),
                         hi.as_deref(),
                         residual.as_ref(),
@@ -806,7 +837,8 @@ impl TableManager {
                     )
                     .await
                 {
-                    Ok(result) => return Ok(result),
+                    Ok(result) if self.sorted_indexes().is_current(idx_name) => return Ok(result),
+                    Ok(_) => {}
                     Err(DbError::IndexDrainInProgress(_)) => {
                         // Index is in drain window — fall through to full scan below.
                     }
@@ -828,7 +860,7 @@ impl TableManager {
                         query,
                         ctx,
                         interner,
-                        idx_name,
+                        idx_name.name_interned,
                         lo.as_deref(),
                         hi.as_deref(),
                         residual.as_ref(),
@@ -837,7 +869,8 @@ impl TableManager {
                     )
                     .await
                 {
-                    Ok(result) => return Ok(result),
+                    Ok(result) if self.sorted_indexes().is_current(idx_name) => return Ok(result),
+                    Ok(_) => {}
                     Err(DbError::IndexDrainInProgress(_)) => {
                         // Index is in drain window — fall through to full scan below.
                     }

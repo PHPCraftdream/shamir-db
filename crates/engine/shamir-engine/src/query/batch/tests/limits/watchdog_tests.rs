@@ -15,14 +15,14 @@ use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
-use shamir_types::types::common::{new_map, TMap};
+use shamir_types::types::common::new_map;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::executor_traits::FunctionInvoker;
 use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{
-    execute_batch_unchecked as execute_batch, register_op_watchdog, BatchError, IN_ITER_SYNC,
-    REGISTRY, THREAD_SPAWN_COUNT,
+    execute_batch_unchecked as execute_batch, register_op_watchdog, BatchError, CallInputs,
+    IN_ITER_SYNC, REGISTRY, THREAD_SPAWN_COUNT,
 };
 use crate::query::batch::{BatchResolver, TableResolver};
 use crate::query::read::QueryResult;
@@ -123,7 +123,7 @@ impl FunctionInvoker for SlowFunctionInvoker {
         &self,
         op: &CallOp,
         _actor: &Actor,
-        _resolved_refs: &TMap<OpSlot, QueryResult>,
+        _inputs: &CallInputs<'_>,
     ) -> Result<QueryResult, BatchError> {
         // Simulate a slow function by sleeping before returning.
         tokio::time::sleep(self.delay).await;

@@ -4,11 +4,10 @@
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{NavStep, OpSlot, OutputSlot, QueryRecord, QueryResult};
 use shamir_query_types::write::DVal;
-use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
-use super::resolve::field_spelling;
+use crate::query::filter::Names;
 
 /// Resolve a batch query reference against a `QueryResult` using the typed
 /// `NavStep` navigation. Empty steps select the entire result (the records
@@ -31,22 +30,22 @@ use super::resolve::field_spelling;
 pub(in crate::query::filter) fn resolve_query_ref_value(
     qr: &QueryResult,
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Option<QueryValue> {
     // Request-directed value (CALL / sub-batch / loop) navigates directly.
     if let Some(value) = &qr.value {
-        return navigate_result_value(value, steps, interner);
+        return navigate_result_value(value, steps, names);
     }
     // Read result: navigate the records array. Empty steps = entire result.
     if steps.is_empty() {
         let rows: Vec<QueryValue> = qr
             .records
             .iter()
-            .map(|record| record_to_query_value(record, interner))
+            .map(|record| record_to_query_value(record, names))
             .collect::<Option<Vec<_>>>()?;
         return Some(QueryValue::List(rows));
     }
-    navigate_records(&qr.records, steps, interner)
+    navigate_records(&qr.records, steps, names)
 }
 
 /// Extract a column of values from all records in a QueryResult (the typed
@@ -64,7 +63,7 @@ pub(in crate::query::filter) fn resolve_query_ref_value(
 pub fn resolve_query_ref_column(
     qr: &QueryResult,
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Vec<QueryValue> {
     let Some((NavStep::All, rest)) = steps.split_first() else {
         return Vec::new();
@@ -84,11 +83,11 @@ pub fn resolve_query_ref_column(
         return match value {
             QueryResultValue::Call(DVal::Array(items)) => items
                 .iter()
-                .filter_map(|item| navigate_dval(item, rest, interner))
+                .filter_map(|item| navigate_dval(item, rest, names))
                 .collect(),
             QueryResultValue::Loop(iterations) => iterations
                 .iter()
-                .filter_map(|child| navigate_sub_batch(child.iter(), rest, interner))
+                .filter_map(|child| navigate_sub_batch(child.iter(), rest, names))
                 .collect(),
             _ => Vec::new(),
         };
@@ -96,7 +95,7 @@ pub fn resolve_query_ref_column(
     // Read result: `All` fans out over the records array.
     qr.records
         .iter()
-        .filter_map(|record| navigate_record(record, rest, interner))
+        .filter_map(|record| navigate_record(record, rest, names))
         .collect()
 }
 
@@ -104,21 +103,21 @@ pub fn resolve_query_ref_column(
 fn navigate_result_value(
     value: &QueryResultValue,
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Option<QueryValue> {
     use shamir_query_types::read::query_result::QueryResultValue as V;
     match value {
-        V::Call(dval) => navigate_dval(dval, steps, interner),
-        V::SubBatch(children) => navigate_sub_batch(children.iter(), steps, interner),
+        V::Call(dval) => navigate_dval(dval, steps, names),
+        V::SubBatch(children) => navigate_sub_batch(children.iter(), steps, names),
         V::Loop(iterations) => match steps.first() {
             Some(NavStep::Index(i)) => {
                 let child = iterations.get(*i as usize)?;
-                navigate_sub_batch(child.iter(), &steps[1..], interner)
+                navigate_sub_batch(child.iter(), &steps[1..], names)
             }
             Some(NavStep::All) => Some(QueryValue::List(
                 iterations
                     .iter()
-                    .map(|child| navigate_sub_batch(child.iter(), &steps[1..], interner))
+                    .map(|child| navigate_sub_batch(child.iter(), &steps[1..], names))
                     .collect::<Option<Vec<_>>>()?,
             )),
             _ => None,
@@ -134,14 +133,14 @@ fn navigate_result_value(
 fn navigate_sub_batch<'a>(
     children: impl Iterator<Item = (&'a OpSlot, &'a QueryResult)>,
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Option<QueryValue> {
     let children: std::collections::BTreeMap<u64, &QueryResult> =
         children.map(|(op, qr)| (op.0, qr)).collect();
     match steps.first() {
         Some(NavStep::NestedResult(op)) => {
             let child = children.get(&op.0)?;
-            navigate_shamir_result(child, &steps[1..], interner)
+            navigate_shamir_result(child, &steps[1..], names.child(op))
         }
         None => {
             // Entire sub-batch value. `QueryValue` maps are STRING-keyed only,
@@ -162,37 +161,37 @@ fn navigate_sub_batch<'a>(
 fn navigate_shamir_result(
     qr: &QueryResult,
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Option<QueryValue> {
     if let Some(value) = &qr.value {
-        return navigate_result_value(value, steps, interner);
+        return navigate_result_value(value, steps, names);
     }
     if steps.is_empty() {
         let rows: Vec<QueryValue> = qr
             .records
             .iter()
-            .map(|record| record_to_query_value(record, interner))
+            .map(|record| record_to_query_value(record, names))
             .collect::<Option<Vec<_>>>()?;
         return Some(QueryValue::List(rows));
     }
-    navigate_records(&qr.records, steps, interner)
+    navigate_records(&qr.records, steps, names)
 }
 
 /// Apply steps across a records array.
 fn navigate_records(
     records: &[QueryRecord],
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Option<QueryValue> {
     match steps.first() {
         Some(NavStep::Index(i)) => {
             let record = records.get(*i as usize)?;
-            navigate_record(record, &steps[1..], interner)
+            navigate_record(record, &steps[1..], names)
         }
         Some(NavStep::All) => Some(QueryValue::List(
             records
                 .iter()
-                .map(|record| navigate_record(record, &steps[1..], interner))
+                .map(|record| navigate_record(record, &steps[1..], names))
                 .collect::<Option<Vec<_>>>()?,
         )),
         Some(NavStep::Count) => Some(QueryValue::Int(records.len() as i64)),
@@ -204,7 +203,7 @@ fn navigate_records(
 fn navigate_record(
     record: &QueryRecord,
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Option<QueryValue> {
     use shamir_query_types::read::QueryRecord as R;
     match (record, steps.first()) {
@@ -218,21 +217,16 @@ fn navigate_record(
             if steps.len() == 1 {
                 Some(id)
             } else {
-                navigate_query_value(&id, &steps[1..], interner)
+                navigate_query_value(&id, &steps[1..], names)
             }
         }
-        (R::Direct(value), _) => navigate_query_value(value, steps, interner),
-        (R::Projection(values, _), _) => navigate_projection(values, steps, interner),
-        (R::Full(dval, _) | R::Result(dval, _), _) => navigate_dval(dval, steps, interner),
-        // Read rows carry `InsertedRecord { id, fields }`. Identity is the
-        // record's own `id` (consumed at the `Identity` arm above); a plain
-        // `Field` step navigates the record's field data (string-keyed
-        // `QueryValue` document, resolved by registered spelling); any other
-        // step has no write-row meaning.
-        (R::Inserted(record), Some(NavStep::Field(_))) => {
-            navigate_query_value(&record.fields, steps, interner)
-        }
-        (R::Inserted(_), _) => None,
+        (R::Direct(value), _) => navigate_query_value(value, steps, names),
+        (R::Projection(values, _), _) => navigate_projection(values, steps, names),
+        (R::Full(dval, _) | R::Result(dval, _), _) => navigate_dval(dval, steps, names),
+        // Rows carried as `InsertedRecord { id, fields }`: identity is the
+        // record's own `id` (consumed above), every other step (none: the
+        // whole row) navigates the string-keyed field document.
+        (R::Inserted(record), _) => navigate_query_value(&record.fields, steps, names),
         // Legacy/id-keyed rows have no numeric navigation surface.
         (R::IdBytes(_) | R::TypedReply(_), _) => None,
     }
@@ -254,12 +248,12 @@ fn record_identity(record: &QueryRecord) -> Option<QueryValue> {
 fn navigate_projection(
     values: &shamir_types::types::common::TMap<OutputSlot, DVal>,
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Option<QueryValue> {
     match steps.first() {
         Some(NavStep::ProjectedColumn(slot)) => {
             let dval = values.get(slot)?;
-            navigate_dval(dval, &steps[1..], interner)
+            navigate_dval(dval, &steps[1..], names)
         }
         Some(NavStep::Count) => Some(QueryValue::Int(values.len() as i64)),
         // Identity is record metadata and was consumed at the record
@@ -277,7 +271,7 @@ fn navigate_projection(
 pub(crate) fn navigate_query_value(
     mut cur: &QueryValue,
     steps: &[NavStep],
-    interner: &Interner,
+    names: Names<'_>,
 ) -> Option<QueryValue> {
     let mut rest = steps;
     while let Some(step) = rest.first() {
@@ -287,7 +281,7 @@ pub(crate) fn navigate_query_value(
             NavStep::Identity => return None,
             NavStep::Count => return Some(QueryValue::Int(value_len(cur) as i64)),
             NavStep::Field(id) => {
-                let spelling = field_spelling(interner, *id)?;
+                let spelling = names.spelling(*id)?;
                 cur = match cur {
                     QueryValue::Map(map) => map.get(&spelling)?,
                     _ => return None,
@@ -316,7 +310,7 @@ pub(crate) fn navigate_query_value(
                 };
                 return Some(QueryValue::List(
                     list.iter()
-                        .map(|item| navigate_query_value(item, &rest[1..], interner))
+                        .map(|item| navigate_query_value(item, &rest[1..], names))
                         .collect::<Option<Vec<_>>>()?,
                 ));
             }
@@ -340,7 +334,7 @@ fn value_len(value: &QueryValue) -> usize {
 
 /// Walk typed steps through a `DVal` (document keys are native `FieldId`s —
 /// no spelling lookup on this path).
-fn navigate_dval(mut cur: &DVal, steps: &[NavStep], interner: &Interner) -> Option<QueryValue> {
+fn navigate_dval(mut cur: &DVal, steps: &[NavStep], names: Names<'_>) -> Option<QueryValue> {
     let mut rest = steps;
     while let Some(step) = rest.first() {
         match step {
@@ -377,7 +371,7 @@ fn navigate_dval(mut cur: &DVal, steps: &[NavStep], interner: &Interner) -> Opti
                 };
                 return Some(QueryValue::List(
                     list.iter()
-                        .map(|item| navigate_dval(item, &rest[1..], interner))
+                        .map(|item| navigate_dval(item, &rest[1..], names))
                         .collect::<Option<Vec<_>>>()?,
                 ));
             }
@@ -385,7 +379,7 @@ fn navigate_dval(mut cur: &DVal, steps: &[NavStep], interner: &Interner) -> Opti
         }
         rest = &rest[1..];
     }
-    dval_to_query_value(cur, interner)
+    dval_to_query_value(cur, names)
 }
 
 fn dval_len(value: &DVal) -> usize {
@@ -401,7 +395,7 @@ fn dval_len(value: &DVal) -> usize {
 /// Convert a literal `DVal` to the presentation `QueryValue`, rendering
 /// document keys and reflective keys through their registered spellings.
 /// Executable nodes have no literal representation.
-pub(crate) fn dval_to_query_value(value: &DVal, interner: &Interner) -> Option<QueryValue> {
+pub(crate) fn dval_to_query_value(value: &DVal, names: Names<'_>) -> Option<QueryValue> {
     match value {
         DVal::Null => Some(QueryValue::Null),
         DVal::Bool(b) => Some(QueryValue::Bool(*b)),
@@ -416,14 +410,14 @@ pub(crate) fn dval_to_query_value(value: &DVal, interner: &Interner) -> Option<Q
         DVal::Array(values) => Some(QueryValue::List(
             values
                 .iter()
-                .map(|value| dval_to_query_value(value, interner))
+                .map(|value| dval_to_query_value(value, names))
                 .collect::<Option<Vec<_>>>()?,
         )),
         DVal::Map(values) => {
             let mut out = shamir_types::types::common::new_map_wc(values.len());
             for (id, value) in values.iter() {
-                let spelling = field_spelling(interner, *id)?;
-                out.insert(spelling, dval_to_query_value(value, interner)?);
+                let spelling = names.spelling(*id)?;
+                out.insert(spelling, dval_to_query_value(value, names)?);
             }
             Some(QueryValue::Map(out))
         }
@@ -437,11 +431,12 @@ pub(crate) fn dval_to_query_value(value: &DVal, interner: &Interner) -> Option<Q
 }
 
 /// Convert one numeric reply row to its presentation `QueryValue`.
-fn record_to_query_value(record: &QueryRecord, interner: &Interner) -> Option<QueryValue> {
+fn record_to_query_value(record: &QueryRecord, names: Names<'_>) -> Option<QueryValue> {
     use shamir_query_types::read::QueryRecord as R;
     match record {
         R::Direct(value) => Some(value.clone()),
-        R::Full(dval, _) | R::Result(dval, _) => dval_to_query_value(dval, interner),
+        R::Full(dval, _) | R::Result(dval, _) => dval_to_query_value(dval, names),
+        R::Inserted(record) => Some(record.fields.clone()),
         // A slot-keyed projection row has no lossless `QueryValue`
         // representation: `QueryValue::Map` is string-keyed only, and
         // stringifying `OutputSlot`s would cast a typed key into presentation

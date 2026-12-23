@@ -8,7 +8,7 @@
  *   `{op:"vector_similarity",field:[…],query:[…],k:10}`);
  * - a `FilterValue` is UNTAGGED: a bare scalar/array/Uint8Array, or one of
  *   the `$`-sentinel objects (`{$ref}`, `{$query,path}`, `{$fn}`, `{$expr}`,
- *   `{$cond}`, `{$param}`).
+ *   `{$cond}`, `{$param}`, `{$event}`).
  *
  * Output: the adapters' discriminated objects
  * (`adapters/impl/c4e/filter.ts`, `filter-value.ts`):
@@ -16,7 +16,8 @@
  * - `FilterValue` → `{variant:"Null"}`, `{variant:"Int", value}`,
  *   `{variant:"FieldRef", path}`, `{variant:"QueryRef", alias, path}`,
  *   `{variant:"FnCall", call}`, `{variant:"Expr", expr:{op,args}}`,
- *   `{variant:"Cond", cond:{if,then,else}}`, `{variant:"Param", name}`.
+ *   `{variant:"Cond", cond:{if,then,else}}`, `{variant:"Param", name}`,
+ *   `{variant:"Reactive", field}`.
  *
  * Both directions of the adapters are untouched: this module only maps the
  * named FORM. Every member is lowered by its declared type; an unknown
@@ -30,12 +31,23 @@ import { isPlainRecord, requirePlainObject, type BridgeContext, type LowerFn, ty
 import { lowerFieldTargetValue } from '../field-path.js';
 
 /** The `$`-sentinel keys of an untagged `FilterValue` object. */
-const SENTINELS = ['$ref', '$query', '$fn', '$expr', '$cond', '$param'] as const;
+const SENTINELS = ['$ref', '$query', '$fn', '$expr', '$cond', '$param', '$event'] as const;
+
+const I64_MAX = 0x7fff_ffff_ffff_ffffn;
+
+/** `$event` members in wire index order (`ReactiveEventField`). */
+const EVENT_FIELDS: readonly unknown[] = ['table', 'op', 'key', 'commit_version'];
 
 type Sentinel = (typeof SENTINELS)[number];
 
 function shapeError(message: string): never {
   throw new WireStrictError('invalid-shape', `FilterValue: ${message}`);
+}
+
+/** A member nobody reads would be dropped in silence. */
+function onlyMembers(record: Record<string, unknown>, allowed: readonly string[], sentinel: string): void {
+  const extra = Object.keys(record).find((key) => !allowed.includes(key) && record[key] !== undefined);
+  if (extra !== undefined) shapeError(`"${sentinel}" carries no member "${extra}"`);
 }
 
 /** One untagged `FilterValue`: the scalar/array or a single sentinel object. */
@@ -50,7 +62,15 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     }
     return { variant: 'Int', value: raw };
   }
-  if (typeof raw === 'bigint') return { variant: 'Int', value: raw };
+  if (typeof raw === 'bigint') {
+    if (raw <= I64_MAX) return { variant: 'Int', value: raw };
+    // No unsigned literal: a filter compares the decimal text by value;
+    // anywhere else the text could end up stored.
+    if (ctx.comparison !== true) {
+      shapeError(`${raw} has no exact literal here: write it as a plain value, or pass its decimal text to compare it`);
+    }
+    return { variant: 'String', value: raw.toString() };
+  }
   if (typeof raw === 'string') return { variant: 'String', value: raw };
   if (raw instanceof Uint8Array) return { variant: 'Binary', value: raw };
   if (Array.isArray(raw)) {
@@ -63,8 +83,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     shapeError(`an object literal must carry exactly one of ${SENTINELS.join(', ')} (got ${present.length === 0 ? 'none' : present.join(', ')})`);
   }
   const sentinel = present[0] as Sentinel;
-  const extra = Object.keys(raw).filter((key) => key !== sentinel && key !== 'path');
-  if (extra.length > 0) shapeError(`"${sentinel}" carries no member "${extra[0]}"`);
+  onlyMembers(raw, sentinel === '$query' ? [sentinel, 'path'] : [sentinel], sentinel);
   const body = raw[sentinel];
   switch (sentinel) {
     case '$ref':
@@ -90,9 +109,15 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
       if (slot === undefined) shapeError(`$param references the unbound binding "${body}"`);
       return { variant: 'Param', slot: Number(slot) };
     }
+    case '$event': {
+      const field = EVENT_FIELDS.indexOf(body);
+      if (field < 0) shapeError(`$event requires one of ${EVENT_FIELDS.join(', ')}`);
+      return { variant: 'Reactive', field };
+    }
     case '$fn': {
       if (typeof body === 'string') return { variant: 'FnCall', call: body };
       if (!isPlainRecord(body)) shapeError('$fn requires the function name or a {name,args} object');
+      onlyMembers(body, ['name', 'args'], sentinel);
       const name = body['name'];
       if (typeof name !== 'string') shapeError('$fn requires a string "name"');
       const args = body['args'];
@@ -108,6 +133,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     }
     case '$expr': {
       if (!isPlainRecord(body)) shapeError('$expr requires an {op,args} object');
+      onlyMembers(body, ['op', 'args'], sentinel);
       const op = body['op'];
       if (typeof op !== 'string') shapeError('$expr requires a string "op"');
       const args = body['args'];
@@ -119,6 +145,7 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
     }
     default: {
       if (!isPlainRecord(body)) shapeError('$cond requires an {if,then,else} object');
+      onlyMembers(body, ['if', 'then', 'else'], '$cond');
       if (!('if' in body) || !('then' in body) || !('else' in body)) {
         shapeError('$cond requires the "if", "then" and "else" members');
       }
@@ -229,17 +256,21 @@ function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: 
     case 'cmp-enum':
       return lower('ValueCompareOp', raw, ctx);
     case 'query-floats':
-      if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'number')) {
-        shapeError('a vector_similarity "query" member requires an array of numbers');
+      if (!Array.isArray(raw) || raw.some((item) => !Number.isFinite(item))) {
+        shapeError('a vector_similarity "query" member requires an array of finite numbers');
       }
+      return raw;
+    case 'oversample':
+      // An `f32` on the server, unlike the counts below.
+      if (raw === null || raw === undefined) return null;
+      if (!Number.isFinite(raw)) shapeError('an oversample member requires a finite number');
       return raw;
     case 'limit':
     case 'k':
     case 'ef_search':
-    case 'oversample':
       if (raw === null || raw === undefined) return null;
-      if (typeof raw !== 'number' && typeof raw !== 'bigint') {
-        shapeError(`a ${kind} member requires an integer`);
+      if (typeof raw === 'number' ? !Number.isSafeInteger(raw) : typeof raw !== 'bigint') {
+        shapeError(`a ${kind} member requires a safe integer or a bigint`);
       }
       return raw;
     default:
@@ -248,7 +279,9 @@ function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: 
 }
 
 /** Lower one internally tagged `Filter` into the adapter's variant object. */
-function lowerFilter(raw: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+function lowerFilter(raw: unknown, context: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  // A condition compares, also inside a written value.
+  const ctx: BridgeContext = context.comparison === true ? context : { ...context, comparison: true };
   if (!isPlainRecord(raw)) {
     shapeError('Filter requires a discriminated object with a string "op"');
   }

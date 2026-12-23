@@ -54,6 +54,7 @@ export * from './stream/replication.js';
 export * from './read/query.js';
 export * from './write/call.js';
 export * from './write/batch.js';
+export { BatchAliasError } from './write/batch-alias-error.js';
 export * from './handle.js';
 export * from './stream/subscribe.js';
 export * from './read/cursor.js';

@@ -7,6 +7,10 @@
 const { typed } = require('../errors.js');
 const { toU64 } = require('../validate.js');
 
+/** The clients their owner is closing: the end of their link is no loss. */
+const closing = new WeakSet();
+const closedByCaller = (client) => closing.add(client);
+
 /**
  * A `SubscriptionRouter` of the SDK fed from the native queue of one client:
  * registering a subscription takes its pushes, unregistering stops taking them.
@@ -29,14 +33,21 @@ function liveRouter({ SubscriptionRouter, native, client }) {
         });
         if (frame.kind === 'closed') break;
       }
-    } catch {
-      // The connection ended: the handle is done.
+    } catch (error) {
+      // A lost connection ends every iteration with its error.
+      if (!closing.has(client)) router.end(error);
     }
     router.unregister(subId);
   };
 
   router.register = (subId, handler) => {
     const id = toU64(subId, 'subId');
+    // Closed after the batch reply: the handle ends quietly, as in the SDK.
+    if (closing.has(client)) {
+      router.end();
+      register.call(router, subId, handler);
+      return;
+    }
     native.openSubscription.call(client, id);
     register.call(router, subId, handler);
     pump(subId, id);
@@ -73,4 +84,4 @@ function database({ sdk, client, name, cursorOf }) {
   return new Database(client, name, cursorOf);
 }
 
-module.exports = { liveRouter, database };
+module.exports = { liveRouter, database, closedByCaller };

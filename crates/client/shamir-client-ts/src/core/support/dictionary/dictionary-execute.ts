@@ -226,9 +226,9 @@ function collectMapKeys(v: WireValue, out: string[]): void {
   }
 }
 
-/** The five keys that make a map an EXECUTABLE operand (not spellings). */
+/** The six keys that make a map an EXECUTABLE operand (not spellings). */
 function hasExecutableOperandKey(obj: Record<string, unknown>): boolean {
-  return ['$fn', '$param', '$query', '$cond', '$expr'].some((key) => key in obj);
+  return ['$fn', '$param', '$query', '$cond', '$expr', '$event'].some((key) => key in obj);
 }
 
 /** The repo string from a table-ref wire value (bare string = "main"). */

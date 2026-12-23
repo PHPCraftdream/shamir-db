@@ -201,6 +201,7 @@ impl TypeInterner {
                 | TypeData::Bool
                 | TypeData::String
                 | TypeData::Bytes
+                | TypeData::Null
                 | TypeData::Error,
             ) => true,
             Some(TypeData::Optional(inner)) | Some(TypeData::List(inner)) => {

@@ -15,12 +15,45 @@ use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::wire::DbResponse;
+use shamir_tx::IsolationLevel;
+use shamir_types::codecs::interned::query_value_to_inner;
+use shamir_types::types::common::new_map;
+use shamir_types::types::value::QueryValue;
 
 use crate::cursor_registry::PaginationMode;
 use crate::db_handler::config::CursorLimitsCap;
 use crate::db_handler::handler::ShamirDbHandler;
 
 use super::super::common::*;
+
+/// Store NaN-scored rows below the write path, which refuses them: rows
+/// written before that refusal are still on disk.
+async fn insert_nan_rows(shamir: &ShamirDb, seqs: std::ops::Range<i64>) {
+    let db = shamir.get_db("app").expect("db exists");
+    let repo = db.get_repo("main").expect("repo exists");
+    let table = shamir
+        .get_table("app", "main", "items")
+        .await
+        .expect("get_table");
+    let names = repo.repo_interner().await.expect("repo interner");
+    let interner = names.get().await.expect("interner");
+    let (mut tx, snapshot) = repo
+        .begin_tx(IsolationLevel::Snapshot)
+        .await
+        .expect("begin_tx");
+    for seq in seqs {
+        let mut row = new_map();
+        row.insert("seq".to_string(), QueryValue::Int(seq));
+        row.insert("score".to_string(), QueryValue::F64(f64::NAN));
+        let value = query_value_to_inner(&QueryValue::Map(row), interner).expect("row");
+        table
+            .insert_tx(&value, Some(&mut tx))
+            .await
+            .expect("insert_tx");
+    }
+    repo.commit_tx(tx).await.expect("commit_tx");
+    drop(snapshot);
+}
 
 /// Build a ReadQuery over `app.main.items` ordered by `field`, with the
 /// textual field lowered through the repo's live dictionary (field-ID wire).
@@ -366,20 +399,12 @@ async fn nan_order_by_value_forces_offset_mode_no_loss() {
                 .expect("build insert"),
         );
     }
-    for i in 3..5 {
-        b.insert(
-            format!("i{i}"),
-            insert("items")
-                .row(doc! { "seq" => i as i64, "score" => f64::NAN })
-                .build(resolver.as_ref())
-                .expect("build insert"),
-        );
-    }
     let batch = b.build();
     shamir
         .execute_as(owner, "app", &batch)
         .await
         .expect("seed rows");
+    insert_nan_rows(&shamir, 3..5).await;
 
     let handler =
         ShamirDbHandler::new(Arc::new(shamir)).with_cursor_limits(CursorLimitsCap::UNLIMITED);

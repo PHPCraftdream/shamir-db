@@ -315,10 +315,12 @@ impl RepoInstance {
     ) -> DbResult<()> {
         let gate = self.tx_gate().await?;
         let h = gate.version_allocation_high_water_mark();
-        if gate.completion().watermark() != h {
-            return Err(DbError::Storage(
-                "unsettled versions at clean shutdown".into(),
-            ));
+        let settled = gate.completion().watermark();
+        if settled != h {
+            return Err(DbError::Storage(format!(
+                "unsettled versions at clean shutdown: settled through {settled}, \
+                 allocated through {h}"
+            )));
         }
         let handle = self.changefeed().await?;
         if tokio::time::Instant::now() >= deadline {

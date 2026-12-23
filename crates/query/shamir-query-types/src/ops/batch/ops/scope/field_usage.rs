@@ -3,7 +3,8 @@
 
 use crate::filter::{Filter, FilterValue};
 use crate::read::{
-    AggregateField, FieldTarget, NavStep, OpSlot, Pagination, ReadQuery, SelectExpr, SelectItem,
+    AggregateField, FieldId, FieldTarget, IdPath, NavStep, OpSlot, Pagination, ReadQuery,
+    SelectExpr, SelectItem,
 };
 use crate::write::DVal;
 
@@ -19,7 +20,10 @@ enum Node<'a> {
 pub(super) struct FieldUsage<'a> {
     pending: Vec<Node<'a>>,
     own: bool,
+    event: bool,
+    scoped: bool,
     producers: Vec<OpSlot>,
+    reserved: Option<FieldId>,
 }
 
 impl<'a> FieldUsage<'a> {
@@ -48,7 +52,9 @@ impl<'a> FieldUsage<'a> {
             self.filter(filter);
         }
         if let Some(group_by) = &query.group_by {
-            self.own |= !group_by.fields.is_empty();
+            for path in &group_by.fields {
+                self.path(path);
+            }
             if let Some(having) = &group_by.having {
                 self.filter(having);
             }
@@ -65,6 +71,30 @@ impl<'a> FieldUsage<'a> {
 
     /// Drain the worklist: own-repository usage and the referenced producers.
     pub(super) fn finish(mut self) -> (bool, Vec<OpSlot>) {
+        self.drain();
+        (self.own, self.producers)
+    }
+
+    /// Drain the worklist: whether any value reads the subscription event.
+    pub(super) fn reads_event(mut self) -> bool {
+        self.drain();
+        self.event
+    }
+
+    /// Drain the worklist: whether any value exists only inside a running
+    /// batch or delivery (`$query`, `$param`, the event).
+    pub(super) fn reads_batch(mut self) -> bool {
+        self.drain();
+        self.event || self.scoped
+    }
+
+    /// Drain the worklist: a reserved absent field id, if any is used.
+    pub(super) fn reserved_field(mut self) -> Option<FieldId> {
+        self.drain();
+        self.reserved
+    }
+
+    fn drain(&mut self) {
         while let Some(node) = self.pending.pop() {
             match node {
                 Node::Filter(filter) => self.visit_filter(filter),
@@ -72,11 +102,39 @@ impl<'a> FieldUsage<'a> {
                 Node::Data(data) => self.visit_data(data),
             }
         }
-        (self.own, self.producers)
     }
 
     fn target(&mut self, target: &FieldTarget) {
-        self.own |= matches!(target, FieldTarget::Source(_));
+        if let FieldTarget::Source(path) = target {
+            self.path(path);
+        }
+    }
+
+    fn path(&mut self, path: &IdPath) {
+        for id in path.segments() {
+            self.id(*id);
+        }
+    }
+
+    fn id(&mut self, id: FieldId) {
+        self.own = true;
+        if id.is_reserved_absent() {
+            self.reserved = Some(id);
+        }
+    }
+
+    fn aggregated(&mut self, field: &AggregateField) {
+        if let AggregateField::Field(path) = field {
+            self.path(path);
+        }
+    }
+
+    fn steps(&mut self, steps: &[NavStep]) {
+        for step in steps {
+            if let NavStep::Field(id) = step {
+                self.id(*id);
+            }
+        }
     }
 
     fn select_item(&mut self, item: &'a SelectItem) {
@@ -84,7 +142,7 @@ impl<'a> FieldUsage<'a> {
             SelectItem::All | SelectItem::CountAll { .. } => {}
             SelectItem::Field { path, .. } => self.target(path),
             SelectItem::Aggregate { field, input, .. } => {
-                self.own |= matches!(field, AggregateField::Field(_));
+                self.aggregated(field);
                 if let Some(input) = input {
                     self.value(input);
                 }
@@ -92,7 +150,7 @@ impl<'a> FieldUsage<'a> {
             SelectItem::AggregateFn {
                 field, input, args, ..
             } => {
-                self.own |= matches!(field, AggregateField::Field(_));
+                self.aggregated(field);
                 if let Some(input) = input {
                     self.value(input);
                 }
@@ -194,9 +252,9 @@ impl<'a> FieldUsage<'a> {
             | FilterValue::Int(_)
             | FilterValue::Float(_)
             | FilterValue::Binary(_)
-            | FilterValue::String(_)
-            | FilterValue::Param { .. }
-            | FilterValue::Reactive { .. } => {}
+            | FilterValue::String(_) => {}
+            FilterValue::Param { .. } => self.scoped = true,
+            FilterValue::Reactive { .. } => self.event = true,
             FilterValue::Array(items) => {
                 for item in items {
                     self.value(item);
@@ -204,8 +262,17 @@ impl<'a> FieldUsage<'a> {
             }
             FilterValue::FieldRef { path } => self.target(path),
             FilterValue::QueryRef { reference } => {
+                self.scoped = true;
+                // These ids name the producer's fields, not this operation's.
                 if has_field_step(&reference.steps) {
                     self.producers.push(reference.op);
+                    for step in &reference.steps {
+                        if let NavStep::Field(id) = step {
+                            if id.is_reserved_absent() {
+                                self.reserved = Some(*id);
+                            }
+                        }
+                    }
                 }
             }
             FilterValue::FnCall { call } => {
@@ -223,8 +290,8 @@ impl<'a> FieldUsage<'a> {
                 self.value(&cond.then);
                 self.value(&cond.or_else);
             }
-            FilterValue::LiteralKey { .. } => self.own = true,
-            FilterValue::Navigation { steps } => self.own |= has_field_step(steps),
+            FilterValue::LiteralKey { key } => self.id(*key),
+            FilterValue::Navigation { steps } => self.steps(steps),
             FilterValue::LiteralDocument { value } => self.data(value),
         }
     }
@@ -244,13 +311,13 @@ impl<'a> FieldUsage<'a> {
                 }
             }
             DVal::Map(map) => {
-                self.own |= !map.is_empty();
-                for item in map.values() {
+                for (id, item) in map {
+                    self.id(*id);
                     self.data(item);
                 }
             }
             DVal::Executable(value) => self.value(value),
-            DVal::ReflectiveKey { .. } => self.own = true,
+            DVal::ReflectiveKey { field, .. } => self.id(*field),
         }
     }
 }

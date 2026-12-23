@@ -179,3 +179,60 @@ fn rv_query_builder_2fd16c76_to_msgpack_surfaces_unknown_handle() {
         "expected UnknownOrderingTarget from to_msgpack, got {err:?}"
     );
 }
+
+#[test]
+fn return_only_of_an_unregistered_alias_errors() {
+    let mut b = Batch::new();
+    b.try_query("rows", Query::from("t")).unwrap();
+    b.return_only(["rows", "typo"]);
+    let err = b.try_build().unwrap_err();
+    assert!(matches!(&err, BuildError::UnknownAlias { alias, .. } if alias == "typo"));
+}
+
+#[test]
+fn non_finite_floats_are_refused_in_writes_and_filters() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            doc().set("a", bad).unwrap().build(scope().as_ref()),
+            Err(write::BuilderError::NonFiniteFloat)
+        ));
+        assert!(matches!(
+            Query::from("t")
+                .with_scope(scope())
+                .where_eq("a", bad)
+                .build(),
+            Err(crate::query::QueryBuildError::NonFiniteFloat)
+        ));
+        assert!(matches!(
+            write::delete("t").where_(feq("a", bad)).build(),
+            Err(write::BuilderError::NonFiniteFloat)
+        ));
+
+        let mut batch = Batch::new();
+        let handle = batch.try_query("guarded", Query::from("t")).unwrap();
+        batch.when(&handle, feq("a", bad));
+        assert!(matches!(
+            batch.try_build(),
+            Err(BuildError::NonFiniteFloat { alias }) if alias == "guarded"
+        ));
+    }
+}
+
+#[test]
+fn non_finite_call_parameters_are_refused() {
+    let mut direct = Batch::new();
+    direct.call("direct", "f", [f64::NAN]);
+    let mut delivered = Batch::new();
+    delivered.subscribe(
+        "delivered",
+        crate::batch::subscribe::Subscribe::table("t")
+            .deliver_call(shamir_query_types::call::CallOp::new("f", [f64::INFINITY]))
+            .build(),
+    );
+    for (batch, name) in [(direct, "direct"), (delivered, "delivered")] {
+        assert!(matches!(
+            batch.try_build(),
+            Err(BuildError::NonFiniteFloat { alias }) if alias == name
+        ));
+    }
+}

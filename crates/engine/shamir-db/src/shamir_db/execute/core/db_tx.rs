@@ -21,8 +21,8 @@ use shamir_types::core::own_frame::on_heap;
 use crate::access::{Action, Actor, ResourcePath};
 use crate::engine::tx::TxLockGuard;
 use crate::query::batch::{
-    execute_in_open_tx, open_interactive_tx, BatchError, BatchRequest, BatchResponse,
-    TransactionInfo,
+    execute_in_open_tx, open_interactive_tx, rollback_only_error, BatchError, BatchRequest,
+    BatchResponse, TransactionInfo,
 };
 use crate::shamir_db::execute::skip_read_quarantine_for_test;
 
@@ -388,6 +388,9 @@ impl ShamirDb {
     /// a commit-time conflict/violation. Mirrors the mapping the single-batch
     /// `execute_transactional` performs.
     ///
+    /// A tx that a refused batch left partly staged is not committed: the call
+    /// fails with `tx_rollback_only` and the context is dropped (rolled back).
+    ///
     /// Not gated by the read-quarantine (S5c-X PR8b): reads inside a tx are
     /// gated at `tx_begin`/`tx_execute` instead; commit/write semantics are
     /// out of read scope.
@@ -483,6 +486,10 @@ impl ShamirDb {
             locks.release().await;
             return Err(BatchError::query_coded("", "access_denied", e.to_string()));
         }
+        if locks.is_rollback_only() {
+            locks.release().await;
+            return Err(rollback_only_error());
+        }
         locks.disarm();
         let tx_id = tx.tx_id.0;
         let snapshot_version = tx.snapshot_version;
@@ -511,6 +518,10 @@ impl ShamirDb {
         release: ParkedTxRelease,
         wait: Option<VisibilityWait>,
     ) -> Result<TransactionInfo, BatchError> {
+        if tx.is_rollback_only() {
+            release_parked_tx(tx, &release).await;
+            return Err(rollback_only_error());
+        }
         let Some(db) = self.get_db(db_name) else {
             release_parked_tx(tx, &release).await;
             return Err(BatchError::QueryError {

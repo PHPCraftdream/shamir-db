@@ -14,6 +14,7 @@ use shamir_query_types::TableRef;
 
 use crate::dict::{self, require_detached, FieldResolver};
 use crate::write::builder_error::BuilderError;
+use crate::write::finite::dval_is_finite;
 use crate::write::ops::doc::Doc;
 
 /// Builder for [`InsertOp`].
@@ -148,6 +149,9 @@ impl Insert {
             records_idmsgpack.push(ByteBuf::from(bytes));
         }
         for dval in &self.row_dvals {
+            if !dval_is_finite(dval) {
+                return Err(BuilderError::NonFiniteFloat);
+            }
             let bytes = shamir_query_types::wire::codec::wire_encode(dval)
                 .map_err(|e| BuilderError::RecordEncode(e.to_string()))?;
             records_idmsgpack.push(ByteBuf::from(bytes));

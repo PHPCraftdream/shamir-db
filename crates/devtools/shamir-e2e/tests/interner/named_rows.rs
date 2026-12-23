@@ -10,10 +10,12 @@ use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
 use shamir_client::builder::response::BatchResponseExt;
 use shamir_client::builder::select;
+use shamir_client::builder::val::{event, ReactiveEventField};
 use shamir_client::builder::write::{doc, insert};
 use shamir_client::builder::Query;
 use shamir_client::{Client, NamedPush, NamedPushData, NamedSubscription, QueryValue};
 use shamir_connect::common::push_envelope::PushKind;
+use shamir_query_types::batch::SubBatchOp;
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex, derive_session_hmac_key};
 use shamir_query_types::read::query_result::{QueryResultValue, QueryResultValueKind};
 use shamir_query_types::read::OpSlot;
@@ -281,6 +283,65 @@ async fn subscription_pushes_are_named() {
             .expect("live write");
         let push = next_change(&mut subscription).await;
         assert_eq!(changed_sku(&push), Some("c"));
+        drop(subscription);
+        client
+    })
+    .await;
+}
+
+/// A delivered batch filters by the event that caused it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivered_batch_reads_its_event() {
+    with_client(|client: Client| async move {
+        seed(&client).await;
+        client
+            .execute_named("ic", |batch, names| {
+                let row = doc().set("sku", "put")?;
+                Ok(batch.try_insert("add", insert("items").row(row), &names.repo("main"))?)
+            })
+            .await
+            .expect("row named after an op");
+
+        let reply = client
+            .execute_named("ic", |batch, names| {
+                let main = names.repo("main");
+                let mut inner = Batch::new();
+                inner.try_query(
+                    "matched",
+                    Query::from("items")
+                        .with_scope(main)
+                        .where_eq("sku", event(ReactiveEventField::Op)),
+                )?;
+                let mut body = inner.try_build()?;
+                body.scopes.clear();
+                let deliver = SubBatchOp {
+                    batch: body,
+                    bind: Default::default(),
+                };
+                let subscribe =
+                    Subscribe::table(TableRef::with_repo("main", "items")).deliver_batch(deliver);
+                Ok(batch.subscribe("sub", subscribe.build()))
+            })
+            .await
+            .expect("subscribe");
+        let mut subscription = client
+            .named_subscription(&reply, &reply.handles)
+            .expect("granted");
+
+        client
+            .execute_named("ic", |batch, names| {
+                let row = doc().set("sku", "c")?;
+                Ok(batch.try_insert("add", insert("items").row(row), &names.repo("main"))?)
+            })
+            .await
+            .expect("live write");
+        let push = next_change(&mut subscription).await;
+        let Some(NamedPushData::Reactive(response)) = &push.data else {
+            panic!("expected the delivered batch, got {:?}", push.data);
+        };
+        let records = &response.results[&OpSlot(0)].records;
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].get_value_str("sku"), Some("put"));
         drop(subscription);
         client
     })

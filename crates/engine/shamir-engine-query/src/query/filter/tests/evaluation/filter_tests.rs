@@ -9,7 +9,11 @@ use shamir_types::mpack;
 
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 
-use crate::query::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
+use crate::query::filter::{
+    check_having_filter, check_row_filter, check_rowless_value, compile_filter, try_compile_filter,
+    Cond, Filter, FilterExpr, FilterExprOp, FilterNode, FilterValue, FnCall,
+};
+use shamir_types::core::interner::Interner;
 
 /// A one-segment numeric field path for any nonzero field id.
 fn p(id: u64) -> IdPath {
@@ -745,4 +749,88 @@ fn test_numeric_filter_is_not_named_decodable() {
         rmp_serde::from_slice(&bytes).expect("numeric bytes decode through the numeric path");
     assert_eq!(direct, filter);
     assert_eq!(wire_decode::<Filter>(&bytes).expect("wire decode"), filter);
+}
+
+/// A vector predicate has no row node, so no negation can turn it into a
+/// match, and row contexts refuse it by name.
+#[test]
+fn vector_similarity_never_matches_a_row() {
+    let vector = Filter::VectorSimilarity {
+        field: FieldTarget::Source(path1()),
+        query: vec![1.0],
+        k: 1,
+        ef_search: None,
+        oversample: None,
+    };
+    let interner = Interner::new();
+    let negated = Filter::Not {
+        filter: Box::new(vector.clone()),
+    };
+    for filter in [&vector, &negated] {
+        assert!(try_compile_filter(filter, &interner).is_err());
+        assert!(matches!(
+            compile_filter(filter, &interner),
+            FilterNode::False
+        ));
+        assert!(check_row_filter(filter).is_err());
+        assert!(check_having_filter(filter).is_err());
+    }
+}
+
+fn rowless_cond(condition: Filter) -> FilterValue {
+    FilterValue::Cond {
+        cond: Box::new(Cond::new(
+            condition,
+            FilterValue::Int(1),
+            FilterValue::Int(0),
+        )),
+    }
+}
+
+fn rowless_ref() -> FilterValue {
+    FilterValue::FieldRef {
+        path: FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
+    }
+}
+
+fn values_equal(left: FilterValue) -> Filter {
+    Filter::ValueCompare {
+        left,
+        cmp: shamir_query_types::filter::ValueCompareOp::Eq,
+        right: FilterValue::Int(1),
+    }
+}
+
+#[test]
+fn a_value_without_a_row_refuses_what_reads_one() {
+    let field = FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap());
+    let test = Filter::IsNull { field };
+    for refused in [
+        rowless_cond(test.clone()),
+        rowless_cond(Filter::Not {
+            filter: Box::new(test.clone()),
+        }),
+        rowless_cond(values_equal(rowless_cond(test.clone()))),
+        rowless_cond(values_equal(rowless_ref())),
+        FilterValue::Array(vec![rowless_cond(test)]),
+        FilterValue::Navigation { steps: Vec::new() },
+    ] {
+        assert!(check_rowless_value(&refused, true).is_err(), "{refused:?}");
+    }
+    assert!(check_rowless_value(&rowless_ref(), false).is_err());
+}
+
+#[test]
+fn a_value_without_a_row_keeps_what_needs_none() {
+    for kept in [
+        FilterValue::Int(1),
+        FilterValue::Param {
+            slot: shamir_query_types::read::BindingSlot(0),
+        },
+        rowless_cond(values_equal(FilterValue::Int(1))),
+        // Resolved against the written document.
+        rowless_ref(),
+    ] {
+        assert!(check_rowless_value(&kept, true).is_ok(), "{kept:?}");
+    }
 }

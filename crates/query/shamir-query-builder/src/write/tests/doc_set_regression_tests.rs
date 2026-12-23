@@ -16,8 +16,8 @@ use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::write::DVal;
 
 use crate::dict::{DictError, FieldResolver};
-use crate::val::col;
-use crate::write::{doc, filter_value_to_dval, BuilderError};
+use crate::val::{col, event};
+use crate::write::{doc, filter_value_to_dval};
 
 // ── dictionary scope ────────────────────────────────────────────────
 
@@ -269,48 +269,14 @@ fn rv_query_builder_20d9732a_cond_condition_counts_toward_total_depth() {
     }
 }
 
-/// A top-level reactive value is a refusal, not a stored literal
-/// (field-ID wire row 4: Reactive is a guard/event builtin, never a
-/// stored document value).
-///
-/// Failing-on-old mechanism: the old `Doc::set` matched `Reactive` only
-/// at the top level of the value — the nested tests below fail against
-/// the old top-level-only check, and this one pins the refusal kind.
+/// An event reference is an ordinary operand of a written value, at any
+/// depth: a delivery replaces it, and batch entry refuses it elsewhere (the
+/// engine's `event_outside_delivery_tests`), so it is never stored as such.
 #[test]
-fn doc_set_reactive_top_level_is_refused() {
-    let fv = FilterValue::Reactive {
-        field: ReactiveEventField::Key,
-    };
-    match doc().set("f", fv) {
-        Ok(_) => panic!("a reactive value must be refused"),
-        Err(BuilderError::FieldValueCodec(_)) => {}
-        Err(e) => panic!("unexpected error kind: {e}"),
-    }
-}
-
-/// A reactive value nested inside an array must also be refused — the
-/// refusal is recursive over the whole value tree.
-#[test]
-fn doc_set_reactive_nested_in_array_is_refused() {
-    let fv = FilterValue::Array(vec![
-        FilterValue::Int(1),
-        FilterValue::Reactive {
-            field: ReactiveEventField::Op,
-        },
-    ]);
-    match doc().set("f", fv) {
-        Ok(_) => panic!("a reactively nested value must be refused"),
-        Err(BuilderError::FieldValueCodec(_)) => {}
-        Err(e) => panic!("unexpected error kind: {e}"),
-    }
-}
-
-/// A reactive value hidden behind a `$cond` branch or a `$fn` argument
-/// must also be refused: the recursive walk covers the embedded
-/// condition tree and expression arguments.
-#[test]
-fn doc_set_reactive_nested_in_cond_and_fncall_is_refused() {
-    let cond = FilterValue::Cond {
+fn doc_set_accepts_event_references_at_any_depth() {
+    let top = event(ReactiveEventField::Key);
+    let in_array = FilterValue::Array(vec![FilterValue::Int(1), event(ReactiveEventField::Op)]);
+    let in_cond = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
                 field: FieldTarget::Source(
@@ -318,32 +284,28 @@ fn doc_set_reactive_nested_in_cond_and_fncall_is_refused() {
                 ),
                 value: FilterValue::Bool(true),
             },
-            FilterValue::Reactive {
-                field: ReactiveEventField::Table,
-            },
+            event(ReactiveEventField::Table),
             FilterValue::String("f".to_string()),
         )),
     };
-    match doc().set("f", cond) {
-        Ok(_) => panic!("a reactive `then` branch must be refused"),
-        Err(BuilderError::FieldValueCodec(_)) => {}
-        Err(e) => panic!("unexpected error kind: {e}"),
-    }
-
-    let fncall = FilterValue::FnCall {
+    let in_call = FilterValue::FnCall {
         call: FnCall::complex(
             "COALESCE",
             vec![
                 FilterValue::Int(1),
-                FilterValue::Reactive {
-                    field: ReactiveEventField::CommitVersion,
-                },
+                event(ReactiveEventField::CommitVersion),
             ],
         ),
     };
-    match doc().set("g", fncall) {
-        Ok(_) => panic!("a reactive `$fn` argument must be refused"),
-        Err(BuilderError::FieldValueCodec(_)) => {}
-        Err(e) => panic!("unexpected error kind: {e}"),
+    for value in [top, in_array, in_cond, in_call] {
+        let record = doc()
+            .set("f", value.clone())
+            .expect("an event reference is admitted")
+            .build(&TestDict)
+            .expect("record lowers");
+        let DVal::Map(map) = record else {
+            panic!("a record is a map");
+        };
+        assert_eq!(map.get(&fid("f")), Some(&filter_value_to_dval(value)));
     }
 }

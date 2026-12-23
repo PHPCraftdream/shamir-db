@@ -147,8 +147,11 @@ fn logical_value_accounting_covers_every_variant_and_nested_lengths() {
 
 #[tokio::test]
 async fn unsent_buffer_budget_bounds_many_repository_remainders() {
-    const REPOSITORIES: usize = 128;
-    const RECORDS_PER_REPOSITORY: usize = 10;
+    // Each remainder stays below one chunk, all together exceed the budget.
+    // Every repository is an on-disk store: 128 of them took over 500 s on a
+    // busy Windows runner.
+    const REPOSITORIES: usize = 16;
+    const RECORDS_PER_REPOSITORY: usize = 96;
     const VALUE_BYTES: usize = 16 * 1024;
     let root = tempfile::tempdir().unwrap();
     let repositories: Vec<String> = (0..REPOSITORIES)
@@ -195,7 +198,8 @@ async fn unsent_buffer_budget_bounds_many_repository_remainders() {
         largest_record_charge
     );
     let large_root = tempfile::tempdir().unwrap();
-    let large_home = import_home(large_root.path(), &repositories).await;
+    let large_repositories = &repositories[..1];
+    let large_home = import_home(large_root.path(), large_repositories).await;
     let large_value = LogicalValue::Set(vec![LogicalValue::Big("7".repeat(16 * 1024))]);
     let large_item = RecordItem {
         repository: repositories[0].clone(),
@@ -203,7 +207,13 @@ async fn unsent_buffer_budget_bounds_many_repository_remainders() {
         raw_key: vec![0; 16],
         value: large_value.clone(),
     };
-    let large_path = write_records(large_root.path(), &repositories, 1, 0, Some(large_value));
+    let large_path = write_records(
+        large_root.path(),
+        large_repositories,
+        1,
+        0,
+        Some(large_value),
+    );
     let large_loaded = run_inner_for_test(
         &large_home,
         "app",

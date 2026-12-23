@@ -4,6 +4,7 @@ use crate::query::batch::exec_scope::ExecScope;
 use crate::query::batch::execution_deadline::warn_if_op_slow;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 use crate::query::batch::op_watchdog::register_op_watchdog;
+use crate::query::batch::producers::load_producers;
 use crate::query::batch::query_runner::{
     build_resolved_refs, commit_error_transaction_info, plan_abort_fault, resolve_skip,
     skip_or_abort, skipped_query_result, QueryRunner,
@@ -86,6 +87,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
 
             let deps = plan.edge_provenance.get(alias);
             let resolved_refs = build_resolved_refs(&all_results, deps);
+            let producers = on_heap(|| load_producers(queries, &resolved_refs, resolver)).await;
 
             // Epic03/B (#645): own `when` false, or cascaded from a
             // skipped DataFlow/Both dependency — do NOT execute the op.
@@ -99,6 +101,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                     &resolved_refs,
                     params,
                     resolver.scalar_resolver(),
+                    producers.clone(),
                 ),
             )? {
                 let result = skipped_query_result();
@@ -120,6 +123,7 @@ pub(in crate::query::batch) async fn execute_plan_tx_impl(
                 depth,
                 params,
                 scope,
+                producers,
                 pending_shape: None,
             };
             let op_started = Instant::now();

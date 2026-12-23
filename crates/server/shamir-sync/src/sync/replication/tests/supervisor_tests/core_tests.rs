@@ -84,7 +84,7 @@ pub(crate) async fn build_db() -> Arc<ShamirDb> {
 
 /// Write `n` rows into `app/main/items` on the leader, then poll until all `n`
 /// events are durable in the journal (the journal writer is async).
-async fn write_rows(leader: &ShamirDb, base: usize, n: usize) {
+pub(crate) async fn write_rows(leader: &ShamirDb, base: usize, n: usize) {
     let owner = Actor::User(principal64_from_username("alice"));
     let before = leader
         .read_changelog_from_journal("app", "main", 0, 100_000)

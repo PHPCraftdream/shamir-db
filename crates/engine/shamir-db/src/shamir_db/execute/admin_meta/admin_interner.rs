@@ -4,7 +4,6 @@
 //! They are transport-only: the server resolves ids / names; building a
 //! client-side auto-cache is deferred to Stage 5.
 
-use crate::access::{Action, ResourcePath};
 use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::QueryResult;
 use shamir_query_types::admin::types::{
@@ -25,9 +24,10 @@ use super::helpers::admin_typed_result;
 impl ShamirAdminExecutor {
     /// Dump the repo interner dictionary (id → name).
     ///
-    /// Read-style admin op: authorizes `Action::Read` on the repo Store
-    /// resource. Without `since` the full dictionary is returned; with
-    /// `since` only entries with id > `since` are (delta refresh).
+    /// Read-style admin op, authorized by
+    /// [`ShamirDb::authorize_dictionary_read`](crate::ShamirDb::authorize_dictionary_read).
+    /// Without `since` the full dictionary is returned; with `since` only
+    /// entries with id > `since` are (delta refresh).
     ///
     /// The reported `watermark` is the highest gap-free id present in the
     /// returned snapshot — the `entries_after` high-water mark, or for a
@@ -57,11 +57,7 @@ impl ShamirAdminExecutor {
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
         self.shamir
-            .authorize_access(
-                &self.actor,
-                &ResourcePath::store(self.db_name.clone(), op.interner_dump.clone()),
-                Action::Read,
-            )
+            .authorize_dictionary_read(&self.actor, &self.db_name, &op.interner_dump)
             .await
             .map_err(err_access)?;
 
@@ -109,9 +105,9 @@ impl ShamirAdminExecutor {
 
     /// Register field NAMES, returning the assigned ids in request order.
     ///
-    /// Write-style admin op: authorizes `Action::Write` on the repo Store
-    /// resource. Anyone who can write records already interns via the
-    /// write path (`write_exec`), so touch is the explicit equivalent.
+    /// Write-style admin op, authorized by
+    /// [`ShamirDb::authorize_dictionary_write`](crate::ShamirDb::authorize_dictionary_write):
+    /// writing a table needs the ids of its new field names.
     /// Newly-minted ids are persisted (`mgr.persist()`) so they survive a
     /// crash. §9.4: a key is ALWAYS a name; `"42"` interns to whatever id
     /// the interner assigns, never raw id 42.
@@ -137,11 +133,7 @@ impl ShamirAdminExecutor {
             |e: shamir_types::access::AccessError| err_code("access_denied", e.to_string());
 
         self.shamir
-            .authorize_access(
-                &self.actor,
-                &ResourcePath::store(self.db_name.clone(), op.interner_touch.clone()),
-                Action::Write,
-            )
+            .authorize_dictionary_write(&self.actor, &self.db_name, &op.interner_touch)
             .await
             .map_err(err_access)?;
 

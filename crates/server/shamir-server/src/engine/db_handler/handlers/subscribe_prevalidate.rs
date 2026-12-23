@@ -16,7 +16,8 @@ use shamir_collections::TMap;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{
-    BatchOp, BatchRequest, BatchResponse, BatchTreeVisitor, QueryEntry,
+    filter_reads_batch, subscription_reserved_field, BatchOp, BatchRequest, BatchResponse,
+    BatchTreeVisitor, QueryEntry,
 };
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::query_result::QueryResultValue;
@@ -206,6 +207,13 @@ async fn validate_subscribe(
     actor: &Actor,
     op: &SubscribeOp,
 ) -> Result<(), Box<DbResponse>> {
+    // Compiled once and kept: an id no record can carry would stay wrong.
+    if subscription_reserved_field(op).is_some() {
+        return Err(Box::new(crate::db_handler::db_error_response(
+            "unknown_field_id",
+            "a subscription may not use a reserved absent field id",
+        )));
+    }
     for source in &op.subscribe {
         let member = db
             .get_db(db_name)
@@ -260,6 +268,20 @@ async fn validate_subscribe(
                 return Err(Box::new(crate::db_handler::db_error_response(
                     "subscription_filter_unsupported_operator",
                     format!("subscription filter uses unsupported operator: {unsupported}"),
+                )));
+            }
+            // The engine never sees this filter: its own refusals belong here.
+            if let Err(message) = shamir_db::query::filter::check_row_filter(filter) {
+                return Err(Box::new(crate::db_handler::db_error_response(
+                    "validation",
+                    message,
+                )));
+            }
+            if filter_reads_batch(filter) {
+                return Err(Box::new(crate::db_handler::db_error_response(
+                    "validation",
+                    "a subscription filter runs outside a batch: $query, $param and the event \
+                     have no value in it",
                 )));
             }
         }

@@ -13,6 +13,7 @@ use shamir_types::types::record_id::RecordId;
 
 use crate::query::batch::BatchError;
 use crate::types::value::QueryValue;
+use crate::DbError;
 
 use super::super::super::admin_dispatch::ShamirAdminExecutor;
 use super::super::apply::later::table_moved;
@@ -149,7 +150,10 @@ async fn observe(
     let table = shamir
         .get_table(db, target.repo, target.table)
         .await
-        .map_err(|_| postcondition("target validator binding table is unavailable"))?;
+        .map_err(|error| match error {
+            DbError::NotFound(_) => postcondition("target validator binding table is unavailable"),
+            _ => durability_error(),
+        })?;
     let system = shamir.system_store();
     let repo = shamir
         .get_db(db)
@@ -203,7 +207,7 @@ async fn observe(
     let row = system
         .load_validator(target.validator)
         .await
-        .map_err(|_| postcondition("validator catalogue reverse references are unreadable"))?
+        .map_err(|_| durability_error())?
         .ok_or_else(|| postcondition("validator catalogue row disappeared"))?;
     let row_id = row
         .get("_id")
@@ -271,9 +275,7 @@ async fn read_bindings(table: &TableManager) -> Result<Option<PersistedValidator
     let mut batches = view.scan_prefix_stream(key.as_bytes().to_vec().into(), 16);
     let mut persisted = None;
     while let Some(batch) = batches.next().await {
-        for (found, data) in
-            batch.map_err(|_| postcondition("validator binding metadata read failed"))?
-        {
+        for (found, data) in batch.map_err(|_| durability_error())? {
             if found.as_ref() != key.as_bytes() {
                 continue;
             }
@@ -377,6 +379,6 @@ fn postcondition(message: &str) -> BatchError {
 fn durability_error() -> BatchError {
     coded(
         "schema_migration_durability_unavailable",
-        "could not establish validator binding durability".into(),
+        "could not read or persist validator binding state".into(),
     )
 }

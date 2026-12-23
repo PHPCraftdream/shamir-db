@@ -42,7 +42,8 @@ export type SubscriptionHandler =
   | ((ev: SubscriptionEvent) => void)
   | {
       onEvent(ev: SubscriptionEvent): void;
-      onDetached?(): void;
+      /** `error` is set when the connection was lost, not closed by the caller. */
+      onDetached?(error?: Error): void;
     };
 
 /** Per-sub cap on the early-arrival buffer (drop NEW). */
@@ -51,7 +52,7 @@ const EARLY_BUFFER_CAP = 256;
 /** Aggregate cap across ALL subs' early buffers (drop NEW). */
 const EARLY_BUFFER_AGGREGATE_CAP = 1024;
 
-function isDetachable(handler: SubscriptionHandler): handler is { onEvent(ev: SubscriptionEvent): void; onDetached?(): void } {
+function isDetachable(handler: SubscriptionHandler): handler is Exclude<SubscriptionHandler, (ev: SubscriptionEvent) => void> {
   return typeof handler !== 'function';
 }
 
@@ -61,6 +62,9 @@ export class SubscriptionRouter {
 
   /** Buffers frames that arrived before the handler was registered. */
   private earlyBuffer = new Map<SubId, SubscriptionEvent[]>();
+
+  /** Set once no further push can arrive. */
+  private ended: { error: Error | undefined } | undefined;
 
   /** Total frames dropped by the per-sub or aggregate early cap. */
   private earlyDroppedCount = 0;
@@ -94,6 +98,24 @@ export class SubscriptionRouter {
         if (this.handlers.get(id) !== handler) return;
         this.deliver(handler, ev);
       }
+    }
+    if (this.ended !== undefined && this.handlers.get(id) === handler) {
+      this.handlers.delete(id);
+      this.detach(id, handler, this.ended.error);
+    }
+  }
+
+  /**
+   * The connection is over: detach every handler, now and as it registers.
+   * `error` is the loss; without it the caller closed. Frames already buffered
+   * stay for their handler. The first call wins.
+   */
+  end(error?: Error): void {
+    if (this.ended !== undefined) return;
+    this.ended = { error };
+    for (const [id, handler] of [...this.handlers]) {
+      this.handlers.delete(id);
+      this.detach(id, handler, error);
     }
   }
 
@@ -159,8 +181,8 @@ export class SubscriptionRouter {
     else handler(ev);
   }
 
-  private detach(id: SubId, handler: SubscriptionHandler): void {
-    if (isDetachable(handler)) handler.onDetached?.();
+  private detach(id: SubId, handler: SubscriptionHandler, error?: Error): void {
+    if (isDetachable(handler)) handler.onDetached?.(error);
   }
 
   private earlyBufferedTotal(): number {

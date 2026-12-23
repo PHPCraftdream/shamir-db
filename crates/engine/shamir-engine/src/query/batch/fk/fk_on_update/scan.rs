@@ -279,7 +279,7 @@ pub(super) async fn any_child_references(
     // full-scan fallback the moment ANY value can't be resolved via the
     // index.
     let idx_name = if field_path.len() == 1 {
-        table.find_single_field_index(&[key.id()])
+        table.plan_single_field_index(&[key.id()])
     } else {
         None
     };
@@ -296,7 +296,7 @@ pub(super) async fn any_child_references(
             // wrongly let a FK-referencing child row pass the check).
             match table
                 .index_manager_ref()
-                .lookup_by_index(idx_name, std::slice::from_ref(&inner_value))
+                .lookup_planned(idx_name, std::slice::from_ref(&inner_value))
                 .await?
             {
                 Some(ids) => {

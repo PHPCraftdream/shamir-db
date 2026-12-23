@@ -28,6 +28,9 @@ pub enum QueryBuildError {
     /// builder rejects this case in `build()`; `try_build()` mirrors that.
     #[error("having() requires a preceding group_by(); a HAVING filter without GROUP BY produces an empty-group query")]
     HavingWithoutGroupBy,
+    /// A `where` or `having` filter holds `NaN` or an infinity.
+    #[error("a filter cannot hold a non-finite float (NaN or infinity)")]
+    NonFiniteFloat,
     /// `page()` was called with `page == 0`. Pages are 1-based; `0` is
     /// silently treated as page 1 by the wire `Pagination::resolve()`
     /// (`saturating_sub`), so it is almost always a caller mistake.

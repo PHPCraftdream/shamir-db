@@ -114,8 +114,10 @@ function fluent(op: InsertOp): FluentInsertOp {
  * an array internally.
  *
  * Each record is a `WriteValue` — plain literals OR computed expressions
- * (`filter.fn('NOW')`, `filter.ref('price')`, …) produced by the `filter.*`
- * constructors. This mirrors Rust `write::Doc::set(key, impl Into<FilterValue>)`.
+ * (`filter.fn('NOW')`, …) produced by the `filter.*` constructors. `filter.ref`
+ * is an argument of `filter.fn` only and reads a field of the same written
+ * record, never of a stored row; a `filter.cond` here may compare values only
+ * (`filter.valueEq`, …), not test a field. This mirrors Rust `write::Doc::set(key, impl Into<FilterValue>)`.
  *
  * `opts.returningFields`, when provided, emits an `InsertSelect` projection
  * on the wire so each returned row carries only the named fields. Mirror of
@@ -161,8 +163,10 @@ export class UpdateBuilder {
 
   /**
    * Set the fields to update. The record may mix plain literals and computed
-   * expressions (`filter.fn('NOW')`, `filter.ref('subtotal')`, …) — mirrors
-   * Rust `Doc::set`. Required before `.build()`.
+   * expressions (`filter.fn('NOW')`, …) — mirrors
+   * Rust `Doc::set`. Required before `.build()`. `filter.ref`
+   * is an argument of `filter.fn` only and reads a field of this same `set`
+   * record, not of the row being updated.
    */
   set(obj: WriteValue): this {
     this.setValue = obj as WireValue;

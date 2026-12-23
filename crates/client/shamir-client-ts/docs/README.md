@@ -1158,6 +1158,12 @@ const info = await client.txCommit('my_app', opened.tx_handle);
 // await client.txRollback('my_app', opened.tx_handle);
 ```
 
+**Refused batches:** if a refused `txExecute` had already staged writes, the
+transaction can only be rolled back: further `txExecute` and `txCommit` reject
+with `tx_rollback_only` (`clientAction: 'rollback_and_restart'`, not
+retryable). `db.tx` rolls it back for you. A batch refused before it staged
+anything leaves the transaction usable.
+
 **Caveat:** a `txExecute` does not see its own uncommitted writes from a prior `txExecute`. Writes become visible only after `txCommit`. If you need read-your-writes, commit then read in a fresh query.
 
 ---

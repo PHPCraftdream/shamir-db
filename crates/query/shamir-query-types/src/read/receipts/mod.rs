@@ -8,11 +8,12 @@ mod typed_reply_id;
 mod typed_reply_id_decode;
 
 pub use base::{
-    BackupProgress, BackupReceiptDto, BackupRepoProgress, BackupSchedule, BackupScheduleLastRun,
-    BackupScheduleRuns, CancelBackupReceipt, DescribeTableReceipt, ListIndexesReceipt,
-    SchemaGetReceipt, SchemaIndexEntry, SchemaMutationReceipt, SchemaReceiptDto,
-    StartBackupReceipt, StatusBackupReceipt, ValidatorBindingDto, VisibilityDependencyCode,
-    VisibilityDependencyPending,
+    admin_reply_key, admin_reply_members, is_admin_reply, BackupProgress, BackupReceiptDto,
+    BackupRepoProgress, BackupSchedule, BackupScheduleLastRun, BackupScheduleRuns,
+    CancelBackupReceipt, DescribeTableReceipt, ListIndexesReceipt, SchemaGetReceipt,
+    SchemaIndexEntry, SchemaMutationReceipt, SchemaReceiptDto, StartBackupReceipt,
+    StatusBackupReceipt, ValidatorBindingDto, VisibilityDependencyCode,
+    VisibilityDependencyPending, ADMIN_REPLY_MEMBERS, JOURNAL_HOLD_MEMBERS,
 };
 pub use service::{
     AccessAckReceipt, AccessGroup, AccessPrincipal, AccessPrincipals, AccessReceiptDto,

@@ -513,14 +513,14 @@ impl<'a> ValidatorDb<'a> {
         if let Some(inner_value) = qv_scalar_to_inner(value) {
             {
                 let field_path = [field.get()];
-                if let Some(idx_name) = target.find_single_field_index(&field_path) {
+                if let Some(idx_name) = target.plan_single_field_index(&field_path) {
                     // P0-3a (#1011): `None` = DROP in its drain→sweep window —
                     // index momentarily unusable; fall through to the full scan
                     // below instead of treating it as "no match" (which would
                     // wrongly let a duplicate pass validation).
                     if let Some(ids) = target
                         .index_manager_ref()
-                        .lookup_by_index(idx_name, std::slice::from_ref(&inner_value))
+                        .lookup_planned(idx_name, std::slice::from_ref(&inner_value))
                         .await?
                     {
                         for id in ids.iter() {
@@ -656,14 +656,14 @@ impl<'a> ValidatorDb<'a> {
         if let Some(inner_value) = qv_scalar_to_inner(value) {
             {
                 let field_path = [field.get()];
-                if let Some(idx_name) = table.find_single_field_index(&field_path) {
+                if let Some(idx_name) = table.plan_single_field_index(&field_path) {
                     // P0-3a (#1011): `None` = DROP in its drain→sweep window —
                     // index momentarily unusable; fall through to the committed
                     // full-scan fallback below instead of treating it as "no
                     // match" (which would wrongly let a same-field duplicate pass).
                     if let Some(ids) = table
                         .index_manager_ref()
-                        .lookup_by_index(idx_name, std::slice::from_ref(&inner_value))
+                        .lookup_planned(idx_name, std::slice::from_ref(&inner_value))
                         .await?
                     {
                         // Audit 1.5/3.2: `ids` is now `Arc<[RecordId]>` (sorted slice); iterate.

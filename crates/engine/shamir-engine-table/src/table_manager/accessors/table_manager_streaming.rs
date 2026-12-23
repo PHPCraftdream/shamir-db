@@ -11,6 +11,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use super::chunked_snapshot_scan::ChunkedSnapshotScan;
+use crate::read::vector::filtered_vector::snapshot_vector_query;
 use crate::record_cow::RecordCow;
 use crate::support::model::table::Table;
 use crate::support::test_seams::tx_scan_overlay::{
@@ -966,6 +967,7 @@ impl TableManager {
     ) -> DbResult<()> {
         let batch_size = 1000;
         match query.r#where.as_ref() {
+            Some(filter) if snapshot_vector_query(filter).is_some() => {} // locked by the read
             Some(filter) => {
                 let stream = self.filter_stream(batch_size, filter, ctx).await?;
                 futures::pin_mut!(stream);

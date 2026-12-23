@@ -13,6 +13,7 @@ use shamir_engine_query::query::filter::{compile_filter_with_context, Filter};
 use shamir_engine_query::query::read::{
     exec, QueryRecord, QueryResult, QueryStats, ReadQuery, SelectItem,
 };
+use shamir_index::base_index::index_definition::PlannedIndex;
 use shamir_index::base_index::sorted_index_manager::decode_covering_projection;
 use shamir_query_types::read::FieldTarget;
 use shamir_storage::error::{DbError, DbResult};
@@ -25,7 +26,7 @@ use crate::read::dispatch::explain::{
     apply_select_value_bytes, finalize_qvs, order_slot_keys, paginate_ids, try_project_page_only,
     try_project_page_only_bytes,
 };
-use crate::read::execution::dispatch::versions_from_matched;
+use crate::read::execution::dispatch::{collect_versions, versions_from_matched};
 use crate::read::numeric_row::RowContract;
 use crate::table_manager::TableManager;
 
@@ -73,6 +74,7 @@ impl TableManager {
                 && !query.count_total
                 && !exec::has_aggregates(&query.select)
                 && !query.select.distinct
+                && !query.with_version
                 && !query.select.items.is_empty()
             {
                 // Guard 5: every item must be SelectItem::Field { path: [single_seg], .. }
@@ -323,6 +325,9 @@ impl TableManager {
                 exec::apply_aggregate_all_with_context(&matched, &query.select, interner, ctx)?
             };
 
+            if query.select.distinct {
+                result_qv = exec::apply_distinct_qv(result_qv);
+            }
             if let Some(ref order_by) = query.order_by {
                 shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
                     &mut result_qv,
@@ -412,6 +417,11 @@ impl TableManager {
                     },
                 )
                 .with_pagination(pagination)
+                .with_versions(versions_from_matched(
+                    query,
+                    self.mvcc_store_ref(),
+                    &matched,
+                ))
                 .with_corrupt_records(corrupt));
             }
 
@@ -423,7 +433,7 @@ impl TableManager {
                 self.name(),
                 &mut corrupt,
             )?;
-            let keep_ids = contract.is_numeric() && !query.select.distinct;
+            let keep_ids = (contract.is_numeric() || query.with_version) && !query.select.distinct;
             let (paged_qv, paged_ids, pagination) =
                 finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx)?;
             let paged: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
@@ -447,10 +457,10 @@ impl TableManager {
                 },
             )
             .with_pagination(pagination)
-            .with_versions(versions_from_matched(
-                query,
+            .with_versions(collect_versions(
+                query.with_version,
                 self.mvcc_store_ref(),
-                &matched,
+                &paged_ids,
             ))
             .with_corrupt_records(corrupt))
         }
@@ -466,7 +476,7 @@ impl TableManager {
         query: &ReadQuery,
         ctx: &FilterContext<'_>,
         interner: &Interner,
-        index_name: u64,
+        index: PlannedIndex,
         lookup_sets: &[Vec<InnerValue>],
         residual: Option<&Filter>,
         contract: RowContract,
@@ -489,7 +499,7 @@ impl TableManager {
             // matches", which is strictly worse than the pre-fix status quo.
             let ids = match self
                 .index_manager_ref()
-                .lookup_by_index(index_name, values)
+                .lookup_planned(index, values)
                 .await?
             {
                 Some(ids) => ids,
@@ -509,6 +519,8 @@ impl TableManager {
         let has_group_by = query.group_by.is_some();
         let has_agg = exec::has_aggregates(&query.select);
         let needs_inner = has_group_by || has_agg;
+
+        let index_name = index.name_interned;
 
         // Resolve index name for stats — needed by both paths below.
         let index_name_str = interner
@@ -667,6 +679,11 @@ impl TableManager {
                         },
                     )
                     .with_pagination(pagination)
+                    .with_versions(versions_from_matched(
+                        query,
+                        self.mvcc_store_ref(),
+                        &matched,
+                    ))
                     .with_corrupt_records(corrupt),
                 ));
             }
@@ -706,10 +723,10 @@ impl TableManager {
                     },
                 )
                 .with_pagination(pagination)
-                .with_versions(versions_from_matched(
-                    query,
+                .with_versions(collect_versions(
+                    query.with_version,
                     self.mvcc_store_ref(),
-                    &matched,
+                    &row_ids,
                 ))
                 .with_corrupt_records(corrupt),
             ))

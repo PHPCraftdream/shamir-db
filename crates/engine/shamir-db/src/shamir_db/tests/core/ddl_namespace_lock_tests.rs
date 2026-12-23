@@ -286,3 +286,49 @@ async fn rv_db_c57ea68c_repo_creation_waits_for_namespace_guard() {
     drop(guard);
     assert!(matches!(create.await, Err(crate::DbError::NotFound(_))));
 }
+
+/// The reply of an index that is already there may not read as a creation: a
+/// new sorted index answers `[name, table, false, true]`.
+#[tokio::test]
+async fn existing_sorted_index_reply_differs_from_a_creation() {
+    let db = schema_db().await;
+    let scope = field_scope(&db, "testdb", "main", &["email"]).await;
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.scopes([scope.scope.clone()]);
+    batch.create_index(
+        "index",
+        ddl::create_index("by_email", "users")
+            .field("email")
+            .sorted()
+            .if_not_exists()
+            .try_build(scope.resolver.as_ref())
+            .unwrap(),
+    );
+    let request = batch.try_build().expect("build request");
+    let text = |value: &str| DVal::String(value.to_string());
+    let expected = [
+        vec![
+            text("by_email"),
+            text("users"),
+            DVal::Bool(false),
+            DVal::Bool(true),
+        ],
+        vec![
+            text("by_email"),
+            text("users"),
+            text("main"),
+            DVal::Bool(false),
+            DVal::Bool(true),
+        ],
+    ];
+    for values in expected {
+        let response = db.execute("testdb", &request).await.unwrap();
+        let QueryRecord::Result(DVal::Array(actual), None) =
+            &response.results[&OpSlot(0)].records[0]
+        else {
+            panic!("expected admin result array");
+        };
+        assert_eq!(actual, &values);
+    }
+}

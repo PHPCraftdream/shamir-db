@@ -53,7 +53,7 @@ pub(in super::super) async fn capture(
         }
         SchemaMigrationOp::CreateIndex(op) => {
             table(executor, &op.repo, &op.table, &mut state).await?;
-            index(executor, &op.repo, &op.table, &op.create_index, &mut state).await;
+            index(executor, &op.repo, &op.table, &op.create_index, &mut state).await?;
         }
         SchemaMigrationOp::RenameTable(op) => {
             table(executor, &op.repo, &op.rename_table, &mut state).await?;
@@ -66,8 +66,8 @@ pub(in super::super) async fn capture(
         }
         SchemaMigrationOp::RenameIndex(op) => {
             table(executor, &op.repo, &op.table, &mut state).await?;
-            index(executor, &op.repo, &op.table, &op.rename_index, &mut state).await;
-            index(executor, &op.repo, &op.table, &op.to, &mut state).await;
+            index(executor, &op.repo, &op.table, &op.rename_index, &mut state).await?;
+            index(executor, &op.repo, &op.table, &op.to, &mut state).await?;
         }
         SchemaMigrationOp::SetTableSchema(op) => {
             table(executor, &op.repo, &op.set_table_schema, &mut state).await?;
@@ -115,9 +115,10 @@ async fn index(
     table: &str,
     name: &str,
     state: &mut StepState,
-) {
-    let present = on_heap(|| index_exists(executor, repo, table, name)).await;
+) -> Result<(), BatchError> {
+    let present = on_heap(|| index_exists(executor, repo, table, name)).await?;
     state.present.push(present);
+    Ok(())
 }
 
 /// Whether `error` leaves nothing in doubt about what was written.

@@ -323,3 +323,23 @@ async fn malformed_data_frame_closes_and_preserves_earlier_frames() {
     .expect("no hang");
     task.await.expect("reader_task panicked");
 }
+
+/// The server may end the link while the client is closing it: the cause is
+/// then the close, not a loss.
+#[tokio::test]
+async fn a_close_the_caller_began_is_not_reported_as_a_loss() {
+    let state = make_state();
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let task = spawn_reader(reader, &state);
+    let (_tx, _rx, term) = register_sub(&state, 3);
+
+    state.begin_close();
+    writer.shutdown().await.expect("shutdown writer");
+
+    let cause = tokio::time::timeout(WAIT, term)
+        .await
+        .expect("no hang")
+        .expect("termination cause");
+    assert!(matches!(cause, CloseCause::LocalClose), "{cause:?}");
+    task.await.expect("reader_task panicked");
+}

@@ -525,3 +525,23 @@ describe('numeric dial bridge: request lowering', () => {
 function selectExprAdd(): Parameters<typeof select.expr>[0] {
   return { op: 'add', left: { op: 'field', path: ['a'] }, right: { op: 'literal', value: 1 } };
 }
+
+describe('subscribe members the builder sets', () => {
+  const root = (op: object) => ({
+    op: 'execute', query_version: 5, db: 'db', batch: { id: 1, queries: { s: op } },
+  });
+
+  it('keeps incarnations', () => {
+    const request = root(subscribe({ table: 't' }, { incarnations: true }));
+    const lowered = lowerDbRequest(request) as unknown as {
+      batch: { queries: Record<string, { op: Record<string, unknown> }> };
+    };
+    expect(lowered.batch.queries['0']!.op['incarnations']).toBe(true);
+    expect(() => encodeDbRequest(lowered as never)).not.toThrow();
+  });
+
+  it('refuses a member beside the delivery object', () => {
+    const request = root({ subscribe: [{ table: 't', events: 'all' }], deliver: { call: { call: 'f' }, extra: 1 } });
+    expect(() => lowerDbRequest(request)).toThrow(/extra/);
+  });
+});

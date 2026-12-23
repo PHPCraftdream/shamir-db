@@ -2,13 +2,16 @@ use shamir_collections::{new_map, TMap};
 use shamir_db::access::Actor;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, SubBatchOp,
+    bind_event_call, bind_event_sub_batch, BatchLimits, BatchOp, BatchRequest, BatchResponse,
+    EventValues, QueryEntry, SubBatchOp,
 };
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{OpSlot, ScopeTable};
 use shamir_query_types::subscription_wire::{
     encode_subscription_data, SubscriptionData, SubscriptionWireError,
 };
+use shamir_tx::changefeed::RecordChange;
+use shamir_tx::ChangeOp;
 
 use crate::subscriptions::payload::make_reactive_error_data;
 
@@ -41,6 +44,23 @@ fn encode_reactive_success(response: BatchResponse) -> Result<Vec<u8>, Subscript
 
 fn reactive_failure() -> Result<Vec<u8>, SubscriptionWireError> {
     make_reactive_error_data()
+}
+
+/// The values of one change's event; `key` is the hex of its raw key.
+fn event_values<'a>(
+    change: &'a RecordChange,
+    key: &'a str,
+    commit_version: u64,
+) -> EventValues<'a> {
+    EventValues {
+        table: &change.table,
+        op: match change.op {
+            ChangeOp::Put => "put",
+            ChangeOp::Delete => "delete",
+        },
+        key,
+        commit_version: commit_version as i64,
+    }
 }
 
 /// Unwrap the numeric wrapper result into the child `BatchResponse`,
@@ -84,16 +104,23 @@ pub(crate) async fn execute_reactive_batch(
     repo: &str,
     actor: &Actor,
     sub_batch: &SubBatchOp,
-    _change: &shamir_tx::changefeed::RecordChange,
-    _commit_version: u64,
+    change: &RecordChange,
+    commit_version: u64,
     query_limits: &BatchLimits,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
+    // Every delivery binds its own copy: nothing of one event reaches another.
+    let mut sub_batch = sub_batch.clone();
+    let key = hex::encode(&change.key);
+    let event = event_values(change, &key, commit_version);
+    if bind_event_sub_batch(&mut sub_batch, &event).is_err() {
+        return reactive_failure();
+    }
     let scope_fence = live_scope_fence(db, db_name, repo)
         .await
         .map(|s| vec![s])
         .unwrap_or_default();
     if sub_batch.bind.is_empty() {
-        let mut child = sub_batch.batch.clone();
+        let mut child = sub_batch.batch;
         child.scopes = scope_fence;
         child.limits = query_limits.clone();
         return match db.execute_as(actor.clone(), db_name, &child).await {
@@ -101,17 +128,18 @@ pub(crate) async fn execute_reactive_batch(
             Err(_) => reactive_failure(),
         };
     }
+    let id = sub_batch.batch.id;
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
         OpSlot(0),
         QueryEntry {
             op: BatchOp::Batch(SubBatchOp {
                 batch: {
-                    let mut batch = sub_batch.batch.clone();
+                    let mut batch = sub_batch.batch;
                     batch.limits = query_limits.clone();
                     batch
                 },
-                bind: sub_batch.bind.clone(),
+                bind: sub_batch.bind,
             }),
             return_result: true,
             after: Vec::new(),
@@ -120,7 +148,7 @@ pub(crate) async fn execute_reactive_batch(
         },
     );
     let wrapper = BatchRequest {
-        id: sub_batch.batch.id,
+        id,
         name: None,
         transactional: false,
         isolation: None,
@@ -152,15 +180,18 @@ pub(crate) async fn execute_reactive_call(
     repo: &str,
     actor: &Actor,
     call_op: &shamir_query_types::call::CallOp,
-    _change: &shamir_tx::changefeed::RecordChange,
-    _commit_version: u64,
+    change: &RecordChange,
+    commit_version: u64,
     query_limits: &BatchLimits,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
+    let mut call_op = call_op.clone();
+    let key = hex::encode(&change.key);
+    bind_event_call(&mut call_op, &event_values(change, &key, commit_version));
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
         OpSlot(0),
         QueryEntry {
-            op: BatchOp::Call(call_op.clone()),
+            op: BatchOp::Call(call_op),
             return_result: true,
             after: Vec::new(),
             when: None,

@@ -9,6 +9,10 @@ use std::time::Duration;
 use dashmap::DashMap;
 use shamir_engine::db_instance::replay_to::DroppedTable;
 use shamir_types::types::common::THasher;
+#[cfg(all(test, feature = "fjall"))]
+use tokio::sync::MutexGuard;
+#[cfg(test)]
+use tokio::sync::Notify;
 use tokio::sync::{Mutex, OwnedRwLockReadGuard, RwLock};
 use tokio::time::Instant;
 
@@ -52,6 +56,8 @@ pub(in crate::shamir_db) struct Reclaimer {
     // shutdown takes it exclusively once `stopped` refuses new removals.
     working: Arc<RwLock<()>>,
     stopped: AtomicBool,
+    #[cfg(test)]
+    flush_waits: Notify,
 }
 
 /// Recorded removals, started when this is dropped.
@@ -116,6 +122,8 @@ impl Reclaimer {
             compacted: DashMap::default(),
             working: Arc::new(RwLock::new(())),
             stopped: AtomicBool::new(false),
+            #[cfg(test)]
+            flush_waits: Notify::new(),
         })
     }
 
@@ -305,6 +313,30 @@ impl Reclaimer {
         tokio::time::timeout_at(deadline, self.working.write())
             .await
             .is_ok()
+    }
+
+    /// Held by a flush: waits for the running removal and keeps new ones out.
+    /// A removal writes the system store, which no caller of a flush can stop.
+    pub(in crate::shamir_db) async fn pause(&self) -> OwnedRwLockReadGuard<()> {
+        let backups = Arc::clone(&self.backups);
+        if let Ok(paused) = Arc::clone(&backups).try_read_owned() {
+            return paused;
+        }
+        #[cfg(test)]
+        self.flush_waits.notify_one();
+        backups.read_owned().await
+    }
+
+    /// Test seam: a removal cannot finish while this is held.
+    #[cfg(all(test, feature = "fjall"))]
+    pub(super) async fn hold_list(&self) -> MutexGuard<'_, Vec<PendingRemoval>> {
+        self.pending.lock().await
+    }
+
+    /// Test seam: returns once a flush has had to wait for a removal.
+    #[cfg(all(test, feature = "fjall"))]
+    pub(super) async fn flush_waiting(&self) {
+        self.flush_waits.notified().await;
     }
 
     fn is_stopped(&self) -> bool {

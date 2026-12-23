@@ -185,6 +185,13 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     at version/timestamp X", not "what does the current transaction see
     right now").
 
+- **A refused batch of an interactive transaction has no savepoint.** If it
+  staged anything, the whole transaction can only be rolled back
+  (`tx_rollback_only`), including the earlier successful batches; see
+  [the outcome reference](client-server-protocol-spec/TRANSACTION_OUTCOMES.md#a-refused-batch-in-an-interactive-transaction).
+  Undoing only that batch would have to restore overwritten staged values,
+  index operations, reservations and read tracking.
+
 ## 2. Schemas
 
 - **Rules given to `create_table` are enforced; earlier builds ignored
@@ -500,12 +507,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   BY`, `min` and `max` over such mixtures depend on row order, and an index may
   order them differently. A decimal compares with a float through `f64` (a record
   holds a decimal as text, so only computed values meet this).
-- **`ORDER BY` a nested field of a grouped query does not sort.** A grouped row
-  holds the field under its last name only.
-- **Some as-of keyset reads still ignore the key.** With `DISTINCT`, `GROUP BY`,
-  aggregates or a key value that cannot be indexed (a decimal, a list or a
-  map), a read without a usable sorted index returns the first page. Server
-  cursors detect this and continue by offset.
+- **`DISTINCT` with `ORDER BY` on plain rows sorts before it removes
+  duplicates**, so it holds every matching row in memory.
 - **`unique` and `sorted` are mutually exclusive on the same index.**
   Creating an index with both `unique: true` and `sorted: true` is
   rejected. See
@@ -616,7 +619,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   independent of table size. `doctor::repair()`'s regular-family rebuild
   path was deliberately NOT switched to online build (`#1089` found this
   would reopen a serialization race — F-3, #1030 — between concurrent
-  `CREATE INDEX` calls and `repair()`'s multi-family drop-then-recreate loop;
+  `CREATE INDEX` calls and `repair()`'s multi-family rebuild;
   a safe fix needs its own bulk online-build entry point, tracked as a
   follow-up, not attempted here). Crash recovery for an interrupted online
   build (`#1060`) is intentionally conservative for this first landing:
@@ -626,8 +629,26 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   for the full design and `crates/engine/shamir-engine/benches/f78_writer_latency.rs`
   for the bench and its complete measured numbers.
 
+- **`repair()` holds writes for its whole run.** While it runs, reads of a
+  regular or sorted index being rebuilt scan the table. If it fails or the
+  process stops, that index stays `Building`: no definition is lost, reads keep
+  scanning, and only another `repair()` makes it usable again. A unique index
+  keeps its entries throughout; duplicate values make `repair()` fail with the
+  index unchanged.
+
 ## 4. Subscriptions
 
+- **A subscription cannot name a field no record has yet, unless the account
+  may write.** A subscription is compiled once, so the clients refuse it with
+  `unknown_field` (naming the field) instead of subscribing to something that
+  would never match; this covers source filters and every name in a `deliver`
+  body, a resumed or repeated subscription included. Write one record with the
+  field first, or subscribe as an account that may write (it registers the
+  name). The server refuses the reserved absent ids (2^63 and above) with
+  `unknown_field_id`. One-time reads of such a field keep matching nothing.
+  Sources: `crates/client/shamir-client/src/interner_cache/named/execute.rs`,
+  `crates/client/shamir-client-ts/src/core/support/dictionary/numeric/session.ts`,
+  `crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_prevalidate.rs`.
 - **Best-effort delivery; a supported subset of filter shapes only.**
   Subscription filters only support
   `Eq, Ne, Gt, Gte, Lt, Lte, In, NotIn, IsNull, IsNotNull, Exists,
@@ -693,7 +714,25 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   seeded anew. A source `RENAME` also gives the table a
   new incarnation, and rows that moved with it are not in the journal. See
   [`guide/08-interconnect.md`](guide/08-interconnect.md).
-- **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment. Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. During leader-key rotation, add the new pin alongside the old one during the 7-day overlap; otherwise the subscription stops with `upstream_key_mismatch`. Sources: `crates/server/shamir-server/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-server/src/sync/replication/transport/replication_config.rs`.
+- **What stops a follower, and what it retries.** Only a proven difference ends
+  a subscription: another leader lineage or history epoch, a schema digest that
+  differs from the seed's (seeded followers only), or a listing without
+  identity. A regressed leader epoch ends only the current run: the subscription
+  is started again within seconds and then follows the epoch it finds. A wrong leader key does not end it (see below). A
+  failed Hello (transport
+  error, any error reply, or a reply that does not list the repository) is
+  retried with back-off and reported in `status_message` after 10 attempts.
+  After a lost connection the follower opens a new session and sends a Hello
+  before it pulls. A leader leaves a repository it cannot describe out of the
+  Hello and still serves the others.
+- **The live schema digest covers every rule.** `default`, `auto_now`,
+  `auto_now_add`, `foreign_key`, `scalar` and `transform` rules still cannot be
+  exported into a seed, but no longer make the leader's Hello and Pull fail. The
+  digest of a schema without them is unchanged, so followers seeded earlier are
+  not affected. A rule of that kind added after a seed changes the digest, and
+  the seeded follower stops with `seed_wrong_schema` (state `resync_required`);
+  it could not be served at all before. Unseeded followers do not compare it.
+- **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment, and are checked before the password is proven (so is a learned one on reconnect). Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. A key that does not match never receives the password proof and does not end the subscription: it is retried with back-off and shown at once in `status_message` (`leader key mismatch: ...`, with the presented key). If the leader's key really changed, confirm the new one out of band, set it in `upstream_pins` and restart the follower. During leader-key rotation, add the new pin alongside the old one during the 7-day overlap. Sources: `crates/server/shamir-server/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-server/src/sync/replication/transport/replication_config.rs`.
 - **Follower secondary indexes are unsupported and fail closed.** An event
   touching a table with any index (hash, unique, sorted, FTS, functional or
   vector) is rejected before any data or version is applied; the typed
@@ -1113,7 +1152,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
     (`crates/engine/shamir-engine/src/validator/schema/field_rule.rs`): the schema
     validator's `F64` type check does NOT reject `NaN`, so schema enforcement
     cannot close this gap the way it closes the mixed-type gap above — even a
-    schema-declared `F64` field can still hold a `NaN` value. `NaN`'s
+    schema-declared `F64` field can still hold a `NaN` value. The write path
+    now refuses `NaN` and infinities, so only rows stored before that, or
+    copied as stored bytes, carry one. `NaN`'s
     `partial_cmp` always returns `None` (`compare_values`'s `(F64, F64)`
     arm), so a `NaN`-valued row would still be silently dropped the same way
     if this column ever reached the keyset boundary-filter scheme; `NaN`
@@ -1305,8 +1346,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 
 - **A large integer literal in an operand position is a string.** A filter,
   `for_each` list, `$fn` argument, `$cond` branch, call parameter or schema
-  `default` has no unsigned literal; `lit_u64`/`litU64` send the decimal string,
-  and a write that takes it stores a string. Rows that earlier versions stored
+  `default` has no unsigned literal. Rust `lit_u64` sends the decimal string, and
+  a write that takes it stores a string. TypeScript `litU64` sends it in a
+  filter only and is refused in the other positions. Rows that earlier versions stored
   this way by `update` or upsert stay strings; see "Integers above `i64::MAX`"
   in [`guide/07-operations.md`](guide/07-operations.md).
 - **A WASM guest reads an integer above `i64::MAX` as a string** (`shamir-sdk`

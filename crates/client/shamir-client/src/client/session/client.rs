@@ -225,6 +225,7 @@ impl Client {
     /// successor. Dropping a client closes without ending anything, as
     /// [`Client::disconnect`] does.
     pub async fn close(mut self) {
+        self.state.begin_close();
         self.roll_back_before_close().await;
         if self.ends_on_close.load(Ordering::Acquire)
             && !self.state.closed_hint.load(Ordering::Acquire)
@@ -239,6 +240,7 @@ impl Client {
     /// own limits end it (idle and absolute lifetime, password change, key
     /// revocation, restart) and counts against the account meanwhile.
     pub async fn disconnect(mut self) {
+        self.state.begin_close();
         self.roll_back_before_close().await;
         self.shut().await;
     }

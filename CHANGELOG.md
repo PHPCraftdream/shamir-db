@@ -16,6 +16,172 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A refused batch cannot be half committed
+- Fixed: a batch refused inside an interactive transaction could leave part of
+  its writes staged, and a commit stored them (for example the children changed
+  by `ON UPDATE CASCADE` while the parent update was refused, breaking the
+  foreign key).
+- Breaking: after a refused `tx_execute` batch that staged anything, further
+  batches and the commit answer the new fault `tx_rollback_only` (111); only
+  rollback is possible. A batch refused before it staged anything leaves the
+  transaction usable. Clients name the action `rollback_and_restart`, not
+  retryable. TypeScript and Node `db.tx` roll the transaction back.
+
+### A follower survives what is not its end
+- Fixed: a `default`, `auto_now`, `auto_now_add`, `foreign_key`, `scalar` or
+  `transform` rule on the leader made every Hello and Pull fail and stopped the
+  followers. Such rules are now part of the live schema digest; only a seed
+  export refuses them. The digest of other schemas is unchanged. A seeded
+  follower whose leader gained such a rule stops with `seed_wrong_schema`.
+- Fixed: one repository the leader cannot describe no longer fails the Hello of
+  the others.
+- Fixed: an error reply to a Hello, or a Hello without the repository, marked
+  the subscription `resync_required`; it is now retried.
+- Fixed: a follower never reconnected after losing its connection to the leader.
+- Fixed: one of several targets of a subscription could stop unnoticed; the
+  status names it and the subscription is started again.
+- Fixed: a healthy idle follower could report a stall.
+- Fixed: a rejected replicated event was reported with the version of the first
+  event of its batch. The events before the rejected one are now applied.
+- Fixed: a configured (or learned) upstream pin is checked before the password
+  is proven.
+- Breaking: an upstream key mismatch no longer ends the subscription in
+  `upstream_key_mismatch`; it is retried and shown at once in `status_message`.
+- Fixed: a pull could open a session and run on it before a Hello.
+- Fixed: a server answering with changing keys could be dialled without end.
+- Changed: a follower with several configured keys retries under the one the
+  leader presented last; beginning with a wrong one cost a login each time.
+
+### Table rights reach the field dictionary; `$query` results are named by their producer
+- Fixed (regression of the numeric field ids): a user given only some tables of
+  a repository, without `r` on the repository, could neither read nor write them
+  through any client. `r` or `w` on a table now gives the repository's field
+  dictionary, in the login reply and the dictionary dump, and `w` on a table is
+  enough to register field names. The same holds for the functions such a user
+  calls. A read by such a user has to declare the dictionary, as any other.
+- The names of all fields of a repository are therefore visible to everyone who
+  may read or write one of its tables; the data are not. Keep tables with secret
+  field names in a repository of their own.
+- Fixed: a `$query` value in `bind`, `for_each` and `when` was resolved without
+  the repository's dictionary: a whole row or nested document could not be
+  bound, and a loop over whole rows ran zero times. Every reference now uses the
+  dictionary of the repository that produced the result, call parameters,
+  SELECT expressions, aggregate inputs and sub-batches over several
+  repositories too.
+
+### Clients refuse what they would have lost in silence
+- Breaking: `NaN` and the infinities are not stored: the server refuses them in
+  inserts, `set` and updates (`validation`), computed values included, and the
+  Rust builder refuses them in written values and filters (`NonFiniteFloat`), as
+  TypeScript and Node do; all refuse them in call parameters too. Rows stored
+  before are still read.
+- Fixed: TypeScript and Node `insert` rounded an integer above 2^53 given as
+  `litU64`; it goes out exactly or is refused.
+- Breaking: TypeScript `litU64` above `i64::MAX` returns a `bigint`, no longer a
+  decimal string, so a written value is stored as the number. In a filter it is
+  still sent as text. Where the text could be stored (`$fn` argument or `$cond`
+  branch of a written value, `bind`, `for_each`, call parameter, schema
+  `default`) it is refused.
+- Fixed: an `ON UPDATE` cascade staged a non-finite value before the parent
+  update was refused, and an interactive transaction could commit it.
+- Fixed: TypeScript and Node refused a fractional `oversample`; a `close` or
+  `logout` of the Rust client could report the server's hang-up as a lost
+  connection; `on()` swallowed what its handler threw; Node `runLive` rejected
+  when the client was closed right after its batch.
+- Breaking: the shell refuses an integer of a JSON document that does not fit in
+  64 bits; it was rounded.
+- Fixed: a TypeScript subscription waited forever on a lost connection; it now
+  ends with the connection error, as `runLive` of the Node package and
+  `data watch` of the shell (`connection_lost`, exit code 2) do.
+- Fixed: `incarnations` of a TypeScript subscription was refused by the client; a
+  subscription whose result is not returned failed after its batch had run; a
+  refused `txExecute` of the Node package now marks an unknown outcome.
+- Breaking: one alias given twice in a batch, an unknown member beside `$param`,
+  `$fn`, `$ref`, `$expr`, `$cond` or `$event`, `bind` without `handle` and a
+  delivery mode missing on one of several sources are refused before sending.
+- Removed: `profile` of the TypeScript `createUser`; the server ignored it.
+- Changed: `group rename` of the shell prints `renamed_group`; it was `group_id`.
+
+### The `shamir` language: five defects
+- Fixed: a procedure failed with `field resolution failed` after its batches
+  had committed when another client had registered a field before the
+  procedure registered one of its own. A field registration no longer moves the
+  guest's dictionary watermark.
+- Fixed: the same failure when the dictionary grew between the two passes of a
+  `db_touch_fields` or `db_refresh` call. The longer reply is fetched again, up
+  to four times.
+- Fixed: `==` and `!=` with a `null`-typed side skipped an operand and its
+  effects. Both operands always run, left first.
+- Fixed: internal compiler errors for `T? == T`, for `-2147483648` as an
+  `i32`, for a call of a `-> null` function used as a value and for a record
+  literal where an optional record is expected.
+- Breaking: `==` between an opaque value (`Batch`, `Request`, `Response`) and
+  its optional is now `T003`; it ended in an internal error before.
+- Functions, procedures and validators stored by an earlier build keep the code
+  that build compiled. Create them again from their source to get these fixes.
+
+### A reactive delivery reads its event again
+- Fixed (regression of the numeric field ids): the batch or call of a
+  subscription could no longer read the event that caused it; `$event.*` was
+  gone and the event value resolved to nothing. It now has the value of its own
+  delivery everywhere a value stands, written values included. Written as
+  `val::event` (Rust) or `filter.event` (TypeScript, Node); the old
+  `{ $param: "$event.key" }` spelling is replaced by it.
+- Breaking: an event value outside a subscription's `deliver` refuses the batch
+  (`validation`); in a filter it matched nothing.
+- Breaking: the filter of a subscription source refuses `$param`, `$query` and
+  an event value (`validation`). They had no value there, and `ne` let every
+  change by.
+- Breaking: `$event` is a reserved key in written data, as `$fn` and `$param`
+  are: a record cannot hold a field of this name.
+
+### A call parameter reaches the function with its value
+- Fixed: `$param`, `$fn`, `$expr` and `$cond` in the parameters of a `Call`
+  reached the function as `null`; so did a `$query` into a sub-batch or loop
+  result. A parameter now has the value the same expression gets in the `bind`
+  of a sub-batch.
+- Breaking: a parameter that cannot be resolved fails the call before the
+  function runs (`unbound_param` for a missing `$param`); it was `null`. So does
+  a whole read that selected columns (its rows were `null`). A missing row or
+  field stays `null`, and a `$query` column still leaves out rows without the
+  field.
+- Fixed: `$query` of inserted rows as a whole resolves in `bind` and loop lists
+  too. A `for_each` over inserted rows ran no iteration; it now runs one for
+  each row, with the writes in its body.
+
+### A filter no row can answer is refused
+- Fixed: `DELETE` and `UPDATE` whose filter held `vector_similarity` took every
+  row, foreign-key actions included. Such a write is refused before any row is
+  read; so are `when`, a subscription filter and `HAVING` with it.
+- Breaking: a read with `vector_similarity` is answered only through a ready
+  vector index, as the whole `WHERE` or one conjunct of its top-level `AND`.
+  Without an index, inside `OR` or `NOT`, or twice, it is refused; it returned
+  rows the predicate never saw.
+- Breaking: a filter that addresses the record id or a selected output (outside
+  `HAVING`), and a `computed` comparison with an unknown `cmp` or with
+  `expr_args`, are refused.
+- Breaking: a cursor with `explain` is refused.
+- Fixed: a cursor over `GROUP BY` or `DISTINCT` always pages by offset; a page
+  could begin after a value and lose the rest of its rows.
+
+### A read answers what was asked, or refuses
+- Breaking: a `History` read refuses `ORDER BY`, `GROUP BY`, `HAVING`,
+  aggregates, `DISTINCT`, keyset pagination and `explain`; they were ignored.
+  Its `limit`/`offset` and `count_total` now apply, after the History `limit`.
+- Breaking: an `AsOf` read refuses `with_version` and `explain`; it answered
+  without versions and with rows instead of a plan. Both temporal reads refuse
+  vector similarity, which matched every row.
+- Breaking: keyset pagination with `GROUP BY`, aggregates, `DISTINCT`, a key
+  that does not match `ORDER BY` or a key value that is not an indexable scalar
+  is refused on every read; an as-of read returned the first page.
+- Breaking: `ORDER BY` in a grouped query must name a grouping field, a
+  selected field or a selected output, and an `ORDER BY` output must exist and
+  have its own label. Such orders did not sort.
+- Fixed: `ORDER BY` a nested grouping field did not sort.
+- Fixed: a keyset page of a snapshot read dropped `count_total`.
+- Fixed: a read over an index could return no `with_version` versions, and a
+  grouped range read over a sorted index ignored `DISTINCT`.
+
 ### Recursion in the `shamir` language
 - New: a function may call itself, directly or through others. At most 128
   recursive calls are active; one more is the error `call depth exceeded`.
@@ -24,6 +190,31 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: an application built by an ordinary bundler could not log in with a
   password, because the bundler did not find the Argon2 WebAssembly file. It
   needs no setting now.
+
+### An index is read only while it is complete
+- Fixed: `doctor` repair removed every index definition and built it again, so a
+  read could take a partly filled index, and a failure or a stop in the middle
+  lost definitions. The definitions now stay; reads scan the table while an
+  index is rebuilt. Writes wait until the repair ends.
+- Fixed: after a restart, an as-of page from a sorted index could miss a row
+  deleted before the restart. Such a read of a version older than the open now
+  scans the table.
+- Fixed: a read running during `RENAME INDEX` of a sorted index could take
+  partly moved entries.
+- Fixed: a read, or the row search of `UPDATE`, `DELETE`, an upsert or a
+  foreign-key check, planned just before `DROP INDEX` or `RENAME INDEX` could
+  answer empty, or from an index created again on other fields. It scans now.
+- Fixed: an insert with `on_conflict` could be arbitrated by a unique index
+  created again on other fields; it is refused with `validation`.
+- Fixed: a filtered vector search could run while its index was being dropped.
+- **Breaking:** a value that depends on a row where none is read is refused
+  with `validation` before the batch runs: in inserted rows, `update.set`,
+  upsert, sub-batch `bind`, the list of `for_each` and call parameters, a
+  `$cond` that tests a field (any depth; compare values with `value_eq` and the
+  like), a `$ref` compared inside a `$cond`, and a `$nav`; in call parameters
+  also any `$ref`. Such a condition chose a branch in silence and such a `$ref`
+  was null. A `$ref` to a field of the written document works
+  as before, as an argument of `$fn` only.
 
 ### An answer no longer depends on an index
 - Fixed: a sorted index compared numbers by type: ranges, `ORDER BY`, keyset
@@ -60,6 +251,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - A schema migration step refused with nothing changed ends the run: the fence
   is released and a corrected body for the same ordinal continues. Such a
   journal cannot be read by an earlier server.
+- Fixed: a corrected migration run stopped while it recorded the operations
+  already applied could run one of them again on resume, or leave the database
+  in `schema_migration_in_doubt` for good.
+- Fixed: a failed read while checking the operations already applied, or a
+  refused second run, could make a corrected migration run one of them again.
 - More refusals of a migration are answered before anything is journaled: a
   missing function or validator, a too long store name, rules that cannot be
   parsed, an index name two kinds share.

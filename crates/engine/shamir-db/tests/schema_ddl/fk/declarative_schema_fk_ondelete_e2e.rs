@@ -343,3 +343,71 @@ async fn drop_guard_refuses_referenced_parent() {
         "drop-guard: dropping referenced parent should be refused (still_referenced); got: {resp:?}"
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// A filter without a row form is refused before any FK action
+// ═══════════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn vector_filter_delete_is_refused_and_cascades_nothing() {
+    let db = setup().await;
+    set_child_fk_schema(&db, FkAction::Cascade, false).await;
+    insert_child_tx(&db, 100, "Alice").await;
+
+    let scope = field_scope(&db, "testdb", "main", &["dept_id"]).await;
+    let resolver = scope.resolver.as_ref();
+    for transactional in [false, true] {
+        let mut b = Batch::new();
+        b.id(41);
+        b.scopes([scope.scope.clone()]);
+        if transactional {
+            b.transactional();
+        }
+        b.try_delete(
+            "d",
+            delete("departments").where_(shamir_query_builder::filter::or([
+                shamir_query_builder::filter::eq(resolver, "dept_id", 100).unwrap(),
+                shamir_query_builder::filter::vector_similarity(resolver, "dept_id", vec![1.0], 1)
+                    .unwrap(),
+            ])),
+        )
+        .unwrap();
+        let error = db
+            .execute("testdb", &b.try_build().expect("batch request encoding"))
+            .await
+            .expect_err("a vector predicate must not select rows to delete");
+        assert!(error.to_string().contains("vector similarity"), "{error}");
+    }
+
+    assert_eq!(count_employees(&db, Some(100)).await, 1);
+}
+
+/// `when` has no row, so it refuses a vector predicate before the op runs.
+#[tokio::test]
+async fn vector_predicate_in_when_is_refused() {
+    let db = setup().await;
+    let scope = field_scope(&db, "testdb", "main", &["dept_id"]).await;
+    let resolver = scope.resolver.as_ref();
+    let mut b = Batch::new();
+    b.id(42);
+    b.scopes([scope.scope.clone()]);
+    let handle = b
+        .try_delete(
+            "d",
+            delete("departments")
+                .where_(shamir_query_builder::filter::eq(resolver, "dept_id", 100).unwrap()),
+        )
+        .unwrap();
+    b.when(
+        &handle,
+        shamir_query_builder::filter::not(
+            shamir_query_builder::filter::vector_similarity(resolver, "dept_id", vec![1.0], 1)
+                .unwrap(),
+        ),
+    );
+    let error = db
+        .execute("testdb", &b.try_build().expect("batch request encoding"))
+        .await
+        .expect_err("`when` cannot evaluate a vector predicate");
+    assert!(error.to_string().contains("vector similarity"), "{error}");
+}

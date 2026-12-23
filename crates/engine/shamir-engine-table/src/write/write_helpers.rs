@@ -14,7 +14,7 @@ use shamir_funclib::registry::ScalarRegistry;
 use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_types::read::FieldTarget;
 use shamir_query_types::write::DVal;
-use shamir_storage::error::DbResult;
+use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::rejected_fault::RejectedFault;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::scalar_ref_cmp;
@@ -385,11 +385,11 @@ impl TableManager {
         for values in lookup_sets {
             match self
                 .index_manager_ref()
-                .lookup_by_index(idx_name, &values)
+                .lookup_planned(idx_name, &values)
                 .await?
             {
-                // P0-3a (#1011): `None` = DROP in its drain→sweep window — the
-                // index is momentarily unusable. Signal "no index plan" so the
+                // `None`: the index is being dropped or rebuilt, or is no
+                // longer the planned one. Signal "no index plan" so the
                 // caller (`execute_update`/`execute_delete`) falls back to its
                 // full scan, instead of returning a partial (wrong) row set.
                 Some(ids) => record_ids.extend(ids.iter().copied()),
@@ -447,7 +447,7 @@ impl TableManager {
         // Index fast-path — single-field key with a covering regular index.
         if key_fields.len() == 1 {
             let (path, value) = &key_fields[0];
-            if let Some(idx_name) = self.find_single_field_index(path) {
+            if let Some(idx_name) = self.plan_single_field_index(path) {
                 // P0-3a (#1011): `None` = DROP in its drain→sweep window — the
                 // index is momentarily unusable, so fall through to the full
                 // scan below instead of returning `Ok(None)` (which the INSERT
@@ -455,7 +455,7 @@ impl TableManager {
                 // duplicate / wrongly-overwritten key).
                 if let Some(ids) = self
                     .index_manager_ref()
-                    .lookup_by_index(idx_name, std::slice::from_ref(value))
+                    .lookup_planned(idx_name, std::slice::from_ref(value))
                     .await?
                 {
                     if let Some(&id) = ids.iter().next() {
@@ -558,6 +558,28 @@ pub(super) fn dval_to_query_value_named(
             return Err("reflective key operands are not supported on this local path".to_string())
         }
     })
+}
+
+/// The refusal of a stored `NaN` or infinity: not every client can print or
+/// send such a value back.
+pub(super) const NON_FINITE: &str = "a non-finite float (NaN or infinity) cannot be stored";
+
+/// Refuses a value about to be written that holds a non-finite float.
+pub(super) fn reject_non_finite(value: &QueryValue) -> Result<(), DbError> {
+    fn finite(value: &QueryValue) -> bool {
+        match value {
+            QueryValue::F64(float) => float.is_finite(),
+            QueryValue::List(items) => items.iter().all(finite),
+            QueryValue::Set(items) => items.iter().all(finite),
+            QueryValue::Map(entries) => entries.values().all(finite),
+            _ => true,
+        }
+    }
+    if finite(value) {
+        Ok(())
+    } else {
+        Err(DbError::Validation(NON_FINITE.to_owned()))
+    }
 }
 
 /// True when any executable (`EXT +1`) operand appears anywhere in `value`.

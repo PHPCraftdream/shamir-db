@@ -5,7 +5,10 @@ use std::future::Future;
 
 use shamir_collections::{TFxMap, TFxSet};
 use shamir_query_builder::batch::Batch;
-use shamir_query_types::batch::{BatchRequest, BatchResponse, TransactionAbortReason};
+use shamir_query_types::batch::{
+    subscription_reserved_field, BatchOp, BatchRequest, BatchResponse, BatchTreeVisitor,
+    TransactionAbortReason,
+};
 use shamir_query_types::read::ScopeTable;
 use shamir_query_types::wire::WireFault;
 
@@ -15,10 +18,33 @@ use super::scopes::{NameScopes, NamedBuildError};
 use crate::client::subscription::CheckedSlot;
 use crate::error::ClientError;
 use crate::interner_cache::naming::{pins_of, Absent, NamePlan, RepoNames};
-use crate::Client;
+use crate::{Client, LostOutcome};
 
 /// A reply, its checked grants and the scope table that was sent.
 type Sent = (BatchResponse, Vec<CheckedSlot>, Vec<ScopeTable>);
+
+/// A subscription is compiled once and lives on: a name no record has yet,
+/// lowered to match nothing, would match nothing for good.
+fn refuse_absent_subscription(request: &BatchRequest, absent: &Absent) -> Result<(), ClientError> {
+    for visit in BatchTreeVisitor::new(&request.queries) {
+        let BatchOp::Subscribe(op) = &visit.entry.op else {
+            continue;
+        };
+        if let Some(id) = subscription_reserved_field(op) {
+            let name = absent.get(&id.get()).map_or("?", String::as_str);
+            return Err(ClientError::Db {
+                code: "unknown_field".to_owned(),
+                message: format!(
+                    "field {name:?} cannot be used in a subscription: no record has it yet \
+                     (write one record with it first, or subscribe as an account that may write)"
+                ),
+                fault: None,
+                outcome: LostOutcome::NothingApplied,
+            });
+        }
+    }
+    Ok(())
+}
 
 impl Client {
     /// Send a batch written with field names and get its rows back keyed by
@@ -191,6 +217,7 @@ impl Client {
             .scopes
             .retain(|own| !tables.iter().any(|table| table.repo == own.repo));
         request.scopes.extend(tables);
+        refuse_absent_subscription(&request, &absent)?;
         let names = self.reply_names(db, &request, NamePlan::of(&request, &declared)?, absent)?;
         Ok(NamedBatch {
             request,

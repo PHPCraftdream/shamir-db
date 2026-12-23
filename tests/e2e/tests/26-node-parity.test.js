@@ -141,6 +141,36 @@ module.exports = async function ({ test, assert, assertEq, assertDeepEq, assertT
     assertEq((await subscription.next()).done, true);
   });
 
+  test('subscription: the delivered batch reads its event', async () => {
+    const { admin } = await fixture();
+    const db = await setupDb(admin, 'parity_event', ['src', 'audit']);
+    const subscription = await admin.subscribe(db, subscribe({
+      store: 'main',
+      table: 'src',
+      handle: (b) => b.add('log', write.insert('audit', [{
+        t: filter.event('table'),
+        o: filter.event('op'),
+        k: filter.event('key'),
+      }])),
+    }));
+    try {
+      await insert(admin, db, 'src', { name: 'caused' });
+      let push;
+      do {
+        push = (await nextPush(subscription)).value;
+      } while (push.kind === 'ready');
+      assertEq(push.kind, 'event');
+      const read = await admin.execute(db, Batch.create('r').add('r', Query.from('audit')).build());
+      const rows = read.results.r.records;
+      assertEq(rows.length, 1);
+      assertEq(rows[0].t, 'src');
+      assertEq(rows[0].o, 'put');
+      assert(/^[0-9a-f]+$/.test(rows[0].k), 'the key is hex');
+    } finally {
+      await subscription.unsubscribe();
+    }
+  });
+
   test('point read, operator status and DDL operation status', async () => {
     const { admin, db } = await fixture();
     const made = await insert(admin, db, 'items', { name: 'point' });

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { describe, it, expect } from 'vitest';
 import { SubscriptionRouter } from '../subscription-router.js';
 import { SubscriptionHandle } from '../subscription-handle.js';
@@ -165,5 +166,83 @@ describe('SubscriptionHandle — bounds and terminal semantics (report 451 §3)'
       expect(data.value).toBe(42);
     }
     expect(handle.decodeData({ kind: 'closed', seq: 1 })).toBeUndefined();
+  });
+});
+
+describe('on(): the callback form', () => {
+  it('leaves what the handler throws unhandled', async () => {
+    const router = new SubscriptionRouter();
+    const handle = new SubscriptionHandle(5, router);
+    const previous = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection');
+    try {
+      const unhandled = new Promise<unknown>((resolve) => process.once('unhandledRejection', resolve));
+      handle.on(() => {
+        throw new Error('handler failed');
+      });
+      router.route({ push: 'event', sub: 5, seq: 1 });
+      await expect(unhandled).resolves.toMatchObject({ message: 'handler failed' });
+      expect((await handle.next()).done).toBe(true);
+    } finally {
+      for (const listener of previous) process.on('unhandledRejection', listener);
+    }
+  });
+});
+
+describe('the Node package: subscriptions of db(name).runLive', () => {
+  const require = createRequire(import.meta.url);
+  const { liveRouter, closedByCaller } = require('../../../../../shamir-client-node/js/facade/database.js') as {
+    liveRouter: (parts: object) => SubscriptionRouter;
+    closedByCaller: (client: object) => void;
+  };
+
+  /** A native client whose push queue the test ends. */
+  function fakeNative() {
+    let end!: { lose: (error: Error) => void; close: () => void };
+    const frames = new Promise<null>((resolve, reject) => {
+      end = { lose: reject, close: () => resolve(null) };
+    });
+    return {
+      end,
+      native: {
+        openSubscription: () => undefined,
+        closeSubscription: () => undefined,
+        nextPush: () => frames,
+      },
+    };
+  }
+
+  it('rejects when the connection is lost', async () => {
+    const { native, end } = fakeNative();
+    const router = liveRouter({ SubscriptionRouter, native, client: {} });
+    const waiting = new SubscriptionHandle(1, router).next();
+    end.lose(new Error('peer eof'));
+    await expect(waiting).rejects.toThrow('peer eof');
+  });
+
+  it('ends quietly when the caller closed before the handle was made', async () => {
+    const client = {};
+    const native = {
+      openSubscription: () => {
+        throw new Error('client closed');
+      },
+      closeSubscription: () => undefined,
+      nextPush: () => Promise.resolve(null),
+    };
+    const router = liveRouter({ SubscriptionRouter, native, client });
+    closedByCaller(client);
+    await expect(new SubscriptionHandle(1, router).next()).resolves.toMatchObject({ done: true });
+  });
+
+  it('ends quietly when the caller closes, whichever way the link ends', async () => {
+    for (const how of ['lose', 'close'] as const) {
+      const { native, end } = fakeNative();
+      const client = {};
+      const router = liveRouter({ SubscriptionRouter, native, client });
+      const waiting = new SubscriptionHandle(1, router).next();
+      closedByCaller(client);
+      end[how](new Error('peer eof'));
+      await expect(waiting).resolves.toMatchObject({ done: true });
+    }
   });
 });

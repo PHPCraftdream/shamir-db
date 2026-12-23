@@ -15,6 +15,8 @@ use crate::dict::{self, DictError, FieldResolver};
 // Re-export `FnCall` so callers can pattern-match on the result of
 // `func_simple` / `func` without a separate `shamir-query-types` import.
 pub use shamir_query_types::filter::FnCall;
+// The member selector of `event`.
+pub use shamir_query_types::filter::filter_value::ReactiveEventField;
 
 // ── IntoFieldPath trait ──────────────────────────────────────────────
 
@@ -215,6 +217,15 @@ pub fn param(slot: u64) -> FilterValue {
     FilterValue::Param {
         slot: BindingSlot(slot),
     }
+}
+
+// ── subscription event ───────────────────────────────────────────────
+
+/// A member of the event behind a `batch` or `call` subscription delivery:
+/// the changed table, `"put"`/`"delete"`, the hex record key or the commit
+/// version. Refused outside such a delivery.
+pub fn event(field: ReactiveEventField) -> FilterValue {
+    FilterValue::Reactive { field }
 }
 
 // ── query reference ──────────────────────────────────────────────────

@@ -30,14 +30,18 @@ pub(in super::super) async fn index_exists(
     repo: &str,
     table: &str,
     index: &str,
-) -> bool {
+) -> Result<bool, BatchError> {
+    if !table_exists(&executor.shamir, &executor.db_name, repo, table) {
+        return Ok(false);
+    }
     let Some(instance) = executor.shamir.get_db(&executor.db_name) else {
-        return false;
+        return Ok(false);
     };
-    let Ok(table_manager) = instance.get_table(repo, table).await else {
-        return false;
-    };
-    table_manager.any_index_exists(index).await
+    let table_manager = instance
+        .get_table(repo, table)
+        .await
+        .map_err(map_store_error)?;
+    Ok(table_manager.any_index_exists(index).await)
 }
 
 /// The stored declarative schema rule set of a table, de-interned to DTOs.
@@ -235,7 +239,7 @@ pub(in super::super) async fn verify_postcondition(
                 )));
             }
             let (table, index) = index_after(later, &op.repo, &op.table, &op.create_index);
-            if !on_heap(|| index_exists(executor, &op.repo, table, index)).await {
+            if !on_heap(|| index_exists(executor, &op.repo, table, index)).await? {
                 return Err(failed(format!(
                     "create index '{}' on '{}/{}': index is absent after execution",
                     op.create_index, op.repo, op.table
@@ -247,7 +251,7 @@ pub(in super::super) async fn verify_postcondition(
             ))
         }
         SchemaMigrationOp::DropIndex(op) => {
-            if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.drop_index)).await {
+            if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.drop_index)).await? {
                 return Err(failed(format!(
                     "drop index '{}' on '{}/{}': index is still present after execution",
                     op.drop_index, op.repo, op.table
@@ -263,9 +267,9 @@ pub(in super::super) async fn verify_postcondition(
             let parent = table_after(later, &op.repo, &op.table);
             let source = op.rename_index != op.to
                 && !index_taken_again(later, &op.repo, &op.table, &op.rename_index)
-                && on_heap(|| index_exists(executor, &op.repo, parent, &op.rename_index)).await;
+                && on_heap(|| index_exists(executor, &op.repo, parent, &op.rename_index)).await?;
             let (table, to) = index_after(later, &op.repo, &op.table, &op.to);
-            if source || !on_heap(|| index_exists(executor, &op.repo, table, to)).await {
+            if source || !on_heap(|| index_exists(executor, &op.repo, table, to)).await? {
                 return Err(failed(format!(
                     "rename index '{}' → '{}' on '{}/{}': source present or destination absent",
                     op.rename_index, op.to, op.repo, op.table

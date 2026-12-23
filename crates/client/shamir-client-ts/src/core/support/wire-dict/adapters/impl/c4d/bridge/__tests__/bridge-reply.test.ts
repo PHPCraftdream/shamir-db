@@ -471,3 +471,27 @@ describe('members the server skips stay absent', () => {
     });
   });
 });
+
+describe('a subscribe or unsubscribe whose result is not returned', () => {
+  const queries = { a: { subscribe: [{}] }, u: { unsubscribe: 7 } };
+
+  it('is accepted when the reply leaves it out', () => {
+    const decoded = decodeDbReply(batchRoot({}), deriveGrantExpectations({ queries }));
+    expect((decoded['response'] as { results: object }).results).toEqual({});
+    expect(takeCheckedGrants(decoded['response'] as object)?.size).toBe(0);
+  });
+
+  it('is not designated with return_result false', () => {
+    const hidden = { a: { subscribe: [{}], return_result: false } };
+    expect(deriveGrantExpectations({ queries: hidden }).size).toBe(0);
+  });
+
+  it('is accepted when skipped by when', () => {
+    // `{1: [], 4: none, 6: skipped}` — the value slot is absent.
+    const skipped: WireValue = { entries: [{ key: 1, value: [] }, { key: 6, value: true }] };
+    const decoded = decodeDbReply(batchRoot({ 0: skipped }), deriveGrantExpectations({ queries }));
+    const results = (decoded['response'] as { results: Record<string, { skipped?: boolean }> }).results;
+    expect(results['a']?.skipped).toBe(true);
+    expect(takeCheckedGrants(decoded['response'] as object)?.size).toBe(0);
+  });
+});

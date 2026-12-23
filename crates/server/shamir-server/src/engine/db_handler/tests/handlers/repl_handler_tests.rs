@@ -22,6 +22,8 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::access::{principal64, principal64_from_username, Actor};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig, RepoInstance};
 use shamir_db::engine::table::TableConfig;
+use shamir_db::types::common::new_map;
+use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
@@ -896,4 +898,77 @@ async fn a_pull_changes_only_the_journal_hold_of_its_own_follower() {
     );
     handler.handle_repl(&owner, pull("aa", 999)).await;
     assert_eq!(followers_holding(&instance).await, [alice("bb")]);
+}
+
+/// Replaces the stored schema of `app/{repo}/{table}`.
+async fn store_schema(handler: &ShamirDbHandler, repo: &str, table: &str, schema: QueryValue) {
+    let store = handler.db().system_store();
+    let mut row = store
+        .load_table_record("app", repo, table)
+        .await
+        .expect("catalogue read")
+        .expect("table row");
+    if let QueryValue::Map(fields) = &mut row {
+        fields.insert("schema".to_string(), schema);
+    }
+    store.save_table_meta(&row).await.expect("catalogue write");
+}
+
+async fn hello_digests(handler: &ShamirDbHandler) -> Vec<(String, Option<String>)> {
+    let request = ReplRequest::Hello {
+        proto_ver: 1,
+        node_id: "follower-1".into(),
+        capabilities: None,
+    };
+    match handler
+        .handle_repl(&alice_replicator_session(), request)
+        .await
+    {
+        ReplResponse::Hello { repos, .. } => repos
+            .into_iter()
+            .map(|info| (info.repo, info.schema_digest))
+            .collect(),
+        other => panic!("expected Hello, got {other:?}"),
+    }
+}
+
+/// A rule that a seed cannot carry is part of the live digest; a repository
+/// whose schema cannot be read is left out without failing the Hello.
+#[tokio::test]
+async fn hello_covers_every_rule_and_omits_only_the_broken_repo() {
+    let handler = build_handler().await;
+    let other =
+        RepoConfig::new("other", BoxRepoFactory::in_memory()).add_table(TableConfig::new("things"));
+    handler
+        .db()
+        .add_repo_as("app", other, Actor::User(principal64([0xAB; 16])))
+        .await
+        .expect("add other repo");
+    repo_scope_named(handler.db(), "app", "main", &["v"]).await;
+    let instance = handler
+        .db()
+        .get_db("app")
+        .and_then(|db| db.get_repo("main"))
+        .expect("main repo");
+    let manager = instance.repo_interner().await.expect("repo interner");
+    let interner = manager.get().await.expect("interner");
+    let field = interner.get_ind("v").expect("field").id() as i64;
+    let plain = hello_digests(&handler).await;
+
+    let mut rule = new_map();
+    rule.insert(
+        "path".to_string(),
+        QueryValue::List(vec![QueryValue::Int(field)]),
+    );
+    rule.insert("type".to_string(), QueryValue::Str("int".into()));
+    rule.insert("default".to_string(), QueryValue::Int(7));
+    let schema = QueryValue::List(vec![QueryValue::Map(rule)]);
+    store_schema(&handler, "main", "items", schema).await;
+    store_schema(&handler, "other", "things", QueryValue::Int(1)).await;
+
+    let after = hello_digests(&handler).await;
+    let names: Vec<&str> = after.iter().map(|(repo, _)| repo.as_str()).collect();
+    assert_eq!(names, ["main"]);
+    let before = plain.iter().find(|(repo, _)| repo == "main").expect("main");
+    assert_ne!(after[0].1, before.1);
 }

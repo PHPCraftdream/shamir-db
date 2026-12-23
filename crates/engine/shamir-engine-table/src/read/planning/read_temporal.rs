@@ -183,6 +183,8 @@ impl TableManager {
         if let Some((idx_name, encoded_key, after_id, limit, direction)) =
             self.try_plan_keyset_seek_with_interner(query, interner, Some(ctx))
         {
+            let planned = idx_name;
+            let idx_name = planned.name_interned;
             if self.sorted_indexes().last_mutation_version(idx_name) <= version {
                 if let Some(result) = self
                     .read_as_of_keyset_seek(
@@ -200,7 +202,9 @@ impl TableManager {
                     )
                     .await?
                 {
-                    return Ok(result);
+                    if self.sorted_indexes().is_current(planned) {
+                        return Ok(result);
+                    }
                 }
                 // `Ok(None)` — defence-in-depth fallback (concurrent_modified
                 // > 0 under a gate that should have declined). Fall through to
@@ -693,6 +697,8 @@ impl TableManager {
         if let Some(n) = limit {
             rows.truncate(n as usize);
         }
+        // The query's own pagination then pages that timeline.
+        let (rows, pagination) = exec::apply_pagination(rows, &query.pagination, query.count_total);
 
         // ── 5. Project each version's value bytes via the RecordView lens
         //     and attach `_version` and `_ts` (numeric rows only when the
@@ -785,6 +791,7 @@ impl TableManager {
                 execution_time_us: start.elapsed().as_micros() as u64,
             },
         )
+        .with_pagination(pagination)
         .with_corrupt_records(corrupt);
         Ok(if query.with_version {
             result.with_versions(Some(out_versions))

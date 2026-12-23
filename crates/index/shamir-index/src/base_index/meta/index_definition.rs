@@ -55,6 +55,15 @@ pub struct IndexDefinition {
     pub instance_epoch: u64,
 }
 
+/// The definition a plan was made from. A lookup answers it only while that
+/// same instance still stands: DROP, RENAME and a later CREATE under the name
+/// all change what is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlannedIndex {
+    pub name_interned: u64,
+    pub instance_epoch: u64,
+}
+
 /// R0-B (#1008): process-wide monotonic counter minting fresh
 /// [`IndexDefinition::instance_epoch`] values. A single global counter
 /// (rather than per-manager) guarantees no two definitions — regular or
@@ -79,6 +88,13 @@ impl IndexDefinition {
             paths,
             state: IndexState::default(),
             instance_epoch: next_instance_epoch(),
+        }
+    }
+
+    pub fn planned(&self) -> PlannedIndex {
+        PlannedIndex {
+            name_interned: self.name_interned,
+            instance_epoch: self.instance_epoch,
         }
     }
 

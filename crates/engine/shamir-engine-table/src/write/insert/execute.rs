@@ -2,7 +2,7 @@ use super::on_conflict::OnConflictCtx;
 use crate::table_manager::TableManager;
 use crate::validator_bound::{BatchFkCache, ValidatorFkCtx};
 use crate::write::set::execute::project_query_value_by_ids;
-use crate::write::write_helpers::validator_failure_to_db_error;
+use crate::write::write_helpers::{reject_non_finite, validator_failure_to_db_error, NON_FINITE};
 use crate::TableResolver;
 use bytes::Bytes;
 use rustc_hash::FxHashMap;
@@ -38,7 +38,9 @@ fn refuse_deep_record(record: &[u8]) -> DbResult<()> {
 /// resolves each key id via the LIVE reverse interner (`get_str`) and
 /// compares EXACT names — no snapshot of marker ids is taken (a snapshot
 /// would race with concurrent interning and could miss or mislabel ids).
-const IDMSGPACK_RESERVED_MARKERS: [&str; 6] = ["$ref", "$query", "$fn", "$expr", "$cond", "$param"];
+const IDMSGPACK_RESERVED_MARKERS: [&str; 7] = [
+    "$ref", "$query", "$fn", "$expr", "$cond", "$param", "$event",
+];
 
 /// #2128: resolve `id` to its reserved-marker spelling, memoizing the live
 /// reverse-interner lookup (`Interner::get_str` — a no-mint read; ids never
@@ -137,6 +139,9 @@ pub(crate) fn reject_nonliteral_values(
         ))
     };
     match value {
+        shamir_query_types::write::DVal::Float(float) if !float.is_finite() => Err(
+            DbError::Validation(format!("record {record_index}: {NON_FINITE}")),
+        ),
         shamir_query_types::write::DVal::Executable(_) => {
             Err(offending("executable operand (ext tag +1)"))
         }
@@ -431,6 +436,7 @@ impl TableManager {
                         true,
                     );
                 }
+                reject_non_finite(&rec)?;
                 let dval = crate::read::numeric_row::query_value_to_dval(&rec, interner)?;
                 let encoded = shamir_query_types::wire::codec::wire_encode(&dval)
                     .map_err(|e| DbError::Codec(e.to_string()))?;

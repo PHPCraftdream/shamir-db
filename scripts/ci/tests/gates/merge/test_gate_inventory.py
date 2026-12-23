@@ -14,6 +14,7 @@ import merge_gate_check as mgc  # noqa: E402
 CI = os.path.join(ROOT, ".github", "workflows", "ci.yml")
 RELEASE = os.path.join(ROOT, ".github", "workflows", "release.yml")
 NIGHTLY = os.path.join(ROOT, ".github", "workflows", "ts-e2e-nightly.yml")
+MACOS = os.path.join(ROOT, ".github", "workflows", "macos.yml")
 OUTSIDE_THE_AGGREGATE = {"engine-features-fast", "merge-gate"}
 LIVE_EVIDENCE_JOBS = ("ts-e2e", "node-e2e")
 # The one definition of each lane, shared by the gate, nightly and release.
@@ -127,12 +128,12 @@ class GateInventoryTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", block)
         self.assertIn("run_semver: ${{ steps.select.outputs.run_semver }}", job_block(text, "affected"))
 
-    def test_release_recursion_runs_on_three_systems_outside_pull_requests(self):
+    def test_release_recursion_runs_outside_pull_requests(self):
         block = job_block(read_ci(), "recursion-release")
         self.assertIn(
             "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n",
             block)
-        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]\n", block)
+        self.assertIn("os: [ubuntu-latest, windows-latest]\n", block)
         self.assertIn("--release", block)
         self.assertIn("--no-tests=fail", block)
         self.assertNotIn("continue-on-error", block)
@@ -280,12 +281,19 @@ class LiveEvidenceInventoryTests(unittest.TestCase):
                     self.assertNotIn("CARGO_PROFILE_", job_block(read_workflow(path), job))
         self.assertIn("run_live: ${{ steps.select.outputs.run_live }}", job_block(ci, "affected"))
 
-    def test_no_macos_leg_is_added_to_a_pull_request_path(self):
+    def test_macos_runs_only_in_its_own_workflow_one_job_at_a_time(self):
         # macOS runs only on workflow_dispatch/schedule (owner decision
-        # 2026-12-14); every inline matrix that names it is gated that way.
-        for line in read_ci().splitlines():
-            if '"macos-latest"' in line:
-                self.assertIn('["workflow_dispatch","schedule"]', line, line)
+        # 2026-12-14); jobs queued together lose the few macOS machines.
+        self.assertNotIn("macos-latest", read_ci())
+        text = read_workflow(MACOS)
+        self.assertNotIn("pull_request", text)
+        self.assertNotIn("push:", text)
+        self.assertIn("  schedule:\n", text)
+        self.assertIn("  workflow_dispatch:\n", text)
+        block = job_block(text, "macos")
+        self.assertIn("max-parallel: 1\n", block)
+        self.assertIn("--release", block)
+        self.assertNotIn("continue-on-error", block)
 
 
 if __name__ == "__main__":

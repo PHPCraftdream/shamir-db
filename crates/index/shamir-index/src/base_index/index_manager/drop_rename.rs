@@ -1,7 +1,9 @@
 use shamir_storage::error::DbResult;
 use shamir_types::types::record_id::RecordId;
 
+use crate::base_index::index_definition::IndexDefinition;
 use crate::base_index::write_barrier_flags::REGULAR_INDEX_EXISTS;
+use crate::IndexState;
 
 use super::inner::IndexManager;
 
@@ -317,6 +319,26 @@ impl IndexManager {
             })?;
 
         Ok(was_removed)
+    }
+
+    /// First half of a rebuild: keep the definition, mark it `Building`
+    /// (durably), and sweep its postings once readers have left. The caller
+    /// holds writers out and ends with a CREATE backfill, which flips it back
+    /// to `Ready`. A stop in between leaves a definition no read takes.
+    pub async fn begin_rebuild(&self, name_interned: u64) -> DbResult<Option<IndexDefinition>> {
+        let Some(mut def) = self.indexes.get_index(name_interned) else {
+            return Ok(None);
+        };
+        let drain_guard = self.reader_gate.begin_drop();
+        def.state = IndexState::Building;
+        self.indexes.add_index(def.clone());
+        self.save_index_info().await?;
+        drain_guard.wait_for_drain().await;
+        self.sweep_index_postings(false, name_interned).await?;
+        self.posting_cache_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        drop(drain_guard);
+        Ok(Some(def))
     }
 
     /// Сохраняет метаданные индексов в служебное хранилище.

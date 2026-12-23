@@ -12,7 +12,8 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, WireFaultCode};
+use shamir_types::types::value::QueryValue;
 
 use crate::cursor_registry::PaginationMode;
 use crate::db_handler::config::CursorLimitsCap;
@@ -624,5 +625,97 @@ async fn index_seek_and_scan_cursors_page_ties_alike() {
         }
         assert_eq!(answers[0].len(), 5, "desc {desc}");
         assert_eq!(answers[0], answers[1], "desc {desc}");
+    }
+}
+
+/// A DISTINCT read has no row to seek from: over a sorted index, too, the
+/// cursor pages by offset, and every row comes once.
+#[tokio::test]
+async fn distinct_cursor_over_an_indexed_order_pages_by_offset() {
+    let handler =
+        build_handler_with_sorted_index_scores(&[20, 10, 20, 20, 30], CursorLimitsCap::UNLIMITED)
+            .await;
+    let session = alice_session();
+    let mut query = ordered_query(&handler, &["score"]).await;
+    query.select.distinct = true;
+    let request = create_cursor_req(&handler, query, 1).await;
+    let (cursor_id, page) = match send(&handler, &session, request).await {
+        DbResponse::CursorPage {
+            cursor_id, page, ..
+        } => (cursor_id, page),
+        other => panic!("expected CursorPage, got {other:?}"),
+    };
+    assert_eq!(
+        pinned_mode(&handler, cursor_id, &ALICE_SID),
+        PaginationMode::Offset
+    );
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
+    let mut seen: Vec<i64> = page
+        .records
+        .iter()
+        .map(|record| record_i64(record, seq).expect("seq"))
+        .collect();
+    drain_seqs(&handler, &session, cursor_id, 1, &mut seen).await;
+    assert_eq!(seen[0], 1, "the lowest score first");
+    assert_eq!(seen[4], 4, "the highest score last");
+    seen.sort_unstable();
+    assert_eq!(seen, [0, 1, 2, 3, 4]);
+}
+
+/// List values have no index posting and no seek key: the cursor leaves the
+/// key out and pages by offset, and every row comes once.
+#[tokio::test]
+async fn index_seek_cursor_over_unindexable_values_falls_back_to_offset() {
+    let handler = build_handler_with_sorted_index_scores(&[], CursorLimitsCap::UNLIMITED).await;
+    let session = alice_session();
+    let (resolver, scope) = repo_scope(handler.db(), &["seq", "score"]).await;
+    let mut b = Batch::new();
+    b.scopes([scope]);
+    for i in 0..5i64 {
+        let list = QueryValue::List(vec![QueryValue::Int(i)]);
+        b.try_insert(
+            format!("i{i}"),
+            insert("items").row(doc! { "seq" => i }.set_literal("score", list)),
+            resolver.as_ref(),
+        )
+        .expect("seed insert builder");
+    }
+    handler
+        .db()
+        .execute_as(Actor::User(principal64([0xAB; 16])), "app", &b.build())
+        .await
+        .expect("seed rows");
+
+    let query = ordered_query(&handler, &["score"]).await;
+    let request = create_cursor_req(&handler, query, 2).await;
+    let (cursor_id, page) = match send(&handler, &session, request).await {
+        DbResponse::CursorPage {
+            cursor_id, page, ..
+        } => (cursor_id, page),
+        other => panic!("expected CursorPage, got {other:?}"),
+    };
+    let seq = field_ids(&handler, &["seq"]).await.remove(0);
+    let mut seen: Vec<i64> = page
+        .records
+        .iter()
+        .map(|record| record_i64(record, seq).expect("seq"))
+        .collect();
+    drain_seqs(&handler, &session, cursor_id, 2, &mut seen).await;
+    seen.sort_unstable();
+    assert_eq!(seen, [0, 1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn create_cursor_refuses_explain() {
+    let handler = build_handler_with_sorted_index_scores(&[1], CursorLimitsCap::UNLIMITED).await;
+    let session = alice_session();
+    let mut query = ordered_query(&handler, &["score"]).await;
+    query.explain = true;
+    let request = create_cursor_req(&handler, query, 2).await;
+    match send(&handler, &session, request).await {
+        DbResponse::Error { fault } => {
+            assert_eq!(fault.code, WireFaultCode::Validation, "{fault:?}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
     }
 }

@@ -31,6 +31,7 @@ import { unsubscribeOp } from '../builders/stream/subscribe.js';
 /** Queued resolve callback for the next() promise. */
 interface Waiter {
   resolve: (value: IteratorResult<SubscriptionEvent>) => void;
+  reject: (error: Error) => void;
 }
 
 /** Live queue cap (drop NEW, observable). */
@@ -45,6 +46,8 @@ export class SubscriptionHandle implements AsyncIterableIterator<SubscriptionEve
   private readonly queue: SubscriptionEvent[] = [];
   private readonly waiters: Waiter[] = [];
   private done = false;
+  /** The loss that ended the stream, until one `next()` has reported it. */
+  private failure: Error | undefined;
   private droppedCount = 0;
 
   /**
@@ -67,7 +70,7 @@ export class SubscriptionHandle implements AsyncIterableIterator<SubscriptionEve
   ) {
     this.router.register(subId, {
       onEvent: (ev) => this.push(ev),
-      onDetached: () => this.close(),
+      onDetached: (error) => this.close(error),
     });
   }
 
@@ -112,16 +115,19 @@ export class SubscriptionHandle implements AsyncIterableIterator<SubscriptionEve
    * Terminal close. The route is removed exactly once, the stream is
    * marked done, but ALREADY QUEUED events are not erased: waiters are
    * resolved from the queue in FIFO order first, then with the done
-   * result.
+   * result. A lost connection rejects one `next()` with `error` instead.
    */
-  private close(): void {
+  private close(error?: Error): void {
     if (this.done) return;
     this.done = true;
+    this.failure = error;
     this.router.unregister(normalizeSubId(this.subId));
     for (const w of [...this.waiters]) {
       const queued = this.queue.shift();
       if (queued !== undefined) {
         w.resolve({ value: queued, done: false });
+      } else if (this.failure !== undefined) {
+        w.reject(this.takeFailure()!);
       } else {
         w.resolve({ value: undefined as unknown as SubscriptionEvent, done: true });
       }
@@ -129,16 +135,24 @@ export class SubscriptionHandle implements AsyncIterableIterator<SubscriptionEve
     this.waiters.length = 0;
   }
 
+  private takeFailure(): Error | undefined {
+    const failure = this.failure;
+    this.failure = undefined;
+    return failure;
+  }
+
   next(): Promise<IteratorResult<SubscriptionEvent>> {
     const queued = this.queue.shift();
     if (queued !== undefined) {
       return Promise.resolve({ value: queued, done: false });
     }
+    const failure = this.takeFailure();
+    if (failure !== undefined) return Promise.reject(failure);
     if (this.done) {
       return Promise.resolve({ value: undefined as unknown as SubscriptionEvent, done: true });
     }
-    return new Promise((resolve) => {
-      this.waiters.push({ resolve });
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
     });
   }
 
@@ -160,20 +174,31 @@ export class SubscriptionHandle implements AsyncIterableIterator<SubscriptionEve
   /** Callback-style listener as an alternative to async iteration. */
   on(handler: (ev: SubscriptionEvent) => void): () => void {
     const loop = async () => {
-      for await (const ev of this) {
-        handler(ev);
+      for (;;) {
+        // A lost connection ends the callbacks; the calls report it themselves.
+        const step = await this.next().catch(() => undefined);
+        if (step === undefined || step.done) return;
+        try {
+          handler(step.value);
+        } catch (error) {
+          this.close();
+          throw error;
+        }
       }
     };
+    // What the handler throws stays unhandled, as any callback's error.
     void loop();
     return () => this.close();
   }
 
   return(): Promise<IteratorResult<SubscriptionEvent>> {
+    this.failure = undefined;
     this.close();
     return Promise.resolve({ value: undefined as unknown as SubscriptionEvent, done: true });
   }
 
   throw(): Promise<IteratorResult<SubscriptionEvent>> {
+    this.failure = undefined;
     this.close();
     return Promise.resolve({ value: undefined as unknown as SubscriptionEvent, done: true });
   }

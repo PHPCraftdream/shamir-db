@@ -18,7 +18,7 @@
  */
 
 import type { TableRefWire } from '../read/query.js';
-import type { Filter, FilterValue } from '../read/filter.js';
+import type { Filter, FilterValue, EventField } from '../read/filter.js';
 
 // Re-export TableRefWire for the write builder.
 export type { TableRefWire } from '../read/query.js';
@@ -63,7 +63,8 @@ export type ComputedExpr =
   | { $fn: string | { name: string; args?: FilterValue[] } }
   | { $expr: { op: string; args: FilterValue[] } }
   | { $cond: { if: Filter; then: FilterValue; else: FilterValue } }
-  | { $param: string };
+  | { $param: string }
+  | { $event: EventField };
 
 /**
  * Value accepted at a write-operation field position (`write.insert`,

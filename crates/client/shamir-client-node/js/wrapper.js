@@ -45,7 +45,7 @@ const {
 const { operations } = require('./operations.js');
 const { abortable } = require('./facade/abort.js');
 const { faultCodeClientAction } = require('./facade/client-actions.js');
-const { liveRouter } = require('./facade/database.js');
+const { liveRouter, closedByCaller } = require('./facade/database.js');
 const {
   isBytes,
   requireObject,
@@ -195,6 +195,7 @@ const FAULT_CODE_NAMES = {
   108: 'cursor_id_conflict',
   109: 'unsupported_query_version',
   110: 'transaction_aborted',
+  111: 'tx_rollback_only',
 };
 
 /** Local prose for the typed fault's optional numeric members. */
@@ -791,6 +792,18 @@ class ShamirClient extends native.ShamirClient {
     throwIfError(resp);
   }
 
+  /** End the session and close, as `close` of `@shamir/client`. */
+  close() {
+    closedByCaller(this);
+    return super.close();
+  }
+
+  /** Close the connection only; the session stays on the server. */
+  disconnect() {
+    closedByCaller(this);
+    return super.disconnect();
+  }
+
   /**
    * End this session on the server and forget it; the client is closed
    * afterwards, whether or not the server confirmed. With `otherSessions`
@@ -799,6 +812,7 @@ class ShamirClient extends native.ShamirClient {
    */
   async logout({ otherSessions = false, signal } = {}) {
     if (typeof otherSessions !== 'boolean') throw new TypeError('otherSessions must be a boolean');
+    closedByCaller(this);
     try {
       // As in TypeScript: nothing is sent, the client is closed all the same.
       if (signal?.aborted) await this.disconnect();

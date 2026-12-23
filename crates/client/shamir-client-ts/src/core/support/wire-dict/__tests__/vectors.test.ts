@@ -453,6 +453,7 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'wire-fault-cursor_id_conflict',
       'wire-fault-unsupported_query_version',
       'wire-fault-transaction_aborted',
+      'wire-fault-tx_rollback_only',
       'wire-fault-unknown_repo_scope-op',
       'wire-fault-user_exists',
       'wire-fault-visibility_future_version',

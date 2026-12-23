@@ -5,9 +5,9 @@
 //! repo of the principal, the snapshot entry
 //! `{database, repo, Inc, watermark, complete, entries}` in the lane-1
 //! `RepoDictionarySnapshot` form. This module is the snapshot reader: it
-//! enumerates the databases and repos the actor may read (the same
-//! `Action::Read` on the repo Store resource the admin-interner dump path
-//! authorizes), reads each live repo's admitted dictionary, applies the
+//! enumerates the databases and repos whose dictionary the actor may read
+//! (the rule of the admin-interner dump path), reads each live repo's admitted
+//! dictionary, applies the
 //! response frame budget split (`complete=false`, entries omitted — never
 //! truncate-and-claim completeness) and returns the lane-1 DTOs.
 //!
@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::wire::RepoDictionarySnapshot;
-use shamir_db::access::{Action, Actor, ResourcePath};
+use shamir_db::access::Actor;
 use shamir_db::engine::db_instance::db_instance::DbInstance;
 use shamir_db::ShamirDb;
 use shamir_transport_tcp::MAX_FRAME_SIZE_DEFAULT;
@@ -136,8 +136,8 @@ impl DictionarySnapshotService {
 
     /// Build the authorization-time dictionary snapshot set for `actor`.
     ///
-    /// For every (database, repo) pair whose Store resource the actor may
-    /// `Action::Read` (the admin-interner Read path), one snapshot is
+    /// For every (database, repo) pair whose dictionary the actor may read
+    /// (`ShamirDb::authorize_dictionary_read`), one snapshot is
     /// produced; entries are id-ascending and the contiguous watermark `W`
     /// of the live incarnation `Inc` is reported. The snapshots together take
     /// at most `frame_budget_bytes` (exact MessagePack wire sizes): every
@@ -163,11 +163,7 @@ impl DictionarySnapshotService {
                 // produces no snapshot at all.
                 if self
                     .db
-                    .authorize_access(
-                        actor,
-                        &ResourcePath::store(database.clone(), repo.clone()),
-                        Action::Read,
-                    )
+                    .authorize_dictionary_read(actor, &database, &repo)
                     .await
                     .is_err()
                 {

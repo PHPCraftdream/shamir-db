@@ -16,11 +16,10 @@
  * only as an executable-write template: the strict template walk additionally
  * admits, at any VALUE position, exactly the EXT +1 write operand whose
  * payload is exactly one strict numeric executable `FilterValue` whose
- * top-level node is `$query`/`$fn`/`$expr`/`$cond`/binding-param (tags
- * 8..=12, `valid_template_top_level_operand` types.rs lines 494-503) and
- * whose nested-context rule (`valid_template_operand` types.rs lines
- * 458-484) admits a `$ref` (FieldRef) only inside a `$fn` argument list and
- * NEVER admits a Reactive node. Every refusal is the Rust serde `custom`
+ * top-level node is `$query`/`$fn`/`$expr`/`$cond`/binding-param/event (tags
+ * 8..=12 and 16, `valid_template_top_level_operand` in types.rs) and whose
+ * nested-context rule (`valid_template_operand` in types.rs) admits a `$ref`
+ * (FieldRef) only inside a `$fn` argument list. Every refusal is the Rust serde `custom`
  * error mapped by the wire entry mapping — the `decode` class.
  */
 
@@ -303,15 +302,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Port of `valid_template_operand` (`types.rs` lines 458-484) over the
  * named-form FilterValue of the C4e adapter: a `$ref` (FieldRef) is admitted
- * only inside a `$fn` argument list; Reactive is never admitted. */
+ * only inside a `$fn` argument list. */
 function validTemplateOperand(value: unknown, allowRef: boolean, depth: number): boolean {
   if (depth > INSERT_TEMPLATE_MAX_WALK_DEPTH) return false;
   if (!isRecord(value) || typeof value['variant'] !== 'string') return false;
   switch (value['variant']) {
     case 'FieldRef':
       return allowRef;
-    case 'Reactive':
-      return false;
     case 'FnCall': {
       const call = value['call'];
       if (typeof call === 'string') return true;
@@ -340,7 +337,7 @@ function validTemplateOperand(value: unknown, allowRef: boolean, depth: number):
 /** Port of `valid_template_top_level_operand` (`types.rs` lines 494-503). */
 function validTemplateTopLevelOperand(value: unknown): boolean {
   if (!isRecord(value)) return false;
-  const executable = ['QueryRef', 'FnCall', 'Expr', 'Cond', 'Param'].includes(value['variant'] as string);
+  const executable = ['QueryRef', 'FnCall', 'Expr', 'Cond', 'Param', 'Reactive'].includes(value['variant'] as string);
   return executable && validTemplateOperand(value, false, 0);
 }
 

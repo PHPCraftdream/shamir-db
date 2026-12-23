@@ -224,7 +224,7 @@ impl SortedIndexManager {
     /// Min lookup — the first record in value order.
     pub async fn lookup_min(&self, name_interned: u64) -> DbResult<Option<RecordId>> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         let ids = self.walk_from_end(name_interned, 1, true).await?;
@@ -234,7 +234,7 @@ impl SortedIndexManager {
     /// Max lookup — the last record in value order.
     pub async fn lookup_max(&self, name_interned: u64) -> DbResult<Option<RecordId>> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         let ids = self.walk_from_end(name_interned, 1, false).await?;
@@ -244,7 +244,7 @@ impl SortedIndexManager {
     /// First K record ids in value-ascending order.
     pub async fn lookup_first_k(&self, name_interned: u64, k: usize) -> DbResult<Vec<RecordId>> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         self.walk_from_end(name_interned, k, true).await
@@ -253,7 +253,7 @@ impl SortedIndexManager {
     /// Last K record ids, in value-descending order.
     pub async fn lookup_last_k(&self, name_interned: u64, k: usize) -> DbResult<Vec<RecordId>> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         self.walk_from_end(name_interned, k, false).await
@@ -295,7 +295,7 @@ impl SortedIndexManager {
         forward: bool,
     ) -> DbResult<(Vec<RecordId>, Option<Bytes>)> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         let position = Position {
@@ -324,7 +324,7 @@ impl SortedIndexManager {
         forward: bool,
     ) -> DbResult<(Vec<RecordId>, Option<Bytes>)> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         let position = Position {
@@ -346,7 +346,7 @@ impl SortedIndexManager {
         forward: bool,
     ) -> DbResult<Option<RecordId>> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         let value_start = self.entry_prefix(name_interned).len();
@@ -378,7 +378,7 @@ impl SortedIndexManager {
     /// Which families the index holds: null, boolean, number, text, bytes.
     pub async fn families(&self, name_interned: u64) -> DbResult<[bool; 5]> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         let mut found = [false; 5];
@@ -391,7 +391,7 @@ impl SortedIndexManager {
     /// Whether the index holds a byte value.
     pub async fn holds_bytes(&self, name_interned: u64) -> DbResult<bool> {
         // P0-3a (#1037): acquire the reader-drain guard as the FIRST statement.
-        let Some(_guard) = self.reader_gate.enter() else {
+        let Some(_guard) = self.enter_read(name_interned) else {
             return Err(drain_error(name_interned));
         };
         let [.., bytes] = family_segments();

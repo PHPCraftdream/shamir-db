@@ -80,6 +80,8 @@ export interface BridgeDictionary {
  */
 export interface BridgeContext {
   readonly operandSlot?: true;
+  /** Inside a `Filter`: literals here are only compared. */
+  readonly comparison?: true;
   readonly aliasSlots?: ReadonlyMap<string, string>;
   /** What each alias of the current body produces (`$query` paths). */
   readonly refs?: ReadonlyMap<string, RefTarget>;
@@ -260,14 +262,14 @@ export function checkTerminal(type: string, value: unknown, label: string): unkn
     shapeError(`${label}: a required ${type} member cannot be null`);
   }
   if (INTEGER_TAGS.has(type)) {
-    if (typeof value === 'number' ? !Number.isInteger(value) : typeof value !== 'bigint') {
-      shapeError(`${label}: ${type} member requires an integer number or bigint, got ${typeof value}`);
+    if (typeof value === 'number' ? !Number.isSafeInteger(value) : typeof value !== 'bigint') {
+      shapeError(`${label}: ${type} member requires a safe integer number or a bigint, got ${String(value)}`);
     }
     return value;
   }
   switch (type) {
     case 'f64':
-      if (typeof value !== 'number') shapeError(`${label}: f64 member requires a number`);
+      if (!Number.isFinite(value)) shapeError(`${label}: f64 member requires a finite number`);
       return value;
     case 'bool':
       if (typeof value !== 'boolean') shapeError(`${label}: bool member requires a boolean`);
@@ -285,7 +287,7 @@ export function checkTerminal(type: string, value: unknown, label: string): unkn
       }
       return value;
     case 'u64-array':
-      if (!Array.isArray(value) || value.some((item) => typeof item === 'number' ? !Number.isInteger(item) : typeof item !== 'bigint')) {
+      if (!Array.isArray(value) || value.some((item) => typeof item === 'number' ? !Number.isSafeInteger(item) : typeof item !== 'bigint')) {
         shapeError(`${label}: u64-array member requires an array of unsigned field-id integers`);
       }
       return value;

@@ -11,7 +11,7 @@
 //! current-shape round trips; every load-from-disk call site MUST go through
 //! `decode_bytes`.
 
-use crate::base_index::index_definition::IndexDefinition;
+use crate::base_index::index_definition::{IndexDefinition, PlannedIndex};
 use crate::base_index::index_status::IndexStatus;
 use crate::durable_family::{self, FAMILY_INDEX_INFO, MAX_INDEX_METADATA_BYTES};
 use bytes::Bytes;
@@ -267,6 +267,24 @@ impl IndexInfo {
             self.mark_pending();
         }
         removed
+    }
+
+    /// Lifecycle state of a definition, without cloning it.
+    pub fn state_of(&self, name_interned: u64) -> Option<crate::state::IndexState> {
+        self.indexes
+            .load_local()
+            .iter()
+            .find(|d| d.name_interned == name_interned)
+            .map(|d| d.state)
+    }
+
+    /// Whether the planned instance is still here and `Ready`.
+    pub fn holds(&self, planned: PlannedIndex) -> bool {
+        self.indexes.load_local().iter().any(|d| {
+            d.name_interned == planned.name_interned
+                && d.instance_epoch == planned.instance_epoch
+                && d.state == crate::state::IndexState::Ready
+        })
     }
 
     /// Get the number of index definitions

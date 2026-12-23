@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use crate::dict::{self, require_detached, Detached, FieldResolver};
 use crate::write::builder_error::BuilderError;
+use crate::write::finite::filter_is_finite;
 
 /// Builder for [`DeleteOp`].
 ///
@@ -127,9 +128,13 @@ impl Delete {
         if let Some(scope) = &self.scope {
             require_detached(&**scope)?;
         }
+        let where_clause = self.where_clause.ok_or(BuilderError::MissingWhereClause)?;
+        if !filter_is_finite(&where_clause) {
+            return Err(BuilderError::NonFiniteFloat);
+        }
         Ok(DeleteOp {
             delete_from: self.table_ref,
-            where_clause: self.where_clause.ok_or(BuilderError::MissingWhereClause)?,
+            where_clause,
             select: self.select,
             expected_version: self.expected_version,
         })

@@ -233,9 +233,12 @@ fn compile_non_pattern(filter: &Filter) -> Result<FilterNode, String> {
         Filter::NotExists { field } => FilterNode::NotExists {
             field_path: compile_source_keys(field)?,
         },
-        // Vector similarity cannot be brute-forced per-record
-        // (would be O(n×dim) without an index). Planner must handle.
-        Filter::VectorSimilarity { .. } => FilterNode::True,
+        // Vector similarity has no per-record form: only a vector index
+        // answers it. A compile failure keeps it from matching any row, also
+        // under NOT; callers refuse it by name (`row_form`).
+        Filter::VectorSimilarity { .. } => {
+            return Err("vector similarity has no per-row form".to_string());
+        }
 
         // FTS brute-force fallback (when no FTS index exists).
         Filter::Fts {

@@ -9,6 +9,8 @@ pub(crate) enum ShellError {
     OutputVersion,
     MissingTty,
     Connection,
+    /// The connection was lost while the command waited on it.
+    ConnectionLost,
     Authentication,
     ChallengeLayout,
     Denied,
@@ -155,6 +157,8 @@ pub(crate) enum ShellError {
     TransactionState,
     /// The transaction was not committed.
     TransactionAborted,
+    /// `tx_rollback_only`: a refused batch left writes staged.
+    TransactionRollbackOnly,
     /// An output file exists already or cannot be written.
     OutputFile,
 }
@@ -218,6 +222,7 @@ impl ShellError {
             ShellError::InteractiveOnly => "interactive_only",
             ShellError::TransactionState => "transaction_state",
             ShellError::TransactionAborted => "transaction_aborted",
+            ShellError::TransactionRollbackOnly => "tx_rollback_only",
             ShellError::OutputFile => "output_file_refused",
             ShellError::ObsoleteProfileField(_) => "obsolete_profile_field",
             ShellError::PrimaryLoginRequired => "primary_login_required",
@@ -231,6 +236,7 @@ impl ShellError {
             ShellError::OutputVersion => "unsupported_output_version",
             ShellError::MissingTty => "interactive_mode_unavailable",
             ShellError::Connection => "connection_failed",
+            ShellError::ConnectionLost => "connection_lost",
             ShellError::Authentication => "authentication_failed",
             ShellError::ChallengeLayout => "challenge_layout_invalid",
             ShellError::Denied => "permission_denied",
@@ -318,6 +324,9 @@ impl ShellError {
                  transaction need one open on the same database"
             }
             ShellError::TransactionAborted => "the transaction was not committed",
+            ShellError::TransactionRollbackOnly => {
+                "an earlier batch left the transaction partly applied; run tx rollback and start again"
+            }
             ShellError::OutputFile => "the output file exists already or cannot be written",
             ShellError::ObsoleteProfileField(field) => field.message(),
             ShellError::PrimaryLoginRequired => "the session is no longer valid; log in again",
@@ -348,6 +357,7 @@ impl ShellError {
                 "interactive mode requires a terminal on stdin and stdout; use the single-command batch form after --"
             }
             ShellError::Connection => "connection to the server failed",
+            ShellError::ConnectionLost => "the connection to the server was lost",
             ShellError::Authentication => "authentication failed",
             ShellError::ChallengeLayout => "server sent an invalid SCRAM challenge layout",
             ShellError::Denied => "permission denied by the server",
@@ -503,7 +513,7 @@ impl ShellError {
             | ShellError::InteractiveOnly
             | ShellError::TransactionState => 1,
             ShellError::ExportSessionOnly => 1,
-            ShellError::Connection => 2,
+            ShellError::Connection | ShellError::ConnectionLost => 2,
             ShellError::Authentication
             | ShellError::ChallengeLayout
             | ShellError::PrimaryLoginRequired => 3,
@@ -541,7 +551,8 @@ impl ShellError {
             | ShellError::ExportBusy
             | ShellError::ExportUnavailable
             | ShellError::ExportNotFound
-            | ShellError::TransactionAborted => 5,
+            | ShellError::TransactionAborted
+            | ShellError::TransactionRollbackOnly => 5,
             ShellError::Unsupported
             | ShellError::Plaintext
             | ShellError::Deferred

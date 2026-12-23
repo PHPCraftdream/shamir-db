@@ -282,14 +282,7 @@ impl EngineMigrationCli {
                     "StartMigration",
                     Guard::Change { yes },
                     op,
-                    Reply::Fields(&[
-                        "migration_id",
-                        "phase",
-                        "table",
-                        "src_repo",
-                        "dst_repo",
-                        "dst_engine",
-                    ]),
+                    Reply::Fields("start_migration"),
                 )
             }
             Self::Status { id: migration } => Plan::admin(
@@ -297,18 +290,7 @@ impl EngineMigrationCli {
                 "MigrationStatus",
                 Guard::Read,
                 ddl::migration_status(migration),
-                Reply::Fields(&[
-                    "migration_id",
-                    "phase",
-                    "table",
-                    "src_repo",
-                    "dst_repo",
-                    "dst_engine",
-                    "snapshot_lsn",
-                    "last_lsn_applied",
-                    "records_copied",
-                    "shadow_lag",
-                ]),
+                Reply::Fields("migration_status"),
             ),
             Self::Commit { id: migration, yes } => {
                 let loss = format!(
@@ -324,14 +306,7 @@ impl EngineMigrationCli {
                     "CommitMigration",
                     Guard::Destroy { yes, loss },
                     op,
-                    Reply::Fields(&[
-                        "migration_id",
-                        "phase",
-                        "tail_drained",
-                        "src_records",
-                        "dst_records",
-                        "records_copied",
-                    ]),
+                    Reply::Fields("commit_migration"),
                 )
             }
             Self::Rollback { id: migration, yes } => {
@@ -345,7 +320,7 @@ impl EngineMigrationCli {
                     "RollbackMigration",
                     Guard::Destroy { yes, loss },
                     op,
-                    Reply::Fields(&["migration_id", "phase"]),
+                    Reply::Fields("rollback_migration"),
                 )
             }
         })

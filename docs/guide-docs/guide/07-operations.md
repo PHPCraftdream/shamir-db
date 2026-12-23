@@ -3253,7 +3253,9 @@ A literal in an operand position (a filter, a `for_each` list, a `$fn`
 argument, a `$cond` branch, a schema `default`) has no unsigned form: the
 builders send it as a decimal string (`lit_u64`, `litU64`), and a shell filter
 takes it as a string. A filter compares that string with a stored number by
-value. A write that takes such a literal stores a string.
+value. A write that takes such a literal stores a string. TypeScript `litU64`
+in a written value stores the number; outside filters and written values it is
+refused.
 
 A filter whose bound is such a string can use a sorted index; it answers what a
 scan would.
@@ -3424,6 +3426,11 @@ refused step is proven to have changed nothing, the run ends:
   operation is judged from its start, so a create of what exists is refused.
   `apply_next` sends the corrected set as usual. A response lost after a refusal
   resolves as `ReadyToApply`, and applying the unchanged body is refused again.
+* A corrected run that is stopped while it records the applied operations is
+  resumed like any other: apply the same body again. The applied operations are
+  not run a second time. This also resumes a database that an earlier server
+  left in `schema_migration_in_doubt` at such a stop; an object such a server
+  created a second time stays and has to be removed by hand.
 
 "Changed nothing" means that what the step may write reads the same before and
 after it: for a table, index or schema-rule step, the tables and indexes it names
@@ -4255,9 +4262,11 @@ shamir-server shell --profile prod --secret-prompt -- changes main 0 --limit 100
 shamir-server shell --profile prod --secret-prompt -- wait main 42 --timeout-ms 5000
 ```
 
-`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. Если таблицу источника, её репозиторий или базу удалили или переименовали, наблюдение заканчивается сразу, изменения для этого не нужны, и в ответе есть `"ended": "unknown_table"`; изменения таблицы, сделанные до удаления, приходят раньше. `"ended": "dictionary_mismatch"` означает, что под тем же именем репозитория оказался другой экземпляр или другой словарь. `--incarnations` добавляет к каждому изменению инкарнацию таблицы (hex). `changes` и `wait` работают с хранилищем базы профиля.
+`--page-size` читает один запрос через серверный курсор, не более 10 000 строк (`rows_truncated`). `data watch` подписывается на одну таблицу, собирает до `--events` изменений (не более 1000) за `--seconds` (не более 50) и отписывается; `--initial` сначала отдаёт имеющиеся записи. Если таблицу источника, её репозиторий или базу удалили или переименовали, наблюдение заканчивается сразу, изменения для этого не нужны, и в ответе есть `"ended": "unknown_table"`; изменения таблицы, сделанные до удаления, приходят раньше. `"ended": "dictionary_mismatch"` означает, что под тем же именем репозитория оказался другой экземпляр или другой словарь. `--incarnations` добавляет к каждому изменению инкарнацию таблицы (hex). Если соединение с сервером потеряно во время наблюдения, команда заканчивается ошибкой `connection_lost` (код 2). `changes` и `wait` работают с хранилищем базы профиля.
 
-Интерактивная транзакция: `tx begin DB REPO [--isolation LEVEL]`, затем команды `data` той же базы идут внутри неё (`in_transaction: true`), затем `tx commit --yes` или `tx rollback --yes`. В пакетном режиме сессии нет, поэтому `tx` отвечает `interactive_only`; атомарный пакет там — `data apply` с `"transaction": true`. Неизвестный исход фиксации — код 7, отказ фиксации — `transaction_aborted` (5).
+Целое в документе команды, которое не помещается в 64 бита (больше `u64::MAX` или меньше `i64::MIN`), отклоняется как `invalid_document`, а не округляется; число, записанное как вещественное (`1e30`), допустимо.
+
+Интерактивная транзакция: `tx begin DB REPO [--isolation LEVEL]`, затем команды `data` той же базы идут внутри неё (`in_transaction: true`), затем `tx commit --yes` или `tx rollback --yes`. В пакетном режиме сессии нет, поэтому `tx` отвечает `interactive_only`; атомарный пакет там — `data apply` с `"transaction": true`. Неизвестный исход фиксации — код 7, отказ фиксации — `transaction_aborted` (5). Если отклонённый пакет успел что-то накопить, следующие пакеты и `tx commit` отвечают `tx_rollback_only` (5): выполните `tx rollback` и начните заново.
 
 ### 16. Каталог, схемы, функции и валидаторы
 

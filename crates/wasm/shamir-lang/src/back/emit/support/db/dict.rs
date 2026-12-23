@@ -133,6 +133,94 @@ fn emit_entry_scan(
     function.instruction(&Instruction::End);
 }
 
+/// Fetch passes before a reply that keeps growing is refused.
+const FETCH_ATTEMPTS: i32 = 4;
+
+/// Locals of one two-pass host reply fetch; `total` is i64, the rest i32.
+#[derive(Clone, Copy)]
+struct ReplyLocals {
+    ptr: u32,
+    len: u32,
+    total: u32,
+    attempts: u32,
+}
+
+/// Raises unless the import answered within `1..=MAX_IMPORT_BYTES`.
+fn check_reply_total(function: &mut Function, plan: &EmissionPlan, total: u32) {
+    function.instruction(&Instruction::LocalGet(total));
+    function.instruction(&Instruction::I64Const(0));
+    function.instruction(&Instruction::I64LeS);
+    function.instruction(&Instruction::LocalGet(total));
+    function.instruction(&Instruction::I64Const(MAX_IMPORT_BYTES));
+    function.instruction(&Instruction::I64GtS);
+    function.instruction(&Instruction::I32Or);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    raise_dict(function, plan);
+    function.instruction(&Instruction::End);
+}
+
+/// Probes the reply length, then fetches into a fresh heap buffer. The live
+/// dictionary may grow between the passes, so a longer reply is fetched again,
+/// at most `FETCH_ATTEMPTS` times. Leaves buffer and length in `ptr`/`len`.
+fn emit_reply_fetch(
+    function: &mut Function,
+    plan: &EmissionPlan,
+    import: u32,
+    locals: ReplyLocals,
+    push_args: impl Fn(&mut Function),
+) {
+    let ReplyLocals {
+        ptr,
+        len,
+        total,
+        attempts,
+    } = locals;
+    push_args(function);
+    function.instruction(&Instruction::I32Const(0));
+    function.instruction(&Instruction::I32Const(0));
+    function.instruction(&Instruction::Call(import));
+    function.instruction(&Instruction::LocalSet(total));
+    check_reply_total(function, plan, total);
+    function.instruction(&Instruction::I32Const(0));
+    function.instruction(&Instruction::LocalSet(attempts));
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    function.instruction(&Instruction::LocalGet(total));
+    function.instruction(&Instruction::I32WrapI64);
+    function.instruction(&Instruction::LocalTee(len));
+    function.instruction(&Instruction::Call(plan.alloc_index));
+    function.instruction(&Instruction::LocalSet(ptr));
+    push_args(function);
+    function.instruction(&Instruction::LocalGet(ptr));
+    function.instruction(&Instruction::LocalGet(len));
+    function.instruction(&Instruction::Call(import));
+    function.instruction(&Instruction::LocalSet(total));
+    check_reply_total(function, plan, total);
+    // the whole reply fitted
+    function.instruction(&Instruction::LocalGet(total));
+    function.instruction(&Instruction::LocalGet(len));
+    function.instruction(&Instruction::I64ExtendI32U);
+    function.instruction(&Instruction::I64LeU);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    function.instruction(&Instruction::LocalGet(total));
+    function.instruction(&Instruction::I32WrapI64);
+    function.instruction(&Instruction::LocalSet(len));
+    function.instruction(&Instruction::Br(2));
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::LocalGet(attempts));
+    function.instruction(&Instruction::I32Const(1));
+    function.instruction(&Instruction::I32Add);
+    function.instruction(&Instruction::LocalTee(attempts));
+    function.instruction(&Instruction::I32Const(FETCH_ATTEMPTS));
+    function.instruction(&Instruction::I32GeU);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    raise_dict(function, plan);
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::Br(0));
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::End);
+}
+
 /// `(unused i32) -> ()`: lazily fetches and merges the dictionary snapshot,
 /// storing the state block pointer at context offset 68.
 pub(crate) fn emit_dict_ensure_helper(plan: &EmissionPlan) -> Result<Function, EmitError> {
@@ -151,44 +239,13 @@ pub(crate) fn emit_dict_ensure_helper(plan: &EmissionPlan) -> Result<Function, E
     function.instruction(&Instruction::LocalGet(state));
     function.instruction(&Instruction::I32Eqz);
     function.instruction(&Instruction::If(BlockType::Empty));
-    // probe pass: (0, 0) -> snapshot length
-    function.instruction(&Instruction::I32Const(0));
-    function.instruction(&Instruction::I32Const(0));
-    function.instruction(&Instruction::Call(import));
-    function.instruction(&Instruction::LocalSet(len_i64));
-    // reject len <= 0, len beyond the host input cap, len beyond i32
-    function.instruction(&Instruction::LocalGet(len_i64));
-    function.instruction(&Instruction::I64Const(0));
-    function.instruction(&Instruction::I64LeS);
-    function.instruction(&Instruction::LocalGet(len_i64));
-    function.instruction(&Instruction::I64Const(MAX_IMPORT_BYTES));
-    function.instruction(&Instruction::I64GtS);
-    function.instruction(&Instruction::I32Or);
-    function.instruction(&Instruction::LocalGet(len_i64));
-    function.instruction(&Instruction::I64Const(i32::MAX as i64));
-    function.instruction(&Instruction::I64GtS);
-    function.instruction(&Instruction::I32Or);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    raise_dict(&mut function, plan);
-    function.instruction(&Instruction::End);
-    function.instruction(&Instruction::LocalGet(len_i64));
-    function.instruction(&Instruction::I32WrapI64);
-    function.instruction(&Instruction::LocalSet(len_i32));
-    // fetch pass into a fresh heap buffer
-    function.instruction(&Instruction::LocalGet(len_i32));
-    function.instruction(&Instruction::Call(plan.alloc_index));
-    function.instruction(&Instruction::LocalSet(ptr));
-    function.instruction(&Instruction::LocalGet(ptr));
-    function.instruction(&Instruction::LocalGet(len_i32));
-    function.instruction(&Instruction::Call(import));
-    function.instruction(&Instruction::LocalSet(len_i64));
-    function.instruction(&Instruction::LocalGet(len_i64));
-    function.instruction(&Instruction::LocalGet(len_i32));
-    function.instruction(&Instruction::I64ExtendI32U);
-    function.instruction(&Instruction::I64Ne);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    raise_dict(&mut function, plan);
-    function.instruction(&Instruction::End);
+    let locals = ReplyLocals {
+        ptr,
+        len: len_i32,
+        total: len_i64,
+        attempts: 2,
+    };
+    emit_reply_fetch(&mut function, plan, import, locals, |_| {});
     // merge stores the state pointer at context offset 68
     function.instruction(&Instruction::LocalGet(ptr));
     function.instruction(&Instruction::LocalGet(len_i32));
@@ -604,7 +661,7 @@ pub(crate) fn emit_dict_resolve_helper(plan: &EmissionPlan) -> Result<Function, 
         .ok_or(EmitError::Internal("missing dict merge helper"))?;
     let (state, entries, count, i, entry, hdr, blob, reply, rlen) = (2, 3, 4, 5, 6, 7, 8, 9, 10);
     let old_count = 11;
-    let (reply_len, written) = (13, 14); // i64 locals
+    let (reply_len, held_mark) = (13, 14); // i64 locals
     let mut function = Function::new([(11, ValType::I32), (2, ValType::I64)]);
     function.instruction(&Instruction::I32Const(0));
     function.instruction(&Instruction::Call(ensure));
@@ -706,48 +763,25 @@ pub(crate) fn emit_dict_resolve_helper(plan: &EmissionPlan) -> Result<Function, 
         src_mem: 0,
         dst_mem: 0,
     });
-    // probe pass, then fetch pass, then merge the reply
-    function.instruction(&Instruction::LocalGet(blob));
-    function.instruction(&Instruction::LocalGet(hdr));
-    function.instruction(&Instruction::LocalGet(1));
-    function.instruction(&Instruction::I32Add);
-    function.instruction(&Instruction::I32Const(1));
-    function.instruction(&Instruction::I32Add);
-    function.instruction(&Instruction::I32Const(0));
-    function.instruction(&Instruction::I32Const(0));
-    function.instruction(&Instruction::Call(touch));
-    function.instruction(&Instruction::LocalSet(reply_len));
-    function.instruction(&Instruction::LocalGet(reply_len));
-    function.instruction(&Instruction::I64Const(0));
-    function.instruction(&Instruction::I64LeS);
-    function.instruction(&Instruction::LocalGet(reply_len));
-    function.instruction(&Instruction::I64Const(MAX_IMPORT_BYTES));
-    function.instruction(&Instruction::I64GtS);
-    function.instruction(&Instruction::I32Or);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    raise_dict(&mut function, plan);
-    function.instruction(&Instruction::End);
-    function.instruction(&Instruction::LocalGet(reply_len));
-    function.instruction(&Instruction::I32WrapI64);
-    function.instruction(&Instruction::LocalTee(rlen));
-    function.instruction(&Instruction::Call(plan.alloc_index));
-    function.instruction(&Instruction::LocalSet(reply));
-    function.instruction(&Instruction::LocalGet(blob));
-    function.instruction(&Instruction::LocalGet(hdr));
-    function.instruction(&Instruction::LocalGet(1));
-    function.instruction(&Instruction::I32Add);
-    function.instruction(&Instruction::I32Const(1));
-    function.instruction(&Instruction::I32Add);
-    function.instruction(&Instruction::LocalGet(reply));
-    function.instruction(&Instruction::LocalGet(rlen));
-    function.instruction(&Instruction::Call(touch));
-    function.instruction(&Instruction::LocalSet(written));
-    function.instruction(&Instruction::LocalGet(written));
-    function.instruction(&Instruction::LocalGet(reply_len));
-    function.instruction(&Instruction::I64Ne);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    raise_dict(&mut function, plan);
-    function.instruction(&Instruction::End);
+    let locals = ReplyLocals {
+        ptr: reply,
+        len: rlen,
+        total: reply_len,
+        attempts: 12,
+    };
+    emit_reply_fetch(&mut function, plan, touch, locals, |function| {
+        function.instruction(&Instruction::LocalGet(blob));
+        function.instruction(&Instruction::LocalGet(hdr));
+        function.instruction(&Instruction::LocalGet(1));
+        function.instruction(&Instruction::I32Add);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+    });
+    // a touch reply is sparse: it never moves the completeness watermark
+    load_state(&mut function, ctx, state);
+    function.instruction(&Instruction::LocalGet(state));
+    function.instruction(&Instruction::I64Load(mem64(8)));
+    function.instruction(&Instruction::LocalSet(held_mark));
     // a valid single-name touch reply adds exactly one binding
     function.instruction(&Instruction::LocalGet(count));
     function.instruction(&Instruction::LocalSet(old_count));
@@ -756,6 +790,9 @@ pub(crate) fn emit_dict_resolve_helper(plan: &EmissionPlan) -> Result<Function, 
     function.instruction(&Instruction::Call(merge));
     // rescan the (possibly reallocated) entries
     load_state(&mut function, ctx, state);
+    function.instruction(&Instruction::LocalGet(state));
+    function.instruction(&Instruction::LocalGet(held_mark));
+    function.instruction(&Instruction::I64Store(mem64(8)));
     function.instruction(&Instruction::LocalGet(state));
     function.instruction(&Instruction::I32Load(mem32(0)));
     function.instruction(&Instruction::LocalSet(entries));
@@ -850,40 +887,16 @@ pub(crate) fn emit_dict_name_helper(plan: &EmissionPlan) -> Result<Function, Emi
     function.instruction(&Instruction::End);
     function.instruction(&Instruction::End);
     // miss: refresh with the state watermark, merge, rescan
-    function.instruction(&Instruction::LocalGet(state));
-    function.instruction(&Instruction::I64Load(mem64(8)));
-    function.instruction(&Instruction::I32Const(0));
-    function.instruction(&Instruction::I32Const(0));
-    function.instruction(&Instruction::Call(refresh));
-    function.instruction(&Instruction::LocalSet(reply_len));
-    function.instruction(&Instruction::LocalGet(reply_len));
-    function.instruction(&Instruction::I64Const(0));
-    function.instruction(&Instruction::I64LeS);
-    function.instruction(&Instruction::LocalGet(reply_len));
-    function.instruction(&Instruction::I64Const(MAX_IMPORT_BYTES));
-    function.instruction(&Instruction::I64GtS);
-    function.instruction(&Instruction::I32Or);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    raise_dict(&mut function, plan);
-    function.instruction(&Instruction::End);
-    function.instruction(&Instruction::LocalGet(reply_len));
-    function.instruction(&Instruction::I32WrapI64);
-    function.instruction(&Instruction::LocalTee(cell));
-    function.instruction(&Instruction::Call(plan.alloc_index));
-    function.instruction(&Instruction::LocalSet(entry));
-    function.instruction(&Instruction::LocalGet(state));
-    function.instruction(&Instruction::I64Load(mem64(8)));
-    function.instruction(&Instruction::LocalGet(entry));
-    function.instruction(&Instruction::LocalGet(cell));
-    function.instruction(&Instruction::Call(refresh));
-    function.instruction(&Instruction::LocalSet(reply_len));
-    function.instruction(&Instruction::LocalGet(reply_len));
-    function.instruction(&Instruction::LocalGet(cell));
-    function.instruction(&Instruction::I64ExtendI32U);
-    function.instruction(&Instruction::I64Ne);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    raise_dict(&mut function, plan);
-    function.instruction(&Instruction::End);
+    let locals = ReplyLocals {
+        ptr: entry,
+        len: cell,
+        total: reply_len,
+        attempts: nlen,
+    };
+    emit_reply_fetch(&mut function, plan, refresh, locals, |function| {
+        function.instruction(&Instruction::LocalGet(state));
+        function.instruction(&Instruction::I64Load(mem64(8)));
+    });
     function.instruction(&Instruction::LocalGet(entry));
     function.instruction(&Instruction::LocalGet(cell));
     function.instruction(&Instruction::Call(merge));

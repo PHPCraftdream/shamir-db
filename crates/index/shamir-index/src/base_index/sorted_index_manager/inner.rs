@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use bytes::Bytes;
 
 use super::covering::extract_and_encode;
+use super::scan::ReadState;
 use super::SortedIndexDefinition;
 use crate::durable_family::{
     self, FAMILY_SORTED_DEFS, FAMILY_SORTED_DROP, MAX_INDEX_METADATA_BYTES,
@@ -251,6 +252,8 @@ pub struct SortedIndexManager {
     /// `crate::reader_drain_gate`'s module doc for the full design (flag +
     /// counter + reader back-off, not epoch-parity RCU).
     pub(super) reader_gate: crate::reader_drain_gate::ReaderDrainGate,
+    /// What a read may not take, and the floor for indexes loaded from disk.
+    pub(super) read_state: Arc<ReadState>,
 }
 
 impl Clone for SortedIndexManager {
@@ -272,6 +275,7 @@ impl Clone for SortedIndexManager {
             renaming_sorted: Arc::clone(&self.renaming_sorted),
             rename_rekey_pause_hook: Arc::clone(&self.rename_rekey_pause_hook),
             reader_gate: self.reader_gate.clone(),
+            read_state: Arc::clone(&self.read_state),
         }
     }
 }
@@ -304,6 +308,7 @@ impl SortedIndexManager {
             renaming_sorted: Arc::new(Mutex::new(BTreeMap::new())),
             rename_rekey_pause_hook: Arc::new(arc_swap::ArcSwapOption::empty()),
             reader_gate: crate::reader_drain_gate::ReaderDrainGate::new(),
+            read_state: Arc::new(ReadState::default()),
         };
         m.load().await?;
         // P0-3b (#972): resume any in-progress DROP INDEX operations that were
@@ -416,10 +421,11 @@ impl SortedIndexManager {
     /// bumped THIS index's counter before the observation, and this
     /// Acquire load is guaranteed to see it (or a later value).
     pub fn last_mutation_version(&self, name_interned: u64) -> u64 {
-        match self.last_mutation_version.get_sync(&name_interned) {
+        let seen = match self.last_mutation_version.get_sync(&name_interned) {
             Some(entry) => entry.get().load(Ordering::Acquire),
             None => 0,
-        }
+        };
+        seen.max(self.restart_floor(name_interned))
     }
 
     /// F-67 (#893): advance the mutation high-water for ONE specific index
@@ -748,6 +754,7 @@ impl SortedIndexManager {
         // further) default for data written before this fix shipped.
         for def in &new_vec {
             self.note_mutation_at_version(def.name_interned, def.ready_at_version);
+            self.mark_loaded(def.name_interned);
         }
         self.indexes.store(new_vec);
         Ok(())
