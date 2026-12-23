@@ -27,9 +27,10 @@ You are an engineer on **S.H.A.M.I.R.** — a production-grade, self-contained, 
 
 ### 📦 Workspace
 
-`Cargo.toml` declares `members = ["crates/*/*", "vendor/hnsw_rs"]` and excludes
+`Cargo.toml` lists the members by group (`crates/<group>/*`, one line each, because
+Dependabot expands a single `*` only) plus `vendor/hnsw_rs`, and excludes
 `crates/client/shamir-client-ts` (pure TypeScript, no `Cargo.toml` — kept out so the
-`crates/*/*` glob doesn't try to load it). Crates live in layer folders
+`crates/client/*` glob doesn't try to load it). Crates live in layer folders
 `crates/<group>/<crate>/` (names do not change; at most 7 crates per group). The
 default workspace ships **43 crates** (including the `shamir-client-node`
 napi-rs binding, a regular member; MSVC-only on Windows) plus the vendored
@@ -49,7 +50,7 @@ napi-rs binding, a regular member; MSVC-only on Windows) plus the vendored
 | `devtools` | `shamir-bench-utils`, `shamir-test-diag`, `shamir-e2e`, `shamir-scram-test-support` |
 
 A new crate goes into the group of its layer; a group that would pass 7 crates is
-split by topic, not allowed to grow. CI selects crates by the nearest `Cargo.toml`,
+split by topic, not allowed to grow; a new group needs its line in `members`. CI selects crates by the nearest `Cargo.toml`,
 so regrouping never changes package names or `-p` flags.
 
 `shamir-test-diag` is dev-only (`publish = false`): failure-only flake
