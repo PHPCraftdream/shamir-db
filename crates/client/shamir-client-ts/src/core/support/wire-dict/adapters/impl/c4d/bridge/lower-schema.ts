@@ -80,6 +80,8 @@ export interface BridgeDictionary {
  */
 export interface BridgeContext {
   readonly operandSlot?: true;
+  /** Inside a `Filter`: literals here are only compared. */
+  readonly comparison?: true;
   readonly aliasSlots?: ReadonlyMap<string, string>;
   /** What each alias of the current body produces (`$query` paths). */
   readonly refs?: ReadonlyMap<string, RefTarget>;

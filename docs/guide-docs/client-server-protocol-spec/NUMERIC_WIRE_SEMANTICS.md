@@ -44,9 +44,11 @@ TS type), values above `i64::MAX` are represented as their exact decimal
 | TS `litU64(v)`       | safe integer                | `number`             |
 | TS `litU64(v)`       | larger                      | `bigint`             |
 
-A TypeScript `bigint` above `i64::MAX` is sent as that decimal string where it
-is a literal of an operand position, stored as the number where it is a written
-value, and refused where it is computed into a written value.
+A TypeScript `bigint` above `i64::MAX` is sent as that decimal string inside a
+filter or condition, stored as the number where it is a written value, and
+refused everywhere else (`$fn` argument or `$cond` branch of a written value,
+`bind`, `for_each` list, call parameter, schema `default`): the text could end
+up stored. Pass the decimal text there if it is only compared.
 
 The engine's cross-type comparison layer bridges `Big`↔`Str` in
 `FilterNode::Compare` / `Filter::ValueCompare` (`compare_values`, see below),

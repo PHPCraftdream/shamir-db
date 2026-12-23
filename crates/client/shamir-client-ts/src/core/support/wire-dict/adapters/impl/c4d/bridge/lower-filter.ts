@@ -64,9 +64,11 @@ function lowerFilterValue(raw: unknown, ctx: BridgeContext, lower: LowerFn): unk
   }
   if (typeof raw === 'bigint') {
     if (raw <= I64_MAX) return { variant: 'Int', value: raw };
-    // No unsigned literal: a filter compares the decimal text by value, a
-    // written value would be stored as that text.
-    if (ctx.operandSlot === true) shapeError(`${raw} cannot be computed into a written value exactly: pass it as a plain value`);
+    // No unsigned literal: a filter compares the decimal text by value;
+    // anywhere else the text could end up stored.
+    if (ctx.comparison !== true) {
+      shapeError(`${raw} has no exact literal here: write it as a plain value, or pass its decimal text to compare it`);
+    }
     return { variant: 'String', value: raw.toString() };
   }
   if (typeof raw === 'string') return { variant: 'String', value: raw };
@@ -279,7 +281,7 @@ function lowerMember(kind: MemberKind, raw: unknown, ctx: BridgeContext, lower: 
 /** Lower one internally tagged `Filter` into the adapter's variant object. */
 function lowerFilter(raw: unknown, context: BridgeContext, lower: LowerFn): Record<string, unknown> {
   // A condition compares, also inside a written value.
-  const ctx: BridgeContext = context.operandSlot === true ? { ...context, operandSlot: undefined } : context;
+  const ctx: BridgeContext = context.comparison === true ? context : { ...context, comparison: true };
   if (!isPlainRecord(raw)) {
     shapeError('Filter requires a discriminated object with a string "op"');
   }

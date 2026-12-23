@@ -178,13 +178,21 @@ describe('float and unsigned members', () => {
     expect([...insertRow[0]!].slice(-9)).toEqual([0xcf, 255, 255, 255, 255, 255, 255, 255, 255]);
   });
 
-  it('filters by the decimal text, and refuses it computed into a written value', () => {
+  it('filters by the decimal text, and refuses it where the text could be stored', () => {
     const op = lowered(Query.from('t').where(filter.eq(['a'], filter.litU64(big))).build());
     expect((op['where'] as { value: unknown }).value).toEqual({ variant: 'String', value: big.toString() });
     const computed = { $fn: { name: 'null/coalesce', args: [filter.litU64(big)] } };
-    expect(() => lowered(update('t').set({ a: computed }).build())).toThrow(/exactly/);
-    expect(() => lowered(insert('t', [{ a: computed }]))).toThrow(/exactly/);
+    expect(() => lowered(update('t').set({ a: computed }).build())).toThrow(/no exact literal/);
+    expect(() => lowered(insert('t', [{ a: computed }]))).toThrow(/no exact literal/);
     const compared = { $cond: { if: filter.eq(['a'], filter.litU64(big)), then: 1, else: 2 } };
     expect(() => lowered(update('t').set({ a: compared }).build())).not.toThrow();
+    const branch = { $cond: { if: filter.eq(['a'], 1), then: filter.litU64(big), else: 2 } };
+    expect(() => lowered(update('t').set({ a: branch }).build())).toThrow(/no exact literal/);
+    const rule = addSchemaRule('t', field(['a']).any().default(filter.litU64(big)).build());
+    expect(() => lowered(rule)).toThrow(/no exact literal/);
+    const body = { id: 2, queries: { q: { from: 't' } } };
+    expect(() => lowered({ batch: body, bind: { p: big } })).toThrow(/no exact literal/);
+    expect(() => lowered({ over: [big], bind_row: 'p', for_each: body })).toThrow(/no exact literal/);
+    expect(() => lowered({ call: 'f', params: [big] })).toThrow(/no exact literal/);
   });
 });

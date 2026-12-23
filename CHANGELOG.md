@@ -66,8 +66,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   `litU64`; it goes out exactly or is refused.
 - Breaking: TypeScript `litU64` above `i64::MAX` returns a `bigint`, no longer a
   decimal string, so a written value is stored as the number. In a filter it is
-  still sent as text. Computed into a written value (`$fn`, `$cond` branch) or
-  given as a schema `default` it is refused.
+  still sent as text. Where the text could be stored (`$fn` argument or `$cond`
+  branch of a written value, `bind`, `for_each`, call parameter, schema
+  `default`) it is refused.
 - Fixed: an `ON UPDATE` cascade staged a non-finite value before the parent
   update was refused, and an interactive transaction could commit it.
 - Fixed: TypeScript and Node refused a fractional `oversample`; a `close` or
