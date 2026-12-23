@@ -1,6 +1,6 @@
 # Brief 2079: one independent review of the whole program
 
-Task #2079. Agent type: `sm`. Read only, in worktree `macos-2478` (branch of the same name: upstream master plus the two landings that are still in CI). You had no part in this work. Range of the program: `git diff e3b3a17b5..HEAD` (about 13 000 lines of briefs and reports in `docs/dev-artifacts` excluded); it is far too large to read whole, so spend your reading where the questions are. Trust the code, not briefs, reports, comments or the CHANGELOG.
+Task #2079. Agent type: `sm`. Read only, in worktree `macos-2478` (branch of the same name: upstream master plus the two landings that are still in CI). You had no part in this work. Range of the program: `git diff e3a3b17a5..HEAD` (about 13 000 lines of briefs and reports in `docs/dev-artifacts` excluded); it is far too large to read whole, so spend your reading where the questions are. Trust the code, not briefs, reports, comments or the CHANGELOG.
 
 **Never read by any reviewer, read these first**
 1. The TypeScript client: `crates/client/shamir-client-ts/src/core/**` (dictionary, codecs, lowering of batches, sessions, errors) and `src/platform/**`.
