@@ -689,7 +689,7 @@ function rowOperandExt(record: Record<string, unknown>, lower: LowerFn, ctx: Bri
   if (executable.length !== 1) {
     shapeError(`a reserved operand map must carry exactly one of ${ROW_EXECUTABLE_KEYS.join(', ')} (got ${executable.length})`);
   }
-  const operand = lower('FilterValue', record, ctx);
+  const operand = lower('FilterValue', record, { ...ctx, operandSlot: true });
   const frameWriter = new WireWriter();
   sliceCodec().write(frameWriter, 'FilterValue', operand, REQUEST_DEPTH_BUDGET);
   return new OperandExt(frameWriter.finish());

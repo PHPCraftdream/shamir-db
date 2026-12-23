@@ -42,6 +42,12 @@ function liveRouter({ SubscriptionRouter, native, client }) {
 
   router.register = (subId, handler) => {
     const id = toU64(subId, 'subId');
+    // Closed after the batch reply: the handle ends quietly, as in the SDK.
+    if (closing.has(client)) {
+      router.end();
+      register.call(router, subId, handler);
+      return;
+    }
     native.openSubscription.call(client, id);
     register.call(router, subId, handler);
     pump(subId, id);

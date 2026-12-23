@@ -600,16 +600,14 @@ describe('litU64 — lossless u64 filter literal (mirrors Rust lit_u64)', () => 
     expect(filter.litU64(max)).toBe(max);
   });
 
-  it('litU64(i64::MAX + 1) becomes the exact decimal string', () => {
+  it('litU64(i64::MAX + 1) stays the exact bigint', () => {
     const overflow = 9223372036854775808n; // i64::MAX + 1
-    const result = filter.litU64(overflow);
-    expect(result).toBe('9223372036854775808');
+    expect(filter.litU64(overflow)).toBe(overflow);
   });
 
-  it('litU64(u64::MAX) becomes the exact decimal string (no sign-flip)', () => {
+  it('litU64(u64::MAX) stays the exact bigint (no sign-flip)', () => {
     const maxU64 = 18446744073709551615n;
-    const result = filter.litU64(maxU64);
-    expect(result).toBe('18446744073709551615');
+    expect(filter.litU64(maxU64)).toBe(maxU64);
   });
 
   it('litU64 inside eq gives correct wire form (small number)', () => {
@@ -620,11 +618,11 @@ describe('litU64 — lossless u64 filter literal (mirrors Rust lit_u64)', () => 
     });
   });
 
-  it('litU64 inside eq gives correct wire form (overflow string)', () => {
+  it('litU64 inside eq keeps the overflow value exact', () => {
     expect(filter.eq(['n'], filter.litU64(9223372036854775808n))).toEqual({
       op: 'eq',
       field: ['n'],
-      value: '9223372036854775808',
+      value: 9223372036854775808n,
     });
   });
 });

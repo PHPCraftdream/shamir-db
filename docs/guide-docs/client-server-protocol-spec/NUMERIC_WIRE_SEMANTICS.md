@@ -41,8 +41,12 @@ TS type), values above `i64::MAX` are represented as their exact decimal
 |----------------------|----------------|----------------------------------|
 | Rust `lit_u64(v)`    | `v <= i64::MAX` | `FilterValue::Int(v as i64)`    |
 | Rust `lit_u64(v)`    | `v > i64::MAX`  | `FilterValue::String(v.to_string())` |
-| TS `litU64(v)`       | `v <= 9223372036854775807n` | `number`             |
-| TS `litU64(v)`       | `v > 9223372036854775807n`  | `string` (exact decimal) |
+| TS `litU64(v)`       | safe integer                | `number`             |
+| TS `litU64(v)`       | larger                      | `bigint`             |
+
+A TypeScript `bigint` above `i64::MAX` is sent as that decimal string where it
+is a literal of an operand position, stored as the number where it is a written
+value, and refused where it is computed into a written value.
 
 The engine's cross-type comparison layer bridges `Big`↔`Str` in
 `FilterNode::Compare` / `Filter::ValueCompare` (`compare_values`, see below),

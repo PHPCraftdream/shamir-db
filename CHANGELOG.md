@@ -60,9 +60,20 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Breaking: `NaN` and the infinities are not stored: the server refuses them in
   inserts, `set` and updates (`validation`), computed values included, and the
   Rust builder refuses them in written values and filters (`NonFiniteFloat`), as
-  TypeScript and Node do. Rows stored before are still read.
+  TypeScript and Node do; all refuse them in call parameters too. Rows stored
+  before are still read.
 - Fixed: TypeScript and Node `insert` rounded an integer above 2^53 given as
   `litU64`; it goes out exactly or is refused.
+- Breaking: TypeScript `litU64` above `i64::MAX` returns a `bigint`, no longer a
+  decimal string, so a written value is stored as the number. In a filter it is
+  still sent as text. Computed into a written value (`$fn`, `$cond` branch) or
+  given as a schema `default` it is refused.
+- Fixed: an `ON UPDATE` cascade staged a non-finite value before the parent
+  update was refused, and an interactive transaction could commit it.
+- Fixed: TypeScript and Node refused a fractional `oversample`; a `close` or
+  `logout` of the Rust client could report the server's hang-up as a lost
+  connection; `on()` swallowed what its handler threw; Node `runLive` rejected
+  when the client was closed right after its batch.
 - Breaking: the shell refuses an integer of a JSON document that does not fit in
   64 bits; it was rounded.
 - Fixed: a TypeScript subscription waited forever on a lost connection; it now

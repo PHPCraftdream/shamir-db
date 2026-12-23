@@ -217,3 +217,22 @@ fn non_finite_floats_are_refused_in_writes_and_filters() {
         ));
     }
 }
+
+#[test]
+fn non_finite_call_parameters_are_refused() {
+    let mut direct = Batch::new();
+    direct.call("direct", "f", [f64::NAN]);
+    let mut delivered = Batch::new();
+    delivered.subscribe(
+        "delivered",
+        crate::batch::subscribe::Subscribe::table("t")
+            .deliver_call(shamir_query_types::call::CallOp::new("f", [f64::INFINITY]))
+            .build(),
+    );
+    for (batch, name) in [(direct, "direct"), (delivered, "delivered")] {
+        assert!(matches!(
+            batch.try_build(),
+            Err(BuildError::NonFiniteFloat { alias }) if alias == name
+        ));
+    }
+}

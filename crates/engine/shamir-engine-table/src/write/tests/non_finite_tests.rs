@@ -2,10 +2,17 @@
 //! builders refuse one, so the ops here are altered after the build.
 
 use crate::TableManager;
+use async_trait::async_trait;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::write::{InsertOp, SetOp, UpdateOp};
+use shamir_engine_validator::validator::{
+    RecordFields, RecordValidator, TransformSpec, Validation, ValidatorBinding, ValidatorCtx,
+    ValidatorRegistry, WriteOp,
+};
 use shamir_query_builder::write;
 use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
+use shamir_query_types::filter::{FilterValue, FnCall};
+use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::write::DVal;
 use shamir_storage::error::DbError;
@@ -15,6 +22,9 @@ use shamir_tx::{IsolationLevel, TxContext, TxId};
 use shamir_types::access::Actor;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::QueryValue;
+use smallvec::smallvec;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -130,4 +140,146 @@ async fn insert_update_and_set_refuse_a_non_finite_float() {
                 .await,
         );
     }
+}
+
+/// A schema whose default or computed default of `score` is not finite.
+struct NonFiniteDefault {
+    score: IdPath,
+    computed: bool,
+    bad: f64,
+}
+
+#[async_trait]
+impl RecordValidator for NonFiniteDefault {
+    async fn validate(
+        &self,
+        _new: Option<&dyn RecordFields>,
+        _old: Option<&dyn RecordFields>,
+        _ctx: &ValidatorCtx<'_>,
+    ) -> Validation {
+        Validation::accept()
+    }
+
+    fn defaults(&self) -> Vec<(IdPath, QueryValue)> {
+        if self.computed {
+            return Vec::new();
+        }
+        vec![(self.score.clone(), QueryValue::F64(self.bad))]
+    }
+
+    fn transforms(&self) -> Vec<(IdPath, TransformSpec)> {
+        if !self.computed {
+            return Vec::new();
+        }
+        let expr = FilterValue::Float(self.bad);
+        vec![(self.score.clone(), TransformSpec::ComputedDefault(expr))]
+    }
+}
+
+#[tokio::test]
+async fn a_default_or_computed_default_that_is_not_finite_is_refused() {
+    for (n, computed) in [false, true].into_iter().enumerate() {
+        let mut table = table().await;
+        let score = {
+            let interner = table.interner().get().await.unwrap();
+            scope_of(interner);
+            let id = FieldId::new(interner.get_ind("score").unwrap().id()).unwrap();
+            IdPath::new(vec![id]).unwrap()
+        };
+        let validator_id = RecordId::system("non_finite_default");
+        let registry = Arc::new(ValidatorRegistry::new());
+        registry
+            .register(
+                validator_id,
+                "non_finite_default",
+                Arc::new(NonFiniteDefault {
+                    score,
+                    computed,
+                    bad: f64::INFINITY,
+                }) as Arc<dyn RecordValidator>,
+            )
+            .unwrap();
+        table.set_validator_registry(registry);
+        table
+            .add_validator_binding(ValidatorBinding {
+                validator_id,
+                ops: smallvec![WriteOp::Insert],
+                priority: 1000,
+            })
+            .await
+            .unwrap();
+        let scope = scope_of(table.interner().get().await.unwrap());
+        let insert = write::insert("t")
+            .row(write::doc().set("id", "a").unwrap())
+            .build(scope.as_ref())
+            .unwrap();
+        refused(
+            table
+                .execute_insert_tx(
+                    &insert,
+                    &mut tx(n as u64 + 1),
+                    true,
+                    None,
+                    &Actor::System,
+                    0,
+                )
+                .await,
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_computed_value_that_is_not_finite_is_refused() {
+    let table = table().await;
+    let interner = table.interner().get().await.unwrap();
+    let scope = scope_of(interner);
+    let mut update: UpdateOp = write::update("t")
+        .set(write::doc().set("score", 1.5).unwrap())
+        .scoped(scope)
+        .build()
+        .unwrap();
+    if let DVal::Map(set) = &mut update.set {
+        for value in set.values_mut() {
+            *value = DVal::Executable(FilterValue::FnCall {
+                call: FnCall::complex("null/coalesce", vec![FilterValue::Float(f64::NAN)]),
+            });
+        }
+    }
+    let refs = new_map();
+    let context = FilterContext::new(interner, &refs);
+    refused(
+        table
+            .execute_update_tx(&update, &context, &mut tx(1), None, &Actor::System, 0)
+            .await,
+    );
+}
+
+#[tokio::test]
+async fn on_conflict_insert_refuses_a_non_finite_float() {
+    let table = table().await;
+    let interner = table.interner().get().await.unwrap();
+    let scope = scope_of(interner);
+    table.create_unique_index("by_id", &["id"]).await.unwrap();
+    let mut insert: InsertOp = write::insert("t")
+        .row(
+            write::doc()
+                .set("id", "a")
+                .unwrap()
+                .set("score", 1.5)
+                .unwrap(),
+        )
+        .on_conflict_select(scope.as_ref(), ["id"])
+        .unwrap()
+        .build(scope.as_ref())
+        .unwrap();
+    let mut record: DVal = wire_decode(insert.records_idmsgpack[0].as_ref()).unwrap();
+    spoil(&mut record, f64::NAN);
+    insert.records_idmsgpack[0] = wire_encode(&record).unwrap().into();
+    let mut staged = tx(1);
+    refused(
+        table
+            .execute_insert_tx(&insert, &mut staged, true, None, &Actor::System, 0)
+            .await,
+    );
+    assert!(!staged.write_set.contains_key(&table.table_token()));
 }

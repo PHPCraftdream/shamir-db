@@ -3253,7 +3253,8 @@ A literal in an operand position (a filter, a `for_each` list, a `$fn`
 argument, a `$cond` branch, a schema `default`) has no unsigned form: the
 builders send it as a decimal string (`lit_u64`, `litU64`), and a shell filter
 takes it as a string. A filter compares that string with a stored number by
-value. A write that takes such a literal stores a string.
+value. A write that takes such a literal stores a string. TypeScript `litU64`
+in a written value stores the number, and refuses to be computed into one.
 
 A filter whose bound is such a string can use a sorted index; it answers what a
 scan would.
