@@ -306,7 +306,7 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
     // What a refused run of this ordinal already applied is not judged again.
     let carried =
         on_heap(|| carried_operations(executor, &history, next.metadata.ordinal, &next.operations))
-            .await
+            .await?
             .len();
     let pending = &next.operations[carried..];
     on_heap(|| authorize_schema_rule_operations(executor, pending)).await?;

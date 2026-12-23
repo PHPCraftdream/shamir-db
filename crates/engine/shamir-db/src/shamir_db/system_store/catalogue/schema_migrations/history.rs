@@ -6,6 +6,7 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 
 use super::event::{JournalEvent, JournalEventKind};
+use super::step::split_carried;
 use super::DatabaseIdentity;
 use crate::{DbError, DbResult};
 
@@ -32,7 +33,8 @@ impl MigrationHistory {
     }
 }
 
-/// A run that ended at a refused operation: what it had done is in place.
+/// What refused runs did: the last one's operations, or an earlier one's where
+/// the last stopped short of them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefusedRun {
     pub ordinal: u64,
@@ -213,7 +215,8 @@ pub(super) fn validate_history(
                     ));
                 }
                 state.pending = Some(expected_index);
-                state.intents.push(event.evidence.clone());
+                let (_, pre_state) = split_carried(event.evidence.as_deref());
+                state.intents.push(pre_state.map(str::to_owned));
                 state.status = event.kind;
                 state.status_event = event.clone();
             }
@@ -320,12 +323,23 @@ pub(super) fn validate_history(
                 migrations.remove(event.migration.id.as_str());
                 ordinals.remove(&event.migration.ordinal);
                 state.intents.truncate(state.completed);
-                refused = Some(RefusedRun {
-                    ordinal: state.metadata.ordinal,
-                    body: state.body,
-                    named: state.named,
-                    completed: state.intents,
+                // A run that stopped short of what an earlier refused one did
+                // keeps that list: the operations after its stop may still be
+                // in effect. Admission checks each before carrying it.
+                let done = state.intents.len();
+                let short = refused.as_ref().is_some_and(|earlier| {
+                    earlier.ordinal == state.metadata.ordinal
+                        && earlier.completed.len() > done
+                        && earlier.body.operations.get(..done) == state.body.operations.get(..done)
                 });
+                if !short {
+                    refused = Some(RefusedRun {
+                        ordinal: state.metadata.ordinal,
+                        body: state.body,
+                        named: state.named,
+                        completed: state.intents,
+                    });
+                }
                 last_generation = event.fence_generation;
             }
             JournalEventKind::FenceReleased => {

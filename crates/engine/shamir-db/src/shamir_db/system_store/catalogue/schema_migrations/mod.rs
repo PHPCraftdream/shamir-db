@@ -13,3 +13,4 @@ pub use event::{
 pub use history::{MigrationHistory, RefusedRun};
 pub use identity::{ensure_database_identity, DatabaseIdentity};
 pub use step::SchemaMigrationStep;
+pub(in crate::shamir_db) use step::{carried_intent, split_carried};

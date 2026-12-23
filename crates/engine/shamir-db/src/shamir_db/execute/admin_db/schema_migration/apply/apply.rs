@@ -425,7 +425,7 @@ pub(in crate::shamir_db::execute) async fn apply_application_schema(
     // resume needs it too: its own journal may end before the last of them.
     let carried =
         on_heap(|| carried_operations(executor, &history, expected_ordinal, &body.operations))
-            .await;
+            .await?;
     let last_intent = if resume {
         history
             .current_run()

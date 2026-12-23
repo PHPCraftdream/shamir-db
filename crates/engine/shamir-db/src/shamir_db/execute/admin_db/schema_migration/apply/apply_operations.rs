@@ -16,7 +16,7 @@ use crate::query::batch::{BatchError, BatchOp};
 use crate::query::read::QueryResult;
 use crate::shamir_db::shamir_db::ValidatorRenameMigration;
 use crate::shamir_db::system_store::{
-    DatabaseIdentity, JournalEventKind, SchemaMigrationContext, SchemaMigrationStep,
+    split_carried, DatabaseIdentity, JournalEventKind, SchemaMigrationContext, SchemaMigrationStep,
 };
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationBody, SchemaMigrationMetadata, SchemaMigrationOp, SchemaMigrationSubmission,
@@ -153,17 +153,36 @@ async fn run_operations_fenced(run: FencedRun<'_>) -> Result<QueryResult, Stop> 
             )
         })?;
 
-        // Check/reconcile existing journal work before executing a new effect.
-        if !matches!(progress.state, JournalOpState::NotStarted) {
+        let step = (index, body.operations.len());
+        // A carried operation is never executed, and is judged with the
+        // carried operations after it, wherever the journal stopped.
+        let to_carry = carried
+            .get(position)
+            .filter(|_| !matches!(progress.state, JournalOpState::Completed));
+        if let Some(recorded) = to_carry {
+            let later = body.operations.get(position + 1..carried.len());
+            let announce = matches!(progress.state, JournalOpState::NotStarted);
+            let carry = (
+                recorded.as_deref(),
+                later.unwrap_or_default(),
+                announce.then_some(carried.len()),
+            );
+            intents_durable = true;
+            let (intent, completion) =
+                on_heap(|| carry_operation(executor, db, &journal, operation, step, carry)).await?;
+            progress.intent = intent;
+            progress.completion = Some(completion);
+        } else if !matches!(progress.state, JournalOpState::NotStarted) {
+            // Check/reconcile existing journal work before executing a new effect.
             intents_durable = true;
             let after = position + 1;
-            let ran = body.operations.get(after..finished).unwrap_or_default();
+            // Carried operations are in effect whether or not journaled yet.
+            let ran = body.operations.get(after..finished.max(carried.len()));
             let with_interrupted = body
                 .operations
                 .get(after..=finished)
-                .filter(|_| interrupted);
-            let later = (ran, with_interrupted);
-            let step = (index, body.operations.len());
+                .filter(|_| interrupted && finished >= carried.len());
+            let later = (ran.unwrap_or_default(), with_interrupted);
             progress.completion = Some(
                 on_heap(|| {
                     resume_operation(executor, db, &journal, operation, step, progress, later)
@@ -171,26 +190,17 @@ async fn run_operations_fenced(run: FencedRun<'_>) -> Result<QueryResult, Stop> 
                 .await?,
             );
         } else {
-            let step = (index, body.operations.len());
-            let (intent, completion) = if let Some(recorded) = carried.get(position) {
-                let later = body.operations.get(position + 1..carried.len());
-                let recorded = (recorded.as_deref(), later.unwrap_or_default());
-                intents_durable = true;
-                on_heap(|| carry_operation(executor, db, &journal, operation, step, recorded))
-                    .await?
-            } else {
-                on_heap(|| {
-                    run_operation(
-                        executor,
-                        db,
-                        &journal,
-                        operation,
-                        step,
-                        &mut intents_durable,
-                    )
-                })
-                .await?
-            };
+            let (intent, completion) = on_heap(|| {
+                run_operation(
+                    executor,
+                    db,
+                    &journal,
+                    operation,
+                    step,
+                    &mut intents_durable,
+                )
+            })
+            .await?;
             progress.intent = intent;
             progress.completion = Some(completion);
         }
@@ -410,7 +420,7 @@ async fn run_operation(
             !table_exists(&executor.shamir, db, &op.repo, &op.create_table)
         }
         SchemaMigrationOp::CreateIndex(op) => {
-            !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await
+            !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await?
         }
         _ => true,
     };
@@ -669,7 +679,8 @@ async fn classify_resume(
         match event.kind {
             JournalEventKind::OperationIntent => {
                 state.state = JournalOpState::IntentPending;
-                state.intent.clone_from(&event.evidence);
+                let (_, pre_state) = split_carried(event.evidence.as_deref());
+                state.intent = pre_state.map(str::to_owned);
                 state.completion = None;
             }
             JournalEventKind::OperationComplete => {
@@ -777,7 +788,8 @@ async fn reconcile_pending(
         },
         SchemaMigrationOp::CreateIndex(op) => match intent_evidence {
             Some("pre_state=absent") => {
-                if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await {
+                if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await?
+                {
                     // Absent at intent, writers fenced since: the index is this
                     // operation's effect. The same postcondition as a normal
                     // completion decides.
@@ -797,7 +809,8 @@ async fn reconcile_pending(
                 Ok(ReconcileOutcome::ExecuteOnce(true))
             }
             Some("pre_state=present") => {
-                if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await {
+                if on_heap(|| index_exists(executor, &op.repo, &op.table, &op.create_index)).await?
+                {
                     return Err(doubt(format!(
                         "create index '{}' on '{}/{}': the pre-state recorded a \
                          conflicting pre-existing index and it is still present",
@@ -825,7 +838,7 @@ async fn reconcile_pending(
             }
         }
         SchemaMigrationOp::DropIndex(op) => {
-            if !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.drop_index)).await {
+            if !on_heap(|| index_exists(executor, &op.repo, &op.table, &op.drop_index)).await? {
                 Ok(ReconcileOutcome::AlreadyApplied(format!(
                     "dropped index '{}' on '{}/{}'",
                     op.drop_index, op.repo, op.table
@@ -853,8 +866,10 @@ async fn reconcile_pending(
         }
         SchemaMigrationOp::RenameIndex(op) => {
             let source = op.rename_index != op.to
-                && on_heap(|| index_exists(executor, &op.repo, &op.table, &op.rename_index)).await;
-            let destination = on_heap(|| index_exists(executor, &op.repo, &op.table, &op.to)).await;
+                && on_heap(|| index_exists(executor, &op.repo, &op.table, &op.rename_index))
+                    .await?;
+            let destination =
+                on_heap(|| index_exists(executor, &op.repo, &op.table, &op.to)).await?;
             match (source, destination) {
                 (false, true) => Ok(ReconcileOutcome::AlreadyApplied(format!(
                     "renamed index '{}' → '{}' on '{}/{}'",

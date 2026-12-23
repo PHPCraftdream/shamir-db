@@ -146,6 +146,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - A schema migration step refused with nothing changed ends the run: the fence
   is released and a corrected body for the same ordinal continues. Such a
   journal cannot be read by an earlier server.
+- Fixed: a corrected migration run stopped while it recorded the operations
+  already applied could run one of them again on resume, or leave the database
+  in `schema_migration_in_doubt` for good.
+- Fixed: a failed read while checking the operations already applied, or a
+  refused second run, could make a corrected migration run one of them again.
 - More refusals of a migration are answered before anything is journaled: a
   missing function or validator, a too long store name, rules that cannot be
   parsed, an index name two kinds share.

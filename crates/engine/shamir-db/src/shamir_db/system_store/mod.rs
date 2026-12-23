@@ -7,6 +7,7 @@ mod validators;
 
 #[cfg(test)]
 pub(crate) use catalogue::schema_migrations::NamedJournalBody;
+pub(in crate::shamir_db) use catalogue::schema_migrations::{carried_intent, split_carried};
 pub use catalogue::schema_migrations::{
     ensure_database_identity, DatabaseIdentity, FormatEpoch, JournalEvent, JournalEventKind,
     MigrationHistory, RefusedRun, SchemaMigrationContext, SchemaMigrationStep,

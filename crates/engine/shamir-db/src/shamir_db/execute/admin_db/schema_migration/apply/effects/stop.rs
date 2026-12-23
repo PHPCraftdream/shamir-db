@@ -5,7 +5,7 @@ use shamir_query_types::admin::types::schema_migration::SchemaMigrationOp;
 use shamir_types::core::own_frame::on_heap;
 
 use crate::query::batch::BatchError;
-use crate::shamir_db::system_store::{JournalEventKind, SchemaMigrationStep};
+use crate::shamir_db::system_store::{carried_intent, JournalEventKind, SchemaMigrationStep};
 
 use super::super::super::super::admin_dispatch::ShamirAdminExecutor;
 use super::super::super::function_family::admission;
@@ -84,14 +84,16 @@ pub(in super::super) async fn refused_before_running(
 }
 
 /// An operation a refused run already applied: check it still holds, then
-/// journal it with that run's pre-state, without running it.
+/// journal it with that run's pre-state, without running it. `later` are the
+/// carried operations after it. `announce` is the carried count the intent
+/// records, or `None` when the intent is already journaled.
 pub(in super::super) async fn carry_operation(
     executor: &ShamirAdminExecutor,
     db: &str,
     journal: &JournalRef<'_>,
     operation: &SchemaMigrationOp,
     step: (u32, usize),
-    (recorded, later): (Option<&str>, &[SchemaMigrationOp]),
+    (recorded, later, announce): (Option<&str>, &[SchemaMigrationOp], Option<usize>),
 ) -> Result<(Option<String>, String), Stop> {
     let held =
         on_heap(|| verify_postcondition(executor, db, operation, true, recorded, later)).await;
@@ -106,10 +108,14 @@ pub(in super::super) async fn carry_operation(
     };
     let (index, _) = step;
     let intent = recorded.map(str::to_owned);
-    for (kind, record) in [
-        (JournalEventKind::OperationIntent, intent.clone()),
-        (JournalEventKind::OperationComplete, Some(evidence.clone())),
-    ] {
+    let announced = announce.map(|count| {
+        (
+            JournalEventKind::OperationIntent,
+            Some(carried_intent(count, recorded)),
+        )
+    });
+    let completed = (JournalEventKind::OperationComplete, Some(evidence.clone()));
+    for (kind, record) in announced.into_iter().chain([completed]) {
         let event = SchemaMigrationStep {
             kind,
             operation_index: Some(index),
