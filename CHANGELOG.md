@@ -38,6 +38,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   `upstream_key_mismatch`; it is retried and shown at once in `status_message`.
 - Fixed: a pull could open a session and run on it before a Hello.
 - Fixed: a server answering with changing keys could be dialled without end.
+- Changed: a follower with several configured keys retries under the one the
+  leader presented last; beginning with a wrong one cost a login each time.
 
 ### Table rights reach the field dictionary; `$query` results are named by their producer
 - Fixed (regression of the numeric field ids): a user given only some tables of

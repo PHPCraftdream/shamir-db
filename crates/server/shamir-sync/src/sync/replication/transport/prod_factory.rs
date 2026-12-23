@@ -171,25 +171,31 @@ impl From<ClientError> for Refused {
     }
 }
 
-/// Dials under the first expected key, then under whichever expected one the
-/// server presented instead: at most one dial for each expected key and one
-/// more. A key that is not expected ends the attempt at once.
+/// Dials under the key the server `presented` last, else the first expected
+/// one, then under whichever expected one the server presents instead: at most
+/// one dial for each expected key and one more. A key that is not expected ends
+/// the attempt at once. The server counts every dial against its login rate, so
+/// a retry must not begin with a key already seen to be the wrong one.
 async fn dial_expected<T, D, F>(
     addr: SocketAddr,
     expected: &[[u8; 32]],
+    presented: &mut Option<[u8; 32]>,
     mut dial: D,
 ) -> Result<T, ReplError>
 where
     D: FnMut(Option<[u8; 32]>) -> F,
     F: Future<Output = Result<T, Refused>>,
 {
-    let mut pin = expected.first().copied();
+    let mut pin = presented
+        .filter(|key| expected.contains(key))
+        .or_else(|| expected.first().copied());
     for _ in 0..=expected.len() {
         match dial(pin).await {
             Ok(connected) => return Ok(connected),
-            Err(Refused::Key(presented)) => {
-                check_pin(addr, presented, expected)?;
-                pin = Some(presented);
+            Err(Refused::Key(key)) => {
+                check_pin(addr, key, expected)?;
+                *presented = Some(key);
+                pin = Some(key);
             }
             Err(Refused::Other(error)) => return Err(ReplError::Transport(error)),
         }
@@ -212,6 +218,9 @@ struct LazyWireSource {
     upstream: String,
     creds: ReplicatorCreds,
     inner: Mutex<Option<Arc<WireReplSource>>>,
+    /// The expected key the upstream presented last. Locked only by a dial,
+    /// which runs under `inner`.
+    presented: Mutex<Option<[u8; 32]>>,
     lost: AtomicU64,
 }
 
@@ -221,6 +230,7 @@ impl LazyWireSource {
             upstream,
             creds,
             inner: Mutex::new(None),
+            presented: Mutex::new(None),
             lost: AtomicU64::new(0),
         }
     }
@@ -253,7 +263,8 @@ impl LazyWireSource {
     /// the expected keys costs a second dial.
     async fn dial(&self, addr: SocketAddr) -> Result<Client, ReplError> {
         let expected = self.creds.pins.expected(addr);
-        dial_expected(addr, &expected, |pin| {
+        let mut presented = self.presented.lock().await;
+        dial_expected(addr, &expected, &mut presented, |pin| {
             let options = Self::dial_options(&self.creds, addr, pin);
             async move { Client::connect(options).await.map_err(Refused::from) }
         })

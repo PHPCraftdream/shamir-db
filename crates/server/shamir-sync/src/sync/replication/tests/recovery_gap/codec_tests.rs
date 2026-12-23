@@ -56,7 +56,7 @@ async fn a_pull_opens_no_session() {
 /// The dials made against a server that presents `keys` in turn.
 async fn dials_against(expected: &[[u8; 32]], keys: &[u8]) -> (usize, ReplError) {
     let mut dials = 0;
-    let outcome: Result<(), ReplError> = dial_expected(ADDR, expected, |_| {
+    let outcome: Result<(), ReplError> = dial_expected(ADDR, expected, &mut None, |_| {
         let key = [keys[dials % keys.len()]; 32];
         dials += 1;
         assert!(dials <= 16, "the dial is unbounded");
@@ -81,6 +81,35 @@ async fn an_unexpected_key_is_dialled_once() {
         matches!(error, ReplError::UpstreamKeyMismatch { .. }),
         "{error:?}"
     );
+}
+
+/// The server counts every dial as a login: a refused one must not make the
+/// next attempt begin with the key already seen to be the wrong one.
+#[tokio::test]
+async fn a_retry_begins_with_the_key_the_server_presented() {
+    let expected = [[1; 32], [2; 32]];
+    let mut presented = None;
+    let mut dials = Vec::new();
+    let first: Result<(), ReplError> = dial_expected(ADDR, &expected, &mut presented, |pin| {
+        dials.push(pin);
+        let refusal = match pin {
+            Some(key) if key == [2; 32] => Refused::Other("login refused".into()),
+            _ => Refused::Key([2; 32]),
+        };
+        async move { Err(refusal) }
+    })
+    .await;
+    assert!(matches!(first, Err(ReplError::Transport(_))), "{first:?}");
+    assert_eq!(dials, [Some([1; 32]), Some([2; 32])]);
+
+    dials.clear();
+    dial_expected(ADDR, &expected, &mut presented, |pin| {
+        dials.push(pin);
+        async move { Ok(()) }
+    })
+    .await
+    .expect("the right key at once");
+    assert_eq!(dials, [Some([2; 32])]);
 }
 
 #[test]
