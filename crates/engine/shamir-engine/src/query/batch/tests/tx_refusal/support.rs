@@ -118,7 +118,7 @@ impl Fixture {
         let validator_id = RecordId::from_ts(validator_no);
         self.resolver
             .registry
-            .register(validator_id, &format!("v{validator_no}"), Arc::new(schema))
+            .register(validator_id, format!("v{validator_no}"), Arc::new(schema))
             .unwrap();
         let mut manager = self.resolver.db.get_table("default", table).await.unwrap();
         manager.set_validator_registry(Arc::clone(&self.resolver.registry));
