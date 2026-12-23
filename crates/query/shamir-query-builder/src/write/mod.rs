@@ -60,6 +60,7 @@ pub use dict::*;
 pub use field_dictionary::*;
 
 mod builder_error;
+pub(crate) mod finite;
 mod ops;
 
 pub use ops::{delete, doc, insert, update, upsert};

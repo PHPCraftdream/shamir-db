@@ -251,6 +251,7 @@ fn connection_lost<T>(result: &Result<T, ShellError>) -> bool {
     matches!(
         result,
         Err(ShellError::Connection
+            | ShellError::ConnectionLost
             | ShellError::Timeout
             | ShellError::HeadWallTime
             | ShellError::Interrupted)

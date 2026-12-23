@@ -162,3 +162,23 @@ fn a_bad_document_is_reported_before_any_session() {
     assert!(stderr.contains("limt"), "{stderr}");
     assert!(stderr.contains("document_required"), "{stderr}");
 }
+
+#[test]
+fn an_integer_beyond_64_bits_is_refused_not_rounded() {
+    let text = |literal: &str| format!(r#"{{"n": [{literal}], "s": "\" 99999999999999999999"}}"#);
+    for literal in ["18446744073709551616", "-9223372036854775809"] {
+        let refusal = super::super::parse::<serde_json::Value>(text(literal).as_bytes())
+            .expect_err("the literal must be refused");
+        assert!(refusal
+            .detail
+            .is_some_and(|detail| detail.contains(literal)));
+    }
+    for literal in [
+        "18446744073709551615",
+        "-9223372036854775808",
+        "1e30",
+        "1.5",
+    ] {
+        assert!(super::super::parse::<serde_json::Value>(text(literal).as_bytes()).is_ok());
+    }
+}

@@ -14,7 +14,7 @@ use shamir_funclib::registry::ScalarRegistry;
 use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_types::read::FieldTarget;
 use shamir_query_types::write::DVal;
-use shamir_storage::error::DbResult;
+use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::rejected_fault::RejectedFault;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::scalar_ref_cmp;
@@ -558,6 +558,28 @@ pub(super) fn dval_to_query_value_named(
             return Err("reflective key operands are not supported on this local path".to_string())
         }
     })
+}
+
+/// The refusal of a stored `NaN` or infinity: not every client can print or
+/// send such a value back.
+pub(super) const NON_FINITE: &str = "a non-finite float (NaN or infinity) cannot be stored";
+
+/// Refuses a value about to be written that holds a non-finite float.
+pub(super) fn reject_non_finite(value: &QueryValue) -> Result<(), DbError> {
+    fn finite(value: &QueryValue) -> bool {
+        match value {
+            QueryValue::F64(float) => float.is_finite(),
+            QueryValue::List(items) => items.iter().all(finite),
+            QueryValue::Set(items) => items.iter().all(finite),
+            QueryValue::Map(entries) => entries.values().all(finite),
+            _ => true,
+        }
+    }
+    if finite(value) {
+        Ok(())
+    } else {
+        Err(DbError::Validation(NON_FINITE.to_owned()))
+    }
 }
 
 /// True when any executable (`EXT +1`) operand appears anywhere in `value`.

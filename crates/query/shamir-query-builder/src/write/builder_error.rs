@@ -32,6 +32,9 @@ pub enum BuilderError {
     /// when `.set()` was never called.
     #[error("Update::build() requires a set payload — call .set(doc) before .build()")]
     MissingSetValue,
+    /// A written value or a filter holds `NaN` or an infinity.
+    #[error("a non-finite float (NaN or infinity) cannot be written or filtered by")]
+    NonFiniteFloat,
     /// [`crate::write::Upsert::build`] was called without [`crate::write::Upsert::key`].
     #[error("Upsert::build() requires a key — call .key(doc) before .build()")]
     MissingKey,

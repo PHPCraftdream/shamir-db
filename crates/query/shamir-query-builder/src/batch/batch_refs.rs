@@ -11,6 +11,7 @@ use crate::batch::build_error::BuildError;
 use crate::batch::handle::Handle;
 use crate::batch::into_batch_op::IntoBatchOp;
 use crate::filter::{and, not, or};
+use crate::write::finite::{filter_is_finite, op_is_finite};
 use shamir_collections::{new_map, TMap};
 use shamir_query_types::batch::{BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::filter::{Filter, FilterValue};
@@ -152,6 +153,11 @@ impl Batch {
         }
         let declared = self.queries.len() as u64;
         for (ordinal, (alias, entry)) in self.queries.iter().enumerate() {
+            if !(entry.when.iter().all(filter_is_finite) && op_is_finite(&entry.op)) {
+                return Err(BuildError::NonFiniteFloat {
+                    alias: alias.clone(),
+                });
+            }
             let own = OpSlot(ordinal as u64);
             let check = |slot: OpSlot| -> Result<(), BuildError> {
                 if slot == own {

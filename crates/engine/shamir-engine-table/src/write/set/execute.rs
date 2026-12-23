@@ -15,7 +15,7 @@ use shamir_types::access::Actor;
 use crate::read::numeric_row::query_value_to_dval_with;
 use crate::table_manager::TableManager;
 use crate::write::write_helpers::{
-    intern_via_layered, make_layered_interner, validator_failure_to_db_error,
+    intern_via_layered, make_layered_interner, reject_non_finite, validator_failure_to_db_error,
 };
 use crate::TableResolver;
 impl TableManager {
@@ -130,6 +130,7 @@ impl TableManager {
                 query_value_to_dval_with(resolved_value.as_ref(), &|_| Some(1))?;
             }
         }
+        reject_non_finite(&resolved_value)?;
 
         // Intern the (now correctly transformed) value's field names through
         // the tx overlay, then release the immutable borrow on `tx` before the

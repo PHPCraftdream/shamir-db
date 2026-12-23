@@ -188,3 +188,32 @@ fn return_only_of_an_unregistered_alias_errors() {
     let err = b.try_build().unwrap_err();
     assert!(matches!(&err, BuildError::UnknownAlias { alias, .. } if alias == "typo"));
 }
+
+#[test]
+fn non_finite_floats_are_refused_in_writes_and_filters() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            doc().set("a", bad).unwrap().build(scope().as_ref()),
+            Err(write::BuilderError::NonFiniteFloat)
+        ));
+        assert!(matches!(
+            Query::from("t")
+                .with_scope(scope())
+                .where_eq("a", bad)
+                .build(),
+            Err(crate::query::QueryBuildError::NonFiniteFloat)
+        ));
+        assert!(matches!(
+            write::delete("t").where_(feq("a", bad)).build(),
+            Err(write::BuilderError::NonFiniteFloat)
+        ));
+
+        let mut batch = Batch::new();
+        let handle = batch.try_query("guarded", Query::from("t")).unwrap();
+        batch.when(&handle, feq("a", bad));
+        assert!(matches!(
+            batch.try_build(),
+            Err(BuildError::NonFiniteFloat { alias }) if alias == "guarded"
+        ));
+    }
+}

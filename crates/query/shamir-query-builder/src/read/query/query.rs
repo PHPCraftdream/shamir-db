@@ -12,6 +12,7 @@ use shamir_query_types::write::DVal;
 
 use crate::dict::{self, require_detached, Detached, FieldResolver};
 use crate::val::IntoFieldPath;
+use crate::write::finite::filter_is_finite;
 
 use super::conds::{where_methods, Combine, Conds, LeafKind, LeafOp};
 use super::into_select_item::{IntoSelectItem, PendingSelectItem};
@@ -505,6 +506,13 @@ impl Query {
         let scope = Rc::clone(&self.conds.scope);
         let labels = std::mem::take(&mut self.labels);
         let query = self.build_inner();
+        let having = query
+            .group_by
+            .as_ref()
+            .and_then(|group| group.having.as_ref());
+        if !query.r#where.iter().chain(having).all(filter_is_finite) {
+            return Err(QueryBuildError::NonFiniteFloat);
+        }
         if !labels.is_empty() {
             scope.declare_labels(&query, &labels);
         }

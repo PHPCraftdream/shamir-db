@@ -23,7 +23,7 @@ use crate::record_cow::RecordCow;
 use crate::table_manager::TableManager;
 use crate::write::set::execute::project_query_value_by_ids;
 use crate::write::write_helpers::{
-    intern_via_layered, make_layered_interner, validator_failure_to_db_error,
+    intern_via_layered, make_layered_interner, reject_non_finite, validator_failure_to_db_error,
 };
 use crate::TableResolver;
 impl TableManager {
@@ -87,6 +87,7 @@ impl TableManager {
                 );
             }
         }
+        reject_non_finite(&resolved_set)?;
         let set_inner = {
             let layered = make_layered_interner(interner, tx);
             let intern_fn = intern_via_layered(&layered);

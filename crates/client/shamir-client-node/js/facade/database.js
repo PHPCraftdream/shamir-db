@@ -7,6 +7,10 @@
 const { typed } = require('../errors.js');
 const { toU64 } = require('../validate.js');
 
+/** The clients their owner is closing: the end of their link is no loss. */
+const closing = new WeakSet();
+const closedByCaller = (client) => closing.add(client);
+
 /**
  * A `SubscriptionRouter` of the SDK fed from the native queue of one client:
  * registering a subscription takes its pushes, unregistering stops taking them.
@@ -29,8 +33,9 @@ function liveRouter({ SubscriptionRouter, native, client }) {
         });
         if (frame.kind === 'closed') break;
       }
-    } catch {
-      // The connection ended: the handle is done.
+    } catch (error) {
+      // A lost connection ends every iteration with its error.
+      if (!closing.has(client)) router.end(error);
     }
     router.unregister(subId);
   };
@@ -73,4 +78,4 @@ function database({ sdk, client, name, cursorOf }) {
   return new Database(client, name, cursorOf);
 }
 
-module.exports = { liveRouter, database };
+module.exports = { liveRouter, database, closedByCaller };

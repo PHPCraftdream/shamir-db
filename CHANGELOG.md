@@ -16,6 +16,27 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Clients refuse what they would have lost in silence
+- Breaking: `NaN` and the infinities are not stored: the server refuses them in
+  inserts, `set` and updates (`validation`), computed values included, and the
+  Rust builder refuses them in written values and filters (`NonFiniteFloat`), as
+  TypeScript and Node do. Rows stored before are still read.
+- Fixed: TypeScript and Node `insert` rounded an integer above 2^53 given as
+  `litU64`; it goes out exactly or is refused.
+- Breaking: the shell refuses an integer of a JSON document that does not fit in
+  64 bits; it was rounded.
+- Fixed: a TypeScript subscription waited forever on a lost connection; it now
+  ends with the connection error, as `runLive` of the Node package and
+  `data watch` of the shell (`connection_lost`, exit code 2) do.
+- Fixed: `incarnations` of a TypeScript subscription was refused by the client; a
+  subscription whose result is not returned failed after its batch had run; a
+  refused `txExecute` of the Node package now marks an unknown outcome.
+- Breaking: one alias given twice in a batch, an unknown member beside `$param`,
+  `$fn`, `$ref`, `$expr`, `$cond` or `$event`, `bind` without `handle` and a
+  delivery mode missing on one of several sources are refused before sending.
+- Removed: `profile` of the TypeScript `createUser`; the server ignored it.
+- Changed: `group rename` of the shell prints `renamed_group`; it was `group_id`.
+
 ### A reactive delivery reads its event again
 - Fixed (regression of the numeric field ids): the batch or call of a
   subscription could no longer read the event that caused it; `$event.*` was
