@@ -5,9 +5,11 @@ usage: check.py   (from the repository root)
 Fails when a relative link names a missing file, when an anchor names a
 missing heading of a Markdown page, or when a page mentions in backquotes a
 source file that does not exist (moved files leave such mentions behind).
-Links to other sites are not opened.
+Links to other sites are not opened. Fails as well when an operation of the
+wire dictionary is not named in the DDL reference (its last section lists all).
 """
 import functools
+import json
 import pathlib
 import re
 import subprocess
@@ -23,6 +25,9 @@ FENCE = re.compile(r"^ *(```|~~~).*?^ *\1[^\n]*$", re.S | re.M)
 LINK = re.compile(r"\]\(<?([^)\s>]+)>?(?: \"[^\"]*\")?\)")
 SOURCE = re.compile(
     r"`((?:crates|deploy|docs|scripts|tools)/[\w./-]+\.(?:rs|ts|js|py|sh|md|toml|ktav|json|yml))\b")
+
+DICTIONARY = pathlib.Path("docs/guide-docs/client-server-protocol-spec/wire-dictionary.json")
+REFERENCE = pathlib.Path("docs/guide-docs/reference/DDL.md")
 
 
 def blank(match):
@@ -62,6 +67,14 @@ def problems(page):
             yield text.count("\n", 0, match.start()) + 1, f"no such file: {match.group(1)}"
 
 
+def unnamed_operations():
+    variants = json.loads(DICTIONARY.read_text(encoding="utf-8"))["types"]["BatchOp"]["variants"]
+    listed = REFERENCE.read_text(encoding="utf-8").partition("## All operations by name")[2]
+    if not variants or not listed:
+        return ["the list of operations"]
+    return [v["wire"] for v in variants if f"`{v['wire']}`" not in listed]
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     listed = subprocess.run(
@@ -76,6 +89,9 @@ def main():
         for line, problem in problems(page):
             failed += 1
             print(f"::error file={page.as_posix()},line={line}::{problem}")
+    for name in unnamed_operations():
+        failed += 1
+        print(f"::error file={REFERENCE.as_posix()}::operation without a mention: {name}")
     print(f"documentation links: {len(pages)} pages, {failed} problem(s)")
     sys.exit(1 if failed else 0)
 

@@ -32,6 +32,9 @@ BLOCK = re.compile(
     r"(?:\n?<!-- expect: (?P<expect>[^>]*?) -->\n)?",
     re.S | re.M,
 )
+# Each batch command logs in anew, and a server that has just started admits only
+# a few logins a second from one network. A reader types more slowly than that.
+PACE_SECONDS = 1
 PIN_PLACEHOLDER = "<the 64 characters>"
 
 
@@ -107,6 +110,7 @@ class Page:
         self.command("ping", [], [])
 
     def command(self, line, wanted, unwanted):
+        time.sleep(PACE_SECONDS)
         if line.startswith("data watch"):
             self.watch = subprocess.Popen(
                 self.shell(line), cwd=self.work, env=self.env, text=True,
