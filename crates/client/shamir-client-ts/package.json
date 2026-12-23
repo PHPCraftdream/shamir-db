@@ -2,6 +2,7 @@
   "name": "@shamir/client",
   "version": "0.1.0-alpha.1",
   "private": true,
+  "license": "MIT OR Apache-2.0",
   "description": "ShamirDB TypeScript client (WS + SCRAM-Argon2id + msgpack) — Node + Browser.",
   "type": "module",
   "main": "dist/index.js",
