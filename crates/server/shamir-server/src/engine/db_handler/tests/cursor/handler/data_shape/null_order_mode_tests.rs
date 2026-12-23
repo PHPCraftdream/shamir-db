@@ -35,7 +35,8 @@ async fn insert_nan_rows(shamir: &ShamirDb, seqs: std::ops::Range<i64>) {
         .get_table("app", "main", "items")
         .await
         .expect("get_table");
-    let interner = table.interner().get().await.expect("interner");
+    let names = repo.repo_interner().await.expect("repo interner");
+    let interner = names.get().await.expect("interner");
     let (mut tx, snapshot) = repo
         .begin_tx(IsolationLevel::Snapshot)
         .await

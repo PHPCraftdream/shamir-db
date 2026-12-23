@@ -796,11 +796,11 @@ async fn create_sorted_index_with_if_not_exists_idempotent() {
         .await
         .expect("IF NOT EXISTS on an existing sorted index must no-op, not error");
     assert_eq!(
-        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
         Some(false)
     );
     assert_eq!(
-        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 4),
         Some(true)
     );
 }
@@ -845,11 +845,11 @@ async fn create_fts_index_with_if_not_exists_idempotent() {
         .await
         .expect("IF NOT EXISTS on an existing fts index must no-op, not error");
     assert_eq!(
-        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 2),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
         Some(false)
     );
     assert_eq!(
-        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 3),
+        crate::helpers::admin_get_bool(&resp.results[&OpSlot(0)].records[0], 4),
         Some(true)
     );
 }
