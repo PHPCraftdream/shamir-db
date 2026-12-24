@@ -329,7 +329,7 @@ fn assign_nan_ids(qv: &QueryValue, next: &mut u64) -> QueryValue {
 /// Rows deduplicated on the runtime worker at most.
 const YIELD_ROWS: usize = 4096;
 
-/// [`apply_distinct_qv`] for a read: above [`YIELD_ROWS`] it runs on the
+/// [`apply_distinct_qv`] for a read: above `YIELD_ROWS` it runs on the
 /// blocking pool.
 pub async fn apply_distinct_qv_yielding(records: Vec<QueryValue>) -> DbResult<Vec<QueryValue>> {
     if records.len() <= YIELD_ROWS {

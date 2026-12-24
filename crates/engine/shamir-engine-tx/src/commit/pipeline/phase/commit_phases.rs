@@ -748,7 +748,7 @@ async fn orphan_marker_park_save(
 /// the visible maximum, never a single tx's version (audit §1.7).
 ///
 /// The commit path calls this once per process (see
-/// [`persist_first_markers`]); afterwards the drain pass owns the markers.
+/// `persist_first_markers`); afterwards the drain pass owns the markers.
 pub async fn persist_markers(
     repo: &RepoCore,
     gate: &shamir_tx::RepoTxGate,

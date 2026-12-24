@@ -293,7 +293,7 @@ fn sorted_index(
 const YIELD_ROWS: usize = 4096;
 
 /// The sort of [`apply_order_by_qv_stored`] and
-/// [`apply_order_by_qv_with_overlay`] for a read: above [`YIELD_ROWS`] the
+/// [`apply_order_by_qv_with_overlay`] for a read: above `YIELD_ROWS` the
 /// keys are resolved in chunks with a yield between them, and the sort itself
 /// runs on the blocking pool.
 pub async fn apply_order_by_qv_yielding(
