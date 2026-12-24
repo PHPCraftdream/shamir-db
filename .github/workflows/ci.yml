@@ -124,6 +124,7 @@ jobs:
       run_semver: ${{ steps.select.outputs.run_semver }}
       run_pipeline: ${{ steps.select.outputs.run_pipeline }}
       manual_partial: ${{ steps.manual.outputs.manual_partial }}
+      package: ${{ steps.package.outputs.package }}
       tree_green: ${{ steps.tree.outputs.tree_green }}
       tree_reason: ${{ steps.tree.outputs.reason }}
     steps:
@@ -140,6 +141,23 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I scripts/ci/matrix/filterset.py plan --event-file "$GITHUB_EVENT_PATH" --event "$EVENT_NAME" --metadata cargo-metadata.json --format github-output >> "$GITHUB_OUTPUT"
+      - name: Select the package check
+        id: package
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=false
+          if [ "$EVENT_NAME" = pull_request ]; then
+            changed="$(git diff --no-renames --name-only "$BASE_SHA...HEAD")"
+            paths='^(Cargo\.(toml|lock)|rust-toolchain\.toml|crates/(.*/)?Cargo\.toml|vendor/|packaging/(licenses|clients)/|tests/e2e/packaging/|deploy/(Dockerfile|README\.md)$|LICENSE-(MIT|APACHE)$|crates/client/shamir-client-(node|ts)/|scripts/ci/matrix/(selection|test_matrix)\.py|\.github/workflows/(ci|package-artifacts|release)\.yml)'
+            if grep -qE "$paths" <<<"$changed"; then
+              package=true
+            fi
+          fi
+          echo "package=$package" >> "$GITHUB_OUTPUT"
       - name: Flag a manual run that tests a partial selection
         id: manual
         env:
@@ -1816,6 +1834,15 @@ jobs:
           print("production-change selection asserted for %d first-parent commits" % len(commits))
           PY
 
+  # Release archives, Docker image and client packages of a pull request.
+  packaging:
+    name: package check
+    needs: [plan, affected]
+    if: needs.plan.outputs.full == 'true' && needs.affected.outputs.package == 'true'
+    uses: ./.github/workflows/package-artifacts.yml
+    with:
+      release-tag: pr-${{ github.event.number }}
+
 # `if: always()` + full `needs:` so it evaluates even when jobs were
 # skipped, and the stdlib script scripts/ci/gates/merge_gate_check.py
 # (unit tests: scripts/ci/tests/gates/merge/test_merge_gate_check.py) decides from
@@ -1832,7 +1859,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [plan, affected, fast, fmt, clippy, wasm32-guest-check, test-build, test, integration, ts-unit, cooldown, deny, loom-model, source-integrity, rust-guard-selftest, rustdoc, engine-features, test-discovery, node-binding, semver, ts-e2e, node-e2e, recursion-release, matrix-self-check]
+    needs: [plan, affected, fast, fmt, clippy, wasm32-guest-check, test-build, test, integration, ts-unit, cooldown, deny, loom-model, source-integrity, rust-guard-selftest, rustdoc, engine-features, test-discovery, node-binding, semver, ts-e2e, node-e2e, recursion-release, matrix-self-check, packaging]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - env:

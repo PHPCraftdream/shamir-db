@@ -1,28 +1,8 @@
 name: package check
 
 on:
-  pull_request:
-    branches: [master]
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'crates/**/Cargo.toml'
-      - 'vendor/**'
-      - 'packaging/licenses/**'
-      - 'packaging/clients/**'
-      - 'tests/e2e/packaging/**'
-      - 'deploy/Dockerfile'
-      - 'deploy/README.md'
-      - 'LICENSE-MIT'
-      - 'LICENSE-APACHE'
-      - 'crates/client/shamir-client-node/**'
-      - 'crates/client/shamir-client-ts/**'
-      - 'scripts/ci/matrix/selection.py'
-      - 'scripts/ci/matrix/test_matrix.py'
-      - '.github/workflows/ci.yml'
-      - '.github/workflows/package-artifacts.yml'
-      - '.github/workflows/release.yml'
+  # Pull requests reach this through ci.yml (job `packaging`), so the merge gate
+  # waits for it; the paths that select it are listed there.
   workflow_call:
     inputs:
       release-tag:

@@ -25,6 +25,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   whose result does not fit in the budget is answered `server_busy` at once.
 - Fixed: every idle repository woke 20 times a second; it now backs off to once
   in 10 seconds.
+- Fixed: each idle repository on disk woke four times a second to sync a write
+  log nothing had been written to. It now sleeps until there is something to sync.
 
 ### Loading, subscriptions and clients do less repeated work
 - Fixed: a login of a user with rights on single tables read the whole table

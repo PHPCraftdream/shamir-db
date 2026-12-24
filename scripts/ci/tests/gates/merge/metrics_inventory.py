@@ -69,6 +69,9 @@ def exported(root: Path):
                 for n in re.findall(r'"([^\"]+)"',m[1]): add(n,"gauge")
         if p.name in {"activity_export.rs","load_export.rs"}:
             for n in set(re.findall(r"(?<![A-Za-z0-9_])(?:shamir_[A-Za-z0-9_]+|auth_[A-Za-z0-9_]+|requests_in_flight|shutdown_unclean_[A-Za-z0-9_]+)(?![A-Za-z0-9_])",text)): add(n,None)
+        # Name tables split out of the two exporters: string literals only.
+        elif "/observability/export/activity/" in p.as_posix():
+            for n in set(re.findall(r'"(shamir_[A-Za-z0-9_]+)"',text)): add(n,None)
         if p.name=="mod.rs" and "/observability/" in p.as_posix():
             for n in set(re.findall(r'\(\s*"(shamir_(?:gate_|orphan_)[A-Za-z0-9_]+)"',text)): add(n,None)
         if p.name in {"engine.rs","functions.rs","storage.rs","visibility_export.rs","index_interner.rs"}:
