@@ -34,6 +34,9 @@ pub struct CompletionTracker {
     /// Sparse map of version → state for versions above the watermark.
     /// Versions ≤ watermark are forgotten (compaction).
     states: scc::HashMap<u64, State, THasher>,
+    /// Stand for the bucket locks of `states`, which loom does not see.
+    #[cfg(loom)]
+    buckets: [AtomicUsize; 4],
     waiters: AtomicUsize,
     progress: Notify,
     visible_wait_slow_count: AtomicU64,
@@ -61,6 +64,8 @@ impl CompletionTracker {
             abort_coverage: std::sync::OnceLock::new(),
             watermark: AtomicU64::new(0),
             states: scc::HashMap::with_hasher(THasher::default()),
+            #[cfg(loom)]
+            buckets: std::array::from_fn(|_| AtomicUsize::new(0)),
             waiters: AtomicUsize::new(0),
             progress: Notify::new(),
             visible_wait_slow_count: AtomicU64::new(0),
@@ -77,6 +82,8 @@ impl CompletionTracker {
             abort_coverage: std::sync::OnceLock::new(),
             watermark: AtomicU64::new(initial),
             states: scc::HashMap::with_hasher(THasher::default()),
+            #[cfg(loom)]
+            buckets: std::array::from_fn(|_| AtomicUsize::new(0)),
             waiters: AtomicUsize::new(0),
             progress: Notify::new(),
             visible_wait_slow_count: AtomicU64::new(0),
@@ -95,6 +102,13 @@ impl CompletionTracker {
         let _ = self.abort_coverage.set(coverage);
     }
 
+    /// Taking and releasing the bucket lock of `version`: an access to `states`
+    /// has one on each side.
+    #[cfg(loom)]
+    fn bucket_lock(&self, version: u64) {
+        self.buckets[(version % 4) as usize].fetch_add(1, Ordering::AcqRel);
+    }
+
     pub fn mark(&self, version: u64, state: State) {
         if state == State::Aborted {
             if let Some(coverage) = self.abort_coverage.get() {
@@ -105,7 +119,11 @@ impl CompletionTracker {
         if version <= current_wm {
             return; // already compacted
         }
+        #[cfg(loom)]
+        self.bucket_lock(version);
         let _ = self.states.insert_sync(version, state);
+        #[cfg(loom)]
+        self.bucket_lock(version);
         self.try_advance();
     }
 
@@ -210,9 +228,13 @@ impl CompletionTracker {
             let next = current + 1;
 
             // Check if next version is completed.
+            #[cfg(loom)]
+            self.bucket_lock(next);
             let completed = self.states.read_sync(&next, |_, s| {
                 matches!(s, State::Materialized | State::Aborted)
             });
+            #[cfg(loom)]
+            self.bucket_lock(next);
 
             match completed {
                 Some(true) => {
@@ -234,7 +256,11 @@ impl CompletionTracker {
                                 self.progress.notify_waiters();
                             }
                             // Successfully advanced — remove the entry.
+                            #[cfg(loom)]
+                            self.bucket_lock(next);
                             let _ = self.states.remove_sync(&next);
+                            #[cfg(loom)]
+                            self.bucket_lock(next);
                         }
                         Err(_) => {
                             // Another thread advanced; retry from top.

@@ -4,8 +4,8 @@ use loom::thread;
 use crate::completion_tracker::{CompletionTracker, State};
 
 /// Two versions settled at once, in either order, leave no gap behind: the
-/// watermark reaches the higher one. Loom interleaves the tracker's atomics;
-/// the version map is not instrumented.
+/// watermark reaches the higher one. Loom interleaves the tracker's atomics
+/// and stand-ins for the bucket locks of the version map.
 #[test]
 fn loom_model_watermark_passes_both_versions() {
     loom::model(|| {
