@@ -5,6 +5,8 @@ use serde::Deserialize;
 use shamir_db::storage::storage_membuffer::DEFAULT_READ_CACHE_MAX_BYTES;
 use shamir_query_types::batch::BatchLimits;
 
+use super::ConfigError;
+
 /// Server-side hard cap on per-interactive-tx staged bytes.
 ///
 /// Without this block the default 64 MiB cap applies. A malicious client
@@ -279,4 +281,40 @@ impl Default for ReadCacheConfig {
 
 fn default_read_cache_max_bytes() -> usize {
     DEFAULT_READ_CACHE_MAX_BYTES
+}
+
+/// Environment setting for the number of runtime worker threads.
+pub const WORKER_THREADS_ENV: &str = "SHAMIR_WORKER_THREADS";
+
+/// Small machines still get this many workers.
+const MIN_DEFAULT_WORKER_THREADS: usize = 4;
+const MAX_WORKER_THREADS: usize = 1024;
+
+/// Worker threads of the server runtime: [`WORKER_THREADS_ENV`] when set,
+/// else one per available core and at least four.
+pub fn worker_threads() -> Result<usize, ConfigError> {
+    let setting = std::env::var_os(WORKER_THREADS_ENV);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    resolve_worker_threads(
+        setting.as_deref().map(|v| v.to_string_lossy()).as_deref(),
+        cores,
+    )
+}
+
+pub(crate) fn resolve_worker_threads(
+    setting: Option<&str>,
+    cores: usize,
+) -> Result<usize, ConfigError> {
+    let Some(setting) = setting.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(cores.clamp(MIN_DEFAULT_WORKER_THREADS, MAX_WORKER_THREADS));
+    };
+    setting
+        .parse()
+        .ok()
+        .filter(|n| (1..=MAX_WORKER_THREADS).contains(n))
+        .ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "{WORKER_THREADS_ENV} must be in 1..={MAX_WORKER_THREADS}, got {setting:?}"
+            ))
+        })
 }

@@ -1,6 +1,8 @@
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use futures::FutureExt;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_tx::{CancelHandle, RequestCancelled, WaitState};
 
@@ -187,8 +189,8 @@ impl Drainer {
         }
         Ok(())
     }
-    /// Drain repeatedly until a pass drains nothing. Used for graceful
-    /// shutdown and tests to flush the replayable inflight tail fully.
+    /// Drain until the versions visible at the call are durable or a pass
+    /// drains nothing; commits published later are left to later passes.
     /// Waits for an already-running replay pass, but stops at an active commit
     /// or a data-relevant replay failure; a later call retries that tail.
     /// Shutdown callers must quiesce commits first.
@@ -205,6 +207,9 @@ impl Drainer {
         repo: &RepoCore,
         cancel: Option<&CancelHandle>,
     ) -> DbResult<usize> {
+        let gate = repo.tx_gate().await?;
+        // Fixed at entry: a stream of writes must not keep this call running.
+        let target = gate.last_committed().max(gate.orphan_max());
         let mut total = 0usize;
         loop {
             let pass = self.drain_step_with_cancel(repo, cancel).await;
@@ -216,8 +221,25 @@ impl Drainer {
                 break;
             }
             total += n;
+            #[cfg(any(test, feature = "test-util"))]
+            self.run_pass_hook().await;
+            if gate.durable_watermark() >= target {
+                break;
+            }
         }
         Ok(total)
+    }
+
+    /// [`Self::drain_all_with_cancel`] on its own task, for callers whose
+    /// future may be dropped: a replay pass must not stop half way.
+    pub async fn drain_all_detached(
+        self: Arc<Self>,
+        repo: RepoCore,
+        cancel: Option<Arc<CancelHandle>>,
+    ) -> DbResult<usize> {
+        tokio::spawn(async move { self.drain_all_with_cancel(&repo, cancel.as_deref()).await })
+            .await
+            .map_err(|error| DbError::Internal(format!("drain task failed: {error}")))?
     }
 
     pub(super) async fn drain_step_with_cancel(
@@ -246,6 +268,30 @@ impl Drainer {
 
     fn request_cancelled() -> DbError {
         DbError::Io(std::io::Error::other(RequestCancelled))
+    }
+
+    /// Seed the window from WAL recovery. Only a failed pin is an error: an
+    /// unreadable WAL leaves the window empty and `drain_step` re-reads it.
+    async fn seed_from_wal(&self, repo: &RepoCore) -> DbResult<()> {
+        // Protect the startup recovery snapshot until the window owns it.
+        // Release before any drain/checkpoint can attempt truncation.
+        let _startup_pin = repo.pin_wal_history(0).await?;
+        match repo.repo_wal().await {
+            Ok(wal) => match wal.recover().await {
+                Ok(entries) => {
+                    if let Err(e) = self.seed_startup(repo, entries).await {
+                        log::warn!("drainer spawn: seed failed: {e}");
+                    }
+                }
+                Err(e) => log::warn!(
+                    "drainer spawn: wal.recover() for seed failed: {e}; window starts empty"
+                ),
+            },
+            Err(e) => {
+                log::warn!("drainer spawn: repo_wal() for seed failed: {e}; window starts empty")
+            }
+        }
+        Ok(())
     }
 
     /// Spawn the background drain loop as a leak-free task (mirrors
@@ -289,38 +335,20 @@ impl Drainer {
             // the first drain_step. Best-effort — if the WAL is unreachable
             // (shouldn't happen on a healthy repo) the loop still runs and
             // drain_step falls back to wal.recover() as before.
-            if let Some(this) = drainer.upgrade() {
-                // Protect the startup recovery snapshot until the window owns it.
-                // Release before any drain/checkpoint can attempt truncation.
-                let startup_pin = match repo.pin_wal_history(0).await {
-                    Ok(pin) => pin,
-                    Err(error) => {
-                        log::warn!("drainer spawn: startup pin failed: {error}");
-                        return;
-                    }
-                };
-                match repo.repo_wal().await {
-                    Ok(wal) => match wal.recover().await {
-                        Ok(entries) => {
-                            if let Err(e) = this.seed_startup(&repo, entries).await {
-                                log::warn!("drainer spawn: seed failed: {e}");
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!(
-                                "drainer spawn: wal.recover() for seed failed: {e}; \
-                                 window starts empty"
-                            );
-                        }
-                    },
-                    Err(e) => {
-                        log::warn!(
-                            "drainer spawn: repo_wal() for seed failed: {e}; \
-                             window starts empty"
-                        );
-                    }
+            // A failed or panicked seed is retried: this task is the only
+            // background drainer the repository gets.
+            while live.upgrade().is_some() {
+                let Some(this) = drainer.upgrade() else { break };
+                match AssertUnwindSafe(this.seed_from_wal(&repo))
+                    .catch_unwind()
+                    .await
+                {
+                    Ok(Ok(())) => break,
+                    Ok(Err(error)) => log::warn!("drainer spawn: startup pin failed: {error}"),
+                    Err(_) => log::error!("drainer spawn: startup seed panicked; retrying"),
                 }
-                drop(startup_pin);
+                drop(this);
+                tokio::time::sleep(interval).await;
             }
             loop {
                 // Exit promptly once every foreground repo clone has dropped.
@@ -355,8 +383,13 @@ impl Drainer {
                     // only, no new await point.
                     let tick_started = std::time::Instant::now();
                     log::debug!("drainer background loop: tick started");
-                    if let Err(e) = this.drain_all(&repo).await {
-                        log::warn!("drainer background loop: drain_all failed: {e}");
+                    match AssertUnwindSafe(this.drain_all(&repo)).catch_unwind().await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(e)) => {
+                            log::warn!("drainer background loop: drain_all failed: {e}");
+                        }
+                        // Replay is idempotent; the next tick takes it up again.
+                        Err(_) => log::error!("drainer background loop: a drain pass panicked"),
                     }
                     log::debug!(
                         "drainer background loop: tick finished after {:?}",

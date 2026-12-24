@@ -546,9 +546,9 @@ impl<'a> QueryRunner<'a> {
             if let Ok(repo) = self.resolver.resolve_repo(&table_ref.repo).await {
                 if let Err(e) = repo
                     .drainer()
-                    .drain_all_with_cancel(
-                        &repo,
-                        self.scope.cancel_handle().map(std::sync::Arc::as_ref),
+                    .drain_all_detached(
+                        repo.clone(),
+                        self.scope.cancel_handle().map(std::sync::Arc::clone),
                     )
                     .await
                 {

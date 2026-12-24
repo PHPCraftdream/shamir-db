@@ -182,7 +182,7 @@ fn run_main() -> anyhow::Result<u8> {
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+        .worker_threads(shamir_server::config::worker_threads()?)
         .enable_all()
         .build()?;
     // A panic unwinding out of the polled drain must NOT unwind past the

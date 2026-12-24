@@ -147,7 +147,13 @@ pub struct Drainer {
     /// loop and the truncation wait are all blocked (they acquire
     /// `replaying` through `drain_step` / `settle_and_truncate`).
     pause: DrainPauseState,
+    /// Test seam run by `drain_all` after each pass that drained something.
+    #[cfg(any(test, feature = "test-util"))]
+    pass_hook: arc_swap::ArcSwapOption<PassHook>,
 }
+
+#[cfg(any(test, feature = "test-util"))]
+type PassHook = Box<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
 impl Default for Drainer {
     fn default() -> Self {
@@ -178,6 +184,24 @@ impl Drainer {
             counter_applied: scc::HashMap::with_hasher(THasher::default()),
             replaying: Arc::clone(&replaying_cell),
             pause: DrainPauseState::new(Arc::clone(&replaying_cell)),
+            #[cfg(any(test, feature = "test-util"))]
+            pass_hook: ArcSwapOption::empty(),
+        }
+    }
+
+    /// Test seam: what `drain_all` does between two passes.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn test_set_pass_hook<F>(&self, hook: F)
+    where
+        F: Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync + 'static,
+    {
+        self.pass_hook.store(Some(Arc::new(Box::new(hook))));
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) async fn run_pass_hook(&self) {
+        if let Some(hook) = self.pass_hook.load_full() {
+            hook().await;
         }
     }
 

@@ -30,8 +30,8 @@
 //!
 //! ## Non-blocking guarantees
 //!
-//! The HTTP listener runs on its own `tokio::spawn` task — no influence
-//! on the data-path accept loops. Process-metric collection is one
+//! The HTTP listener runs on a runtime thread of its own: it neither slows
+//! the data-path accept loops nor waits for their workers. Process-metric collection is one
 //! `metrics_process::Collector::collect()` call every 5 s on a separate
 //! tokio interval — total cost ~30-50 µs every 5 s = ~0.001 % CPU.
 
@@ -63,6 +63,7 @@ mod durability_export;
 mod export;
 #[path = "logging/lifecycle/mod.rs"]
 mod lifecycle;
+mod probe_runtime;
 mod visibility_export;
 
 #[cfg(test)]
@@ -637,32 +638,8 @@ async fn spawn_serving(
         .with_state(app_state);
 
     // 6. Spawn the listener over the socket bound in step 4.
-    let shutdown_for_serve = shutdown.clone();
-    let listener_task = tokio::spawn(async move {
-        let serve = axum::serve(listener, app);
-        let shutdown_signal = async move {
-            shutdown_for_serve.cancelled().await;
-            // F-68 (#895) cluster D / task #124 suspected this
-            // `with_graceful_shutdown` signal point as the hang source
-            // (axum/hyper's graceful shutdown waiting on a lingering
-            // keep-alive connection). Task #922 / F-68b confirmed via a real
-            // CI hang's `tracing` log that this resolves in ~100µs — the
-            // actual hang was in the poller task's now-fixed lossy `Notify`
-            // wait (see `ObservabilityHandle::shutdown`'s doc comment).
-            // `CancellationToken::cancelled()` closes the same class of race
-            // here too (previously `Notify::notified()`), even though this
-            // specific await was not observed to hang in the confirmed
-            // repro.
-            tracing::debug!(
-                "observability listener_task: shutdown signal fired, \
-                 waiting for axum::serve's graceful shutdown to drain \
-                 open connections"
-            );
-        };
-        if let Err(e) = serve.with_graceful_shutdown(shutdown_signal).await {
-            tracing::warn!(error = %e, "observability server exited with error");
-        }
-    });
+    let listener_task =
+        probe_runtime::serve(listener, app, shutdown.clone()).map_err(ObservabilityError::Bind)?;
 
     Ok(ObservabilityHandle {
         bound_addr,

@@ -94,7 +94,12 @@ pub use backup_schedule::{
     BackupRetentionConfig, BackupScheduleConfig, DailyWindow, ResolvedSchedule,
 };
 
-pub use limits::{CursorLimitsConfig, QueryLimitsConfig, ReadCacheConfig, TxLimitsConfig};
+#[cfg(test)]
+pub(crate) use limits::resolve_worker_threads;
+pub use limits::{
+    worker_threads, CursorLimitsConfig, QueryLimitsConfig, ReadCacheConfig, TxLimitsConfig,
+    WORKER_THREADS_ENV,
+};
 
 /// Top-level configuration as loaded from the `.ktav` file.
 ///
