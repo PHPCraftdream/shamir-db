@@ -1,5 +1,6 @@
 use shamir_types::record_view::RecordView;
 
+use crate::write::write_helpers::stored_form;
 use bytes::Bytes;
 use shamir_storage::error::DbResult;
 use shamir_storage::types::{KvOp, RecordKey};
@@ -28,6 +29,8 @@ impl TableManager {
         value: &InnerValue,
         tx: Option<&mut shamir_tx::TxContext>,
     ) -> DbResult<bool> {
+        let stored = stored_form(value)?;
+        let value: &InnerValue = &stored;
         let Some(tx) = tx else {
             return self.set(id, value).await;
         };

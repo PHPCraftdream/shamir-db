@@ -56,6 +56,10 @@ struct FnSlot<'s> {
     input: Option<&'s FilterValue>,
     /// The aggregator keeps the values it is fed.
     retains: bool,
+    /// The aggregator keeps one of them (min, max, first, last).
+    keeps_one: bool,
+    /// Largest value charged for the one it keeps.
+    kept_bytes: u64,
 }
 
 pub(super) struct GroupState<'s> {
@@ -185,6 +189,8 @@ impl<'s> GroupState<'s> {
                         agg,
                         input: input.as_ref(),
                         retains: *distinct || !has_bounded_state(name),
+                        keeps_one: matches!(name.as_str(), "min" | "max" | "first" | "last"),
+                        kept_bytes: 0,
                     });
                 }
                 SelectItem::Function { name, args, .. } => {
@@ -224,6 +230,34 @@ impl<'s> GroupState<'s> {
         }
     }
 
+    /// Follow a kept value that replaced another one.
+    fn recharge(ctx: &FilterContext<'_>, before: u64, after: u64) -> DbResult<()> {
+        match ctx.row_byte_meter {
+            Some(meter) if meter.byte_policy_enabled() && after > before => {
+                meter.charge(after - before)
+            }
+            Some(meter) if after < before => {
+                meter.release(before - after);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The aggregator does not say which value it kept: the largest one fed
+    /// bounds it.
+    fn charge_kept(ctx: &FilterContext<'_>, charged: &mut u64, value: &QueryValue) -> DbResult<()> {
+        let Some(meter) = ctx.row_byte_meter.filter(|m| m.byte_policy_enabled()) else {
+            return Ok(());
+        };
+        let bytes = ValueBytes::value(value);
+        if bytes > *charged {
+            meter.charge(bytes - *charged)?;
+            *charged = bytes;
+        }
+        Ok(())
+    }
+
     /// Feed one stored row. `input_ctx` carries the expression-input caches.
     pub(super) fn push(
         &mut self,
@@ -260,12 +294,14 @@ impl<'s> GroupState<'s> {
         };
 
         for (_, acc, input) in self.agg_slots.iter_mut() {
+            let before = acc.kept_bytes();
             if let Some(input) = input {
                 let value = view.with_ref(|r| resolve_aggregate_input(input, r, input_ctx))?;
                 step_aggregate_input(acc, &value, interner)?;
             } else {
                 view.with_ref(|r| acc.step(r));
             }
+            Self::recharge(ctx, before, acc.kept_bytes())?;
         }
         for slot in self.fn_slots.iter_mut() {
             let Some(agg) = slot.agg.as_mut() else {
@@ -278,6 +314,8 @@ impl<'s> GroupState<'s> {
                         .map_err(aggregate_accumulation_error)?;
                     if slot.retains {
                         Self::charge(ctx, || ValueBytes::value(&value))?;
+                    } else if slot.keeps_one {
+                        Self::charge_kept(ctx, &mut slot.kept_bytes, &value)?;
                     }
                 }
                 continue;
@@ -306,6 +344,8 @@ impl<'s> GroupState<'s> {
                     }
                 } else if slot.retains {
                     Self::charge(ctx, || ValueBytes::value(&value))?;
+                } else if slot.keeps_one {
+                    Self::charge_kept(ctx, &mut slot.kept_bytes, &value)?;
                 }
             }
         }

@@ -12,7 +12,7 @@ use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::Filter;
 use shamir_engine_query::query::read::aggregate::AggregateScan;
 use shamir_engine_query::query::read::{
-    exec, QueryRecord, QueryResult, QueryStats, ReadQuery, SelectItem,
+    exec, CorruptRecordRef, QueryRecord, QueryResult, QueryStats, ReadQuery, SelectItem,
 };
 use shamir_index::base_index::sorted_index_manager::decode_covering_projection;
 use shamir_query_types::read::FieldTarget;
@@ -28,7 +28,7 @@ use crate::read::dispatch::explain::{
 };
 use crate::read::execution::dispatch::{collect_versions, versions_from_matched};
 use crate::read::execution::eq_index::EqIndex;
-use crate::read::execution::page_bound::page_bound;
+use crate::read::execution::page_bound::{page_bound, readable_row};
 use crate::read::numeric_row::RowContract;
 use crate::table_manager::TableManager;
 
@@ -37,7 +37,7 @@ fn row_passes(filter: Option<&FilterNode>, bytes: &Bytes, ctx: &FilterContext<'_
     let Some(filter) = filter else { return true };
     match shamir_types::record_view::RecordView::new(bytes) {
         Ok(view) => filter.matches(&view, ctx),
-        // Bare scalar; the projection reports an unreadable row as corrupt.
+        // Bare scalar; an unreadable row passes to whoever reports it.
         Err(_) => match InnerValue::from_bytes(bytes.as_ref()) {
             Ok(value) => filter.matches(&value, ctx),
             Err(_) => true,
@@ -326,13 +326,16 @@ impl TableManager {
                 result_qv = exec::apply_distinct_qv(result_qv);
             }
             if let Some(ref order_by) = query.order_by {
-                shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
+                shamir_engine_query::query::read::order::apply_order_by_qv_yielding(
                     &mut result_qv,
+                    None,
+                    None,
                     order_by,
                     interner,
                     ctx.interner_overlay_reverse(),
                     &order_slot_keys(query, interner, ctx.interner_overlay_reverse())?,
-                );
+                )
+                .await?;
             }
 
             let (paged_qv, pagination) =
@@ -361,9 +364,15 @@ impl TableManager {
         } else {
             // ── Plain SELECT branch (S3 — zero-copy RecordView lens) ─────────
             let mut matched: Vec<(RecordId, Bytes)> = Vec::new();
+            let mut corrupt: Vec<CorruptRecordRef> = Vec::new();
             let read = self
                 .visit_rows(id_vec, page_bound(query), |id, bytes| {
-                    if row_passes(filter_cb.as_ref(), &bytes, ctx) {
+                    if !readable_row(&bytes) {
+                        corrupt.push(CorruptRecordRef {
+                            table: self.name().to_string(),
+                            id,
+                        });
+                    } else if row_passes(filter_cb.as_ref(), &bytes, ctx) {
                         matched.push((id, bytes));
                     }
                     matched.len()
@@ -376,7 +385,6 @@ impl TableManager {
             let records_scanned = matched.len() as u64;
             // Row accounting is single-point at the get_many_bytes fetch above;
             // do not also count matched here (same rows, would double-count).
-            let mut corrupt: Vec<shamir_engine_query::query::read::CorruptRecordRef> = Vec::new();
 
             // Opt #3a (LIMIT push-down)
             if let Some((paged, pagination)) = try_project_page_only_bytes(
@@ -414,10 +422,11 @@ impl TableManager {
                 ctx,
                 self.name(),
                 &mut corrupt,
-            )?;
+            )
+            .await?;
             let keep_ids = (contract.is_numeric() || query.with_version) && !query.select.distinct;
             let (paged_qv, paged_ids, pagination) =
-                finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx)?;
+                finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx).await?;
             let paged: Vec<QueryRecord> = crate::read::numeric_row::records_from_qvs(
                 paged_qv,
                 contract,
@@ -518,13 +527,16 @@ impl TableManager {
                 result_qv = exec::apply_distinct_qv(result_qv);
             }
             if let Some(ref order_by) = query.order_by {
-                shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
+                shamir_engine_query::query::read::order::apply_order_by_qv_yielding(
                     &mut result_qv,
+                    None,
+                    None,
                     order_by,
                     interner,
                     ctx.interner_overlay_reverse(),
                     &order_slot_keys(query, interner, ctx.interner_overlay_reverse())?,
-                );
+                )
+                .await?;
             }
 
             let (records_qv, pagination) =
@@ -557,9 +569,15 @@ impl TableManager {
         } else {
             // ── Plain SELECT branch (S3 — zero-copy RecordView lens) ─────────
             let mut matched: Vec<(RecordId, Bytes)> = Vec::new();
+            let mut corrupt: Vec<CorruptRecordRef> = Vec::new();
             let read = self
                 .visit_rows(&id_vec, page_bound(query), |id, bytes| {
-                    if row_passes(filter_cb.as_ref(), &bytes, ctx) {
+                    if !readable_row(&bytes) {
+                        corrupt.push(CorruptRecordRef {
+                            table: self.name().to_string(),
+                            id,
+                        });
+                    } else if row_passes(filter_cb.as_ref(), &bytes, ctx) {
                         matched.push((id, bytes));
                     }
                     matched.len()
@@ -572,7 +590,6 @@ impl TableManager {
             let records_scanned = matched.len() as u64;
             // Row accounting is single-point at the get_many_bytes fetch above;
             // do not also count matched here (same rows, would double-count).
-            let mut corrupt: Vec<shamir_engine_query::query::read::CorruptRecordRef> = Vec::new();
 
             // Opt #3a (LIMIT push-down)
             if let Some((paged, pagination)) = try_project_page_only_bytes(
@@ -614,9 +631,10 @@ impl TableManager {
                 ctx,
                 self.name(),
                 &mut corrupt,
-            )?;
+            )
+            .await?;
             let (records_qv, row_ids, pagination) =
-                finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx)?;
+                finalize_qvs(result_qv, &matched, keep_ids, query, interner, ctx).await?;
 
             let elapsed = start.elapsed();
             let records_returned = records_qv.len() as u64;
@@ -666,6 +684,7 @@ impl TableManager {
         let mut batch: Vec<(RecordId, Bytes)> = Vec::new();
         for chunk in ids.chunks(shamir_tunables::store_defaults::FULL_SCAN_BATCH) {
             let rows = self.get_many_bytes(chunk).await?;
+            tokio::task::yield_now().await;
             if let Some(meter) = ctx.row_byte_meter {
                 meter.viewed(rows.iter().filter(|row| row.is_some()).count() as u64);
             }
@@ -677,6 +696,6 @@ impl TableManager {
             scan.push(&batch)?;
             batch.clear();
         }
-        Ok((scan.finish()?, matched))
+        Ok((scan.finish_yielding().await?, matched))
     }
 }

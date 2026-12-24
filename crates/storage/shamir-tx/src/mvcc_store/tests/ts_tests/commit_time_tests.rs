@@ -1,6 +1,8 @@
 //! A commit time is shared by the rows of its commit, and the last traces of a
 //! deleted row do not stay for ever.
 
+use std::future::{poll_fn, Future};
+use std::pin::pin;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -166,4 +168,25 @@ async fn a_crash_between_two_removals_leaves_the_row_deleted() {
     assert_eq!(count_history_entries(&reopened).await, 0);
     assert!(!time_is_stored(&reopened, removed).await);
     assert_eq!(reopened.get_current_bytes(b"a").await.unwrap(), None);
+}
+
+/// A purge over a store that is always ready gives its worker back.
+#[tokio::test]
+async fn purge_yields_between_batches() {
+    let mvcc = make_mvcc();
+    mvcc.set_retention(Retention::keep_history()).unwrap();
+    mvcc.set_test_now(1);
+    commit(&mvcc, &[("a", Some("a1"))]).await;
+    commit(&mvcc, &[("a", Some("a2"))]).await;
+
+    let mut purge = pin!(mvcc.purge_below_ts(100));
+    let mut pending = 0;
+    let purged = poll_fn(|cx| {
+        let poll = purge.as_mut().poll(cx);
+        pending += usize::from(poll.is_pending());
+        poll
+    })
+    .await;
+    purged.unwrap();
+    assert!(pending >= 2, "yielded {pending} times");
 }

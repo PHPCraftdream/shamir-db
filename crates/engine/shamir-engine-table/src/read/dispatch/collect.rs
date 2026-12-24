@@ -233,6 +233,7 @@ impl TableManager {
             if let Some(meter) = ctx.row_byte_meter {
                 meter.viewed(batch.len() as u64);
             }
+            tokio::task::yield_now().await;
             for (id, cow) in batch {
                 match cow {
                     RecordCow::Borrowed(b) => {
@@ -406,7 +407,7 @@ impl TableManager {
             // accumulation, then sort + paginate.
             let mut qv_result: Vec<shamir_types::types::value::QueryValue> =
                 if let Some(aggregate) = aggregate {
-                    aggregate.finish()?
+                    aggregate.finish_yielding().await?
                 } else {
                     rec_acc
                         .into_iter()
@@ -431,38 +432,16 @@ impl TableManager {
                     interner,
                     ctx.interner_overlay_reverse(),
                 )?;
-                if stored_order.is_some() {
-                    shamir_engine_query::query::read::order::apply_order_by_qv_stored(
-                        &mut qv_result,
-                        collect_ids.then_some(&mut id_acc),
-                        &stored_acc,
-                        order_by,
-                        interner,
-                        ctx.interner_overlay_reverse(),
-                        &slot_keys,
-                    );
-                } else if collect_ids {
-                    // F-7 (#797): plain ORDER BY + with_version — sort the
-                    // records AND the companion id_acc with the SAME
-                    // permutation so the per-record versions array stays
-                    // aligned with records after the reorder.
-                    shamir_engine_query::query::read::order::apply_order_by_qv_with_ids_with_overlay(
-                        &mut qv_result,
-                        &mut id_acc,
-                        order_by,
-                        interner,
-                        ctx.interner_overlay_reverse(),
-                        &slot_keys,
-                    );
-                } else {
-                    shamir_engine_query::query::read::order::apply_order_by_qv_with_overlay(
-                        &mut qv_result,
-                        order_by,
-                        interner,
-                        ctx.interner_overlay_reverse(),
-                        &slot_keys,
-                    );
-                }
+                shamir_engine_query::query::read::order::apply_order_by_qv_yielding(
+                    &mut qv_result,
+                    collect_ids.then_some(&mut id_acc),
+                    stored_order.map(|_| stored_acc.as_slice()),
+                    order_by,
+                    interner,
+                    ctx.interner_overlay_reverse(),
+                    &slot_keys,
+                )
+                .await?;
             }
             if query.select.distinct && sort_by_id {
                 qv_result = exec::apply_distinct_qv(qv_result);

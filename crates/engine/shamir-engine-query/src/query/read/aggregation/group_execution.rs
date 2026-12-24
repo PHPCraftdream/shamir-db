@@ -31,6 +31,9 @@ use super::validation::validate_aggregate_select;
 
 // ============================================================================
 
+/// Groups finished before the runtime worker is given back.
+const YIELD_GROUPS: usize = 1024;
+
 /// Apply GROUP BY + aggregation + HAVING.
 pub fn apply_group_by(
     records: &[(RecordId, Bytes)],
@@ -200,6 +203,29 @@ impl<'a, 'c> AggregateScan<'a, 'c> {
             group.push(bytes, interner, ctx, &input_ctx)?;
         }
         Ok(())
+    }
+
+    /// [`finish`](Self::finish) for a read over many groups: yields between
+    /// runs of them.
+    pub async fn finish_yielding(mut self) -> DbResult<Vec<QueryValue>> {
+        let (interner, ctx, select) = (self.interner, self.ctx, self.select);
+        let Some(group_by) = self.group_by else {
+            return self.finish();
+        };
+        let mut groups = std::mem::take(&mut self.groups);
+        groups.sort_keys();
+        let mut result: Vec<QueryValue> = Vec::with_capacity(groups.len());
+        for (_, group) in groups {
+            result.push(group.finish(interner)?);
+            if result.len() % YIELD_GROUPS == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        if result.is_empty() {
+            return Ok(result);
+        }
+        apply_having(&mut result, group_by, select, interner, ctx)?;
+        Ok(result)
     }
 
     /// The output rows: groups in key order, then HAVING.
