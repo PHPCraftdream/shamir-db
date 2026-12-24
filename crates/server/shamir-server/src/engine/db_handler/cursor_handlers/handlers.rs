@@ -22,6 +22,7 @@ use super::keyset::{
 use crate::db_handler::cursor_support::{authorize_cursor_read, resolve_repo};
 use crate::db_handler::handler::{session_actor, DbResponse, ShamirDbHandler};
 use crate::db_handler::visibility_handlers::quarantine_cursor_error;
+use crate::engine::db_handler::activity::server_busy_response;
 use crate::engine::db_handler::repo_audit::enqueue_refused_read_audit;
 
 impl ShamirDbHandler {
@@ -262,7 +263,9 @@ impl ShamirDbHandler {
         // only cares about the FINAL measured size of `response`, never
         // about when the reservation started, so moving the acquire earlier
         // changes nothing about the eventual shrink/grow math.
-        let budget_guard = reserve_page_budget_upfront(self).await;
+        let Ok(budget_guard) = reserve_page_budget_upfront(self).await else {
+            return server_busy_response();
+        };
 
         // CR-D2 (#783, release blocker): a query's ORDER BY SHAPE alone
         // (`pagination_mode_for_query`) cannot tell whether the column's

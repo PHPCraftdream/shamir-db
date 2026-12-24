@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::boot::config::diagnostics::logical::export_online::ServiceError;
+use crate::byte_budget::RESPONSE_BUDGET_WAIT;
 use crate::tables_registry::TablesRegistry;
 
 use super::activity::server_busy_response;
@@ -429,10 +430,13 @@ impl ShamirDbHandler {
                 && single_reset_shapes.is_none()
                 && self.byte_budget.cap().is_some();
             if needs_budget {
-                budget_guard = self
+                let reservation = self
                     .byte_budget
-                    .acquire_cancellable(reservation_bytes, &cancel)
-                    .await;
+                    .acquire_cancellable(reservation_bytes, &cancel);
+                budget_guard = match tokio::time::timeout(RESPONSE_BUDGET_WAIT, reservation).await {
+                    Ok(guard) => guard,
+                    Err(_) => return server_busy_response(),
+                };
             }
             if needs_budget && budget_guard.is_none() {
                 error_response(&BatchError::Cancelled)

@@ -778,10 +778,12 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `4 * max_result_size_bytes`'s own default (256 MiB), not unbounded — this
   matches the shipped `server.medium.example.ktav`/
   `server.small.example.ktav` profiles' own convention. `ByteBudget::acquire`
-  (`crates/server/shamir-server-security/src/security/perimeter/byte_budget.rs`) never hard-errors when the
-  budget is exhausted — it waits (bounded, wakes on release) — so a
-  deployment relying on the old unbounded default gets bounded backpressure
-  under sustained saturation, not a new rejection path, after upgrading. An
+  (`crates/server/shamir-server-security/src/security/perimeter/byte_budget.rs`) makes a request wait for
+  room, up to 30 s; a request that gets none is refused with `server_busy`
+  before anything of it runs, and can be sent again. A reply holds its share
+  until it is written to the client. A client that does not read is
+  disconnected after 30 s plus the time its reply takes at 128 KiB/s, so
+  several slow readers of very long replies can still make others wait. An
   operator who genuinely needs unbounded behavior can still opt back in by
   setting `security.query_limits.max_inflight_response_bytes: null`
   explicitly in their `.ktav` (an omitted key resolves to the finite

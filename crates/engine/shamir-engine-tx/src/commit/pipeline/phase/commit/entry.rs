@@ -477,6 +477,7 @@ impl TxError {
                 }
                 DbError::SubscriptionCatalogue(_) => WireFaultCode::Internal,
                 DbError::NestingTooDeep { .. } => WireFaultCode::NestingTooDeep,
+                DbError::TransactionTooLarge { .. } => WireFaultCode::TxTooLarge,
                 DbError::Config(_)
                 | DbError::Codec(_)
                 | DbError::Function(_)

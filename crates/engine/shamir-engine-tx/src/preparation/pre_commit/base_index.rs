@@ -78,7 +78,6 @@ pub(in crate::tx) async fn rederive_base_index_ops_post_stage(
             Some(staging) => staging.snapshot_ops(),
             None => continue,
         };
-        let data_store = tbl.data_store().clone();
 
         let mut appended: Vec<(u64, IndexWriteOp)> = Vec::new();
 
@@ -99,7 +98,7 @@ pub(in crate::tx) async fn rederive_base_index_ops_post_stage(
                              (table_token={table_token}, rid={rid:?}): {e}"
                         )))
                     })?;
-                    match read_pre_tx_bytes(&data_store, table_token, rid, &k).await {
+                    match read_pre_tx_bytes(&tbl, rid).await {
                         Ok(Some(old_bytes)) => {
                             // Update case: old record exists in the store.
                             let old_rec = InnerValue::from_bytes(&old_bytes).map_err(|e| {
@@ -177,9 +176,7 @@ pub(in crate::tx) async fn rederive_base_index_ops_post_stage(
                             k.len()
                         )))
                     })?;
-                    if let Some(old_bytes) =
-                        read_pre_tx_bytes(&data_store, table_token, rid, &k).await?
-                    {
+                    if let Some(old_bytes) = read_pre_tx_bytes(&tbl, rid).await? {
                         let old_rec = InnerValue::from_bytes(&old_bytes).map_err(|e| {
                             TxError::Storage(DbError::Codec(format!(
                                 "rederive_base_index: pre-tx record decode failed \

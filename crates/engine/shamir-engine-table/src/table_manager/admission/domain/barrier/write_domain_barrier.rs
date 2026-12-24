@@ -240,6 +240,7 @@ impl TableManager {
             write_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             verify_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             unique_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            row_commit_locks: Arc::default(),
             write_barrier_flags,
             // F-95 (#957) — fresh per-table admission mutex.
             ddl_admission: Arc::new(tokio::sync::Mutex::new(())),

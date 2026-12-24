@@ -288,6 +288,8 @@ impl TableManager {
                             tx.stage_vector(token, id, v);
                         }
                     }
+                    self.stage_vector_deletes_on_update(id, &old_view, &new_view, tx)
+                        .await;
 
                     (ops, 0_i64)
                 }
@@ -350,6 +352,8 @@ impl TableManager {
                     // empty staging stays in the write set and this tx loses the read-only commit fast path.
                     tx.ensure_table_staging(token, &self.name, self.table.data_store().clone());
                     self.stage_vectors(id, &new_tree, tx).await;
+                    self.stage_vector_deletes_on_update(id, &old_tree, &new_tree, tx)
+                        .await;
 
                     (ops, 0_i64)
                 }

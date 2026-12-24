@@ -6,7 +6,7 @@
 
 use crate::table_manager::TableManager;
 use futures::StreamExt;
-use shamir_engine_query::query::filter::eval::{compile_filter, FilterNode};
+use shamir_engine_query::query::filter::eval::compile_filter;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::{Filter, FilterValue};
 use shamir_engine_validator::validator::{TransformSpec, ValidatorFailure};
@@ -358,11 +358,11 @@ pub(super) fn intern_via_layered<'a>(
 impl TableManager {
     /// **Opt C (write-path index planning).** Try to satisfy `filter`
     /// via an index lookup the same way `read` does — same planner
-    /// (`try_plan_index_scan`), same residual-filter handling.
+    /// (`try_plan_index_scan`), same check of the whole filter.
     ///
     /// Returns:
     ///   - `Ok(Some(records))` — index plan applied, returns the
-    ///     matching records (already filtered by residual if any)
+    ///     matching records (each checked against the whole filter)
     ///   - `Ok(None)` — no index plan applies, caller must do a scan
     ///   - `Err(_)` — actual storage / planner error
     ///
@@ -374,7 +374,7 @@ impl TableManager {
         ctx: &FilterContext<'_>,
     ) -> DbResult<Option<Vec<(RecordId, InnerValue)>>> {
         let interner = self.interner().get().await?;
-        let Some((idx_name, lookup_sets, residual)) = self.try_plan_index_scan(filter, interner)
+        let Some((idx_name, lookup_sets, _residual)) = self.try_plan_index_scan(filter, interner)
         else {
             return Ok(None);
         };
@@ -397,10 +397,9 @@ impl TableManager {
             }
         }
 
-        // Compile the residual filter once (if any) so we evaluate it
-        // per-record without re-compilation.
-        let residual_cb: Option<FilterNode> =
-            residual.as_ref().map(|f| compile_filter(f, interner));
+        // The whole filter, not only what the index leaves open: the rows are
+        // read after the lookup and are about to be changed or deleted.
+        let callback = compile_filter(filter, interner);
 
         // NOTE (audit 3c-C2): stale index entries (id present in index but
         // absent from data_store) are silently skipped via `let … else {
@@ -416,11 +415,7 @@ impl TableManager {
         let records = self.get_many(&id_vec).await?;
         for (id, record_opt) in id_vec.into_iter().zip(records) {
             let Some(record) = record_opt else { continue };
-            let matches = match &residual_cb {
-                Some(cb) => cb.matches(&record, ctx),
-                None => true,
-            };
-            if matches {
+            if callback.matches(&record, ctx) {
                 result.push((id, record));
             }
         }
@@ -458,13 +453,17 @@ impl TableManager {
                     .lookup_planned(idx_name, std::slice::from_ref(value))
                     .await?
                 {
-                    if let Some(&id) = ids.iter().next() {
-                        let inner = self.get(id).await?;
-                        return Ok(Some((id, inner)));
-                    }
                     // Index says: no record with this key → don't scan,
                     // INSERT path.
-                    return Ok(None);
+                    if ids.is_empty() {
+                        return Ok(None);
+                    }
+                    for (&id, record) in ids.iter().zip(self.get_many(&ids).await?) {
+                        if let Some(record) = record.filter(|r| holds_key(r, path, value)) {
+                            return Ok(Some((id, record)));
+                        }
+                    }
+                    // Every row found has changed since: the scan decides.
                 }
             }
         }

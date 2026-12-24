@@ -31,7 +31,9 @@ use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
-use crate::byte_budget::{run_with_guard_slot, take_stashed_guard, ByteBudget, ByteBudgetGuard};
+use crate::byte_budget::{
+    run_with_guard_slot, take_stashed_guard, ByteBudget, ByteBudgetGuard, RESPONSE_BUDGET_WAIT,
+};
 use crate::db_handler::config::QueryLimitsCap;
 use crate::db_handler::execute::ExecuteCtx;
 use crate::db_handler::handler::ShamirDbHandler;
@@ -269,6 +271,40 @@ async fn upfront_reserve_blocks_second_execution_before_it_completes() {
         .expect("dispatch task must not panic");
     assert!(matches!(resp2, DbResponse::Batch { .. }));
     drop(guard2);
+    assert_eq!(budget.used(), 0);
+}
+
+/// A budget nobody gives back refuses the request with `server_busy` instead of
+/// holding it for ever, and the next request runs once there is room.
+#[tokio::test]
+async fn a_budget_that_stays_full_refuses_the_request() {
+    const CAP: usize = 1024 * 1024;
+    let budget = ByteBudget::new(Some(CAP));
+    let query_limits = QueryLimitsCap {
+        max_result_size_bytes: CAP,
+        ..QueryLimitsCap::UNLIMITED
+    };
+    let handler = build_handler(3, budget.clone(), query_limits).await;
+    let held = budget.acquire(CAP).await;
+
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let (refused, guard) = execute_select_with_guard(&handler).await;
+    let waited = started.elapsed();
+    tokio::time::resume();
+
+    let DbResponse::Error { fault } = refused else {
+        panic!("a full budget must refuse, got {refused:?}");
+    };
+    assert_eq!(crate::db_handler::db_fault_label(&fault), "server_busy");
+    assert!(guard.is_none(), "a refused request holds nothing");
+    assert!(waited >= RESPONSE_BUDGET_WAIT, "refused after {waited:?}");
+    assert_eq!(budget.used(), CAP, "only the first holder is charged");
+
+    drop(held);
+    let (answered, guard) = execute_select_with_guard(&handler).await;
+    assert!(matches!(answered, DbResponse::Batch { .. }));
+    drop(guard);
     assert_eq!(budget.used(), 0);
 }
 

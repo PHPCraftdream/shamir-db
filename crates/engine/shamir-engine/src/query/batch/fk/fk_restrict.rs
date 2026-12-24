@@ -357,14 +357,20 @@ fn extract_ref_field_value(
             .map_err(|error| shamir_storage::error::DbError::Codec(error.to_string()))?;
         return Ok(view
             .materialize_at(path)
-            .and_then(|leaf| inner_value_scalar_to_qv(&leaf)));
+            .and_then(|leaf| referenced_key(&leaf)));
     }
     let tree = InnerValue::from_bytes(bytes.clone()).map_err(|e| {
         shamir_storage::error::DbError::Codec(format!("fk_restrict: parent row decode failed: {e}"))
     })?;
     Ok(tree
         .materialize_at(path)
-        .and_then(|leaf| inner_value_scalar_to_qv(&leaf)))
+        .and_then(|leaf| referenced_key(&leaf)))
+}
+
+/// The key children may reference in a parent row. A null references nothing,
+/// so no child belongs to the row by it.
+fn referenced_key(leaf: &InnerValue) -> Option<QueryValue> {
+    inner_value_scalar_to_qv(leaf).filter(|key| !matches!(key, QueryValue::Null))
 }
 
 /// Convert a materialized `InnerValue` scalar leaf (including `Big`/`Dec`,
