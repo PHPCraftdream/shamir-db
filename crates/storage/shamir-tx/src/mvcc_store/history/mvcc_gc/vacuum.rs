@@ -588,7 +588,7 @@ impl MvccStore {
                     && version <= self.gate.durable_watermark()
                     && !self.gate.snapshots_opening()
                     && anchors.get(orig).is_some_and(|(_, others)| !others)
-                    && matches!(self.current_version(orig), 0 | v if v == version);
+                    && [0, version].contains(&self.current_version(orig));
                 if !dead
                     && (version >= min_alive
                         || anchors.get(orig).is_some_and(|(v, _)| *v == version)
