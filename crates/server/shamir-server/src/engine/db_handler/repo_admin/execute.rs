@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::boot::config::diagnostics::logical::export_online::ServiceError;
-use crate::byte_budget::RESPONSE_BUDGET_WAIT;
+use crate::byte_budget::{RESPONSE_BUDGET_WAIT, RESULT_BUDGET_FLOOR};
 use crate::tables_registry::TablesRegistry;
 
 use super::activity::server_busy_response;
@@ -378,6 +378,8 @@ impl ShamirDbHandler {
             .max_result_size
             .min(self.query_limits.max_result_size_bytes);
         let mut budget_guard = None;
+        // What the running batch holds beyond its first reservation.
+        let mut budget_growth = None;
         // Fixed error headroom is reserved together with the ordinary caller
         // reservation before DB execution. It is a hard serialized-byte bound,
         // not permission to grow a live guard after execution.
@@ -431,13 +433,38 @@ impl ShamirDbHandler {
                 && single_reset_shapes.is_none()
                 && self.byte_budget.cap().is_some();
             if needs_budget {
-                let reservation = self
-                    .byte_budget
-                    .acquire_cancellable(reservation_bytes, &cancel);
+                // Reserve little and let the reply grow. A batch that reads
+                // and writes keeps the full reservation: it must not fail
+                // for the budget after its effects.
+                let writes = batch.queries.values().any(|entry| entry.op.is_write());
+                let full = !self.execution_policy().enforce_result_size
+                    || (writes
+                        && BatchTreeVisitor::new(&batch.queries)
+                            .any(|visit| matches!(visit.entry.op, BatchOp::Read(_))));
+                let upfront = if full {
+                    reservation_bytes
+                } else {
+                    reservation_bytes.min(RESULT_BUDGET_FLOOR)
+                };
+                let reservation = self.byte_budget.acquire_cancellable(upfront, &cancel);
                 budget_guard = match tokio::time::timeout(RESPONSE_BUDGET_WAIT, reservation).await {
                     Ok(guard) => guard,
                     Err(_) => return server_busy_response(),
                 };
+                if let Some(guard) = budget_guard.as_ref() {
+                    if upfront < reservation_bytes {
+                        budget_growth = self.byte_budget.growth(guard, reservation_bytes, !writes);
+                    }
+                }
+                if let Some(growth) = budget_growth.clone() {
+                    cancel.meter_results(move |produced| {
+                        growth.cover(
+                            usize::try_from(produced)
+                                .unwrap_or(usize::MAX)
+                                .saturating_add(FIXED_ERROR_ALLOWANCE),
+                        )
+                    });
+                }
             }
             if needs_budget && budget_guard.is_none() {
                 error_response(&BatchError::Cancelled)
@@ -687,6 +714,10 @@ impl ShamirDbHandler {
                 }
             }
         };
+
+        if let (Some(guard), Some(growth)) = (budget_guard.as_mut(), budget_growth.as_ref()) {
+            guard.absorb(growth);
+        }
 
         // Fixed cancellation error remains a fixed-limit exception, but its
         // bytes are covered by the pre-execution allowance above.

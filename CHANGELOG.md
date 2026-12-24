@@ -16,6 +16,16 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Commits, the response byte budget and idle repositories
+- Fixed: every commit stored two recovery markers under one lock of its
+  repository before it answered. They are now stored once per background pass.
+- Fixed: a batch reserved its whole `max_result_size` out of the shared byte
+  budget before it ran, so a few dozen batches shut out all others. A batch that
+  only reads, or only writes, now starts small and grows with its result. A read
+  whose result does not fit in the budget is answered `server_busy` at once.
+- Fixed: every idle repository woke 20 times a second; it now backs off to once
+  in 10 seconds.
+
 ### Indexes and limits do the work they promise
 - Fixed: dropping or repairing an `fts` or a functional index could remove the
   entries of a regular or a unique index of the same table.
