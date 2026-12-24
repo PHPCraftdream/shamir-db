@@ -379,11 +379,7 @@ impl TableManager {
         // planner produced (Eq → 1 set, In → N sets).
         let mut record_ids: BTreeSet<RecordId> = BTreeSet::new();
         for values in lookup_sets {
-            match self
-                .index_manager_ref()
-                .lookup_planned(idx_name, &values)
-                .await?
-            {
+            match self.lookup_equal(idx_name, &values).await? {
                 // `None`: the index is being dropped or rebuilt, or is no
                 // longer the planned one. Signal "no index plan" so the
                 // caller (`execute_update`/`execute_delete`) falls back to its

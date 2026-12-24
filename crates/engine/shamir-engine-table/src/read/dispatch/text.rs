@@ -16,6 +16,7 @@ use shamir_types::record_view::RecordView;
 use shamir_types::types::record_id::RecordId;
 
 use crate::read::dispatch::explain::contains_vector_similarity;
+use crate::read::execution::page_bound::page_bound;
 use crate::read::numeric_row::RowContract;
 use crate::table_manager::TableManager;
 
@@ -142,7 +143,7 @@ impl TableManager {
         }))
     }
 
-    /// Every row that can satisfy `filter`, when a regular index knows them.
+    /// Every row that can satisfy `filter`, when an equality index knows them.
     /// It may hold more rows: the caller still checks `filter`.
     async fn indexed_superset(
         &self,
@@ -155,11 +156,7 @@ impl TableManager {
         };
         let mut allowed = TFxSet::default();
         for values in &lookup_sets {
-            match self
-                .index_manager_ref()
-                .lookup_planned(index, values)
-                .await?
-            {
+            match self.lookup_equal(index, values).await? {
                 Some(ids) => allowed.extend(ids.iter().copied()),
                 // The index changed since the plan: a part is not a superset.
                 None => return Ok(None),
@@ -184,14 +181,14 @@ impl TableManager {
         };
         let residual = self.compile_row_filter_opt(found.residual.as_ref()).await?;
         let scanned = found.rids.len() as u64;
-        let raw = self.get_many_bytes(&found.rids).await?;
+        // The page and the filter's own cap both end the walk early.
+        let enough = match (page_bound(query), found.limit) {
+            (Some(page), Some(limit)) => Some(page.min(limit)),
+            (page, limit) => page.or(limit),
+        };
         let mut corrupt = Vec::new();
         let mut rows = Vec::new();
-        for (id, bytes) in found.rids.into_iter().zip(raw) {
-            if found.limit.is_some_and(|limit| rows.len() >= limit) {
-                break;
-            }
-            let Some(bytes) = bytes else { continue };
+        self.visit_rows(&found.rids, enough, |id, bytes| {
             let passes = match (&residual, RecordView::new(&bytes)) {
                 (Some(node), Ok(view)) => node.matches(&view, ctx),
                 (None, Ok(_)) => true,
@@ -206,7 +203,9 @@ impl TableManager {
             if passes {
                 rows.push((id, bytes));
             }
-        }
+            rows.len()
+        })
+        .await?;
         let tag = if found.ranked {
             "index2_ranked"
         } else {

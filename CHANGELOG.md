@@ -16,6 +16,23 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Indexes and limits do the work they promise
+- Fixed: a `unique` schema rule read the whole table on every insert although
+  its index had answered. A unique index on the field now serves the rule too,
+  and is enough to add it (and a `foreign_key`).
+- Fixed: `eq` and `in` ignored a unique or a sorted index, so reads, updates,
+  deletes, upserts and foreign key checks scanned the table. An upsert also uses
+  a composite index on its key.
+- Fixed: of two bounds on one field (`ts >= a and ts < b`) only one narrowed the
+  index.
+- Fixed: a `limit` was applied after every row found by an index had been read.
+- Fixed: a page served through an index without `countTotal` reported
+  `has_next: false` although more rows followed.
+- Fixed: every short read from disk cost one more empty trip, and a first read
+  of a row walked all its stored versions.
+- Fixed: subscription caches of a repository with a low commit version were
+  never cleaned once a busier repository had been served.
+
 ### One condition, one answer
 - Fixed: `ORDER BY` over a column holding values of different kinds could fail the
   request and ordered them by chance. Kinds now order as in a sorted index:

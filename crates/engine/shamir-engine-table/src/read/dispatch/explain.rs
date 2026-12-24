@@ -101,7 +101,7 @@ impl TableManager {
             {
                 return ExplainPlan {
                     plan_type: PlanType::IndexScan,
-                    index_used: Some(format!("idx_{}", idx_name.name_interned)),
+                    index_used: Some(format!("idx_{}", idx_name.name_interned())),
                     estimated_rows: None,
                 };
             }
@@ -297,7 +297,10 @@ pub(in crate::read) fn try_project_page_only(
         } else {
             None
         };
-        Some(PaginationInfo::compute(&query.pagination, total_for_info))
+        Some(
+            PaginationInfo::compute(&query.pagination, total_for_info)
+                .with_has_next(page_end < total_matches),
+        )
     };
 
     Ok(Some((paged, pagination)))
@@ -407,7 +410,10 @@ pub(in crate::read) fn try_project_page_only_bytes(
         } else {
             None
         };
-        Some(PaginationInfo::compute(&query.pagination, total_for_info))
+        Some(
+            PaginationInfo::compute(&query.pagination, total_for_info)
+                .with_has_next(page_end < total_matches),
+        )
     };
 
     Ok(Some((paged, pagination)))

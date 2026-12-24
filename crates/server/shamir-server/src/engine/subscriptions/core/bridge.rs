@@ -580,9 +580,9 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                     }
                     // Eviction is performance-only: slower subscribers rebuild misses
                     // from their own journal pages; cursors need not agree.
-                    if event.commit_version > 1 {
-                        cache_evict_up_to(event.commit_version - 1);
-                        deliver_cache_evict_up_to(event.commit_version - 1);
+                    if let Some(instance) = repo_instance.filter(|_| event.commit_version > 1) {
+                        cache_evict_up_to(instance, event.commit_version - 1);
+                        deliver_cache_evict_up_to(instance, event.commit_version - 1);
                     }
                     true
                 }

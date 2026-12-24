@@ -205,12 +205,11 @@ async fn indexed_candidates(
         let Some(key) = scalar_to_inner(probe.key) else {
             return Ok(None);
         };
-        let Some(index) = table.plan_single_field_index(&[field.id()]) else {
+        let Some(index) = table.plan_equality_index(&[field.id()]) else {
             return Ok(None);
         };
         let Some(ids) = table
-            .index_manager_ref()
-            .lookup_planned(index, std::slice::from_ref(&key))
+            .lookup_equal(index, std::slice::from_ref(&key))
             .await?
         else {
             return Ok(None);
