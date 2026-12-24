@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parents[5]
 NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 MACRO = re.compile(r'metrics::(counter|gauge|histogram)!\s*\(\s*"([A-Za-z_:][A-Za-z0-9_:]*)"')
 FUNC = set("rate irate increase histogram_quantile sum avg min max count by without ignoring on group_left group_right time label_values deriv clamp_min clamp_max topk bottomk offset and or unless vector scalar absent".split())
+# Written by Prometheus itself for every scrape target.
+SCRAPER_METRICS = {"up"}
 DEPENDENCY_EXPORTS = {n: "gauge" for n in ("process_cpu_seconds_total", "process_open_fds", "process_max_fds", "process_virtual_memory_bytes", "process_virtual_memory_max_bytes", "process_resident_memory_bytes", "process_start_time_seconds", "process_threads")}
 # Production's only online-backup source pins both optional fields to None.
 UNREACHABLE_RENDER = {"shamir_backup_pin_seconds": "backup snapshot pin_seconds is always None in production source", "shamir_backup_wal_segments_copied_total": "backup snapshot wal_segments_copied_total is always None in production source"}
@@ -116,7 +118,7 @@ def all_rules(root):
         if d: out[p]=d
     return out,errors
 def validate_expr(expr,known,samples,where):
-    return [f"unknown metric {n!r} in {where}" for n in sorted(expr_names(expr)) if n not in samples and n not in known]
+    return [f"unknown metric {n!r} in {where}" for n in sorted(expr_names(expr)) if n not in samples and n not in known and n not in SCRAPER_METRICS]
 def scan_dashboard(path,samples):
     errors=[]
     try: data=json.loads(path.read_text(encoding="utf-8"))
@@ -149,17 +151,17 @@ def scan(root: Path=ROOT):
             for r in group.get("rules",[]) if isinstance(group,dict) and isinstance(group.get("rules",[]),list) else []:
                 if not isinstance(r,dict): errors.append(f"invalid rule in {path}"); continue
                 rec="record" in r; backup=path.name=="shamir-backup.rules.yml"
-                allowed=( {"record","expr","labels"} if rec else ({"alert","expr","annotations"}|({"for"} if "for" in r else set()) if backup else {"alert","expr","for","labels","annotations"}) )
+                allowed=( {"record","expr","labels"} if rec else ({"alert","expr","labels","annotations"}|({"for"} if "for" in r else set()) if backup else {"alert","expr","for","labels","annotations"}) )
                 if set(r)!=allowed: errors.append(f"invalid rule keys in {path}: {sorted(r)}")
                 expr=r.get("expr")
                 if not isinstance(expr,str) or not expr.strip(): errors.append(f"empty expr in {path}")
                 else: errors+=validate_expr(expr,known,samples,str(path))
+                if not rec and (not isinstance(r.get("labels"),dict) or "severity" not in r["labels"]): errors.append(f"missing severity in {path}")
                 if backup and not rec:
                     if "for" in r and (not isinstance(r["for"],str) or not duration.fullmatch(r["for"])): errors.append(f"invalid for in {path}")
                     if not isinstance(r.get("annotations"),dict) or not r["annotations"]: errors.append(f"invalid annotations in {path}")
                 elif not backup and not rec:
                     if not isinstance(r.get("for"),str) or not duration.fullmatch(r["for"]): errors.append(f"invalid for in {path}")
-                    if not isinstance(r.get("labels"),dict) or "severity" not in r["labels"]: errors.append(f"missing severity in {path}")
                     if not isinstance(r.get("annotations"),dict) or not r["annotations"]: errors.append(f"invalid annotations in {path}")
     for p in sorted((root/"deploy/grafana").glob("*.json")): errors+=scan_dashboard(p,samples)
     return errors
