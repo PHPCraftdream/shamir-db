@@ -147,7 +147,7 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 
 4.6. **Защита от cache-timing attacks.** Mitigation = generic errors + generic latency.
 
-4.7. **Защита от physical access.** Cold-boot, evil maid. Mitigation = mlock + disable_core_dumps best-effort.
+4.7. **Защита от physical access.** Cold-boot, evil maid. Сервер от этого не защищает: дампы памяти отключает `LimitCORE=0` в `deploy/shamir-db.service`, шифрование диска и подкачки — задача оператора.
 
 4.8. **PQ resistance** для server identity. Ed25519 — Shor's. См. ROADMAP.
 
@@ -176,8 +176,7 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 4.12. **Lockout state warmup window.** Первые 60 секунд после restart применяется reduced rate limit (`/4`) пока in-memory state warmup'ится. Без этого distributed attacker мог бы получить burst attempts.
 
 4.13. **Single-process trusted server.** ShamirDB v1 = monolithic process с всеми secrets (`server_secret`, `lockout_secret`, `server_ed25519_priv`, `ticket_key`, `audit_chain_key`) в одной address space. **RCE в любой части = compromise всех secrets simultaneously**. Mitigations:
-- mlock на priv keys (best-effort)
-- disable_core_dumps (best-effort per OS)
+- `LimitCORE=0` в `deploy/shamir-db.service` (дампов памяти нет); `mlock` не используется
 - Минимизация attack surface (no FFI с untrusted libraries, no eval)
 - Run в отдельном UID/container с restricted privileges
 - v1.1+ ROADMAP: privilege separation (отдельный signer process для Ed25519 ops)

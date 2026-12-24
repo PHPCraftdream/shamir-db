@@ -668,21 +668,14 @@ User -> Role -> Permission -> Resource
 ```ts
 import { admin, Batch } from '@shamir/client';
 
-// Create role
-await Batch.create('mk-role')
-  .add('r', admin.createRole('analyst', [
-    admin.permission('allow', ['read'], admin.scopeDatabase('analytics')),
-  ]))
-  .execute(client, 'default');
-
 // Grant role to user
 await Batch.create('grant')
-  .add('g', admin.grantRole('analyst', 'alice'))
+  .add('g', admin.grantRole(client, 'analyst', 'alice'))
   .execute(client, 'default');
 
 // Revoke role from user
 await Batch.create('revoke')
-  .add('r', admin.revokeRole('analyst', 'alice'))
+  .add('r', admin.revokeRole(client, 'analyst', 'alice'))
   .execute(client, 'default');
 ```
 

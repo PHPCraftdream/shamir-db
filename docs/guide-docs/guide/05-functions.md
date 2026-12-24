@@ -172,7 +172,7 @@ Toolchain на сервере **не нужен** — WASM уже скомпил
 
 ```ts
 await Batch.create('replace-fn')
-  .add('fn', ddl.createFunction('my_fn', { wasm: '<new-base64>', replace: true }))
+  .add('fn', ddl.createFunction('my_fn', { wasm: '<new-base64>', replace: true, signer: client }))
   .execute(client, 'my_app');
 ```
 
@@ -708,14 +708,14 @@ await Batch.create('mk-val')
 
 ```ts
 await Batch.create('bind')
-  .add('b', ddl.bindValidator('check_age', 'users', ['Insert', 'Update'], 100, {
+  .add('b', ddl.bindValidator('check_age', 'users', ['insert', 'update'], 100, {
     db: 'mydb',
     repo: 'main',
   }))
   .execute(client, 'mydb');
 ```
 
-* `ops` — на какие операции реагировать: `Insert`, `Update`, `Delete`.
+* `ops` — на какие операции реагировать: `insert`, `update`, `upsert`, `delete`.
 * `priority` — порядок срабатывания (меньше = раньше). Валидатор с
   `stop: true` блокирует дальнейшие.
 
@@ -761,7 +761,7 @@ await Batch.create('unbind')
 
 ```ts
 await Batch.create('drop-val')
-  .add('d', ddl.dropValidator('check_age'))
+  .add('d', ddl.dropValidator('check_age', { signer: client }))
   .execute(client, 'mydb');
 ```
 

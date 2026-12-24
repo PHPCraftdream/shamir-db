@@ -84,6 +84,59 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: an error while an interrupted rename of a sorted index was finished could
   leave the index empty after the next start.
 
+### Login errors, shell error codes, checked examples
+- Fixed: the Rust client (and the Node binding through it) tries the next
+  address of a host name only while the TCP connect itself fails. After an
+  address answered, its error is returned, `ServerIdentityChanged` included,
+  and the password is not sent to a second address.
+- Changed: a login refused before the challenge (the server throttles logins)
+  is retryable: `is_retryable()` in Rust, `retryable` on `LoginRefusedError` in
+  TypeScript and Node. Their message no longer names fixed limits.
+- Breaking: the admin shell prints the server's own code where it printed
+  `server_error` (`unique_violation`, `tx_conflict`, `unknown_repo`, …), and
+  `login_refused`, `rate_limited` or `primary_login_required` where it said
+  `authentication_failed` for a refusal that is not about the password. A
+  connection lost behind a sent write is `connection_lost`. Exit codes are
+  unchanged.
+- Added: every shell error says whether a repeat makes sense: `retryable` in the
+  JSON record and in the text block. Rust: `fault_words` and
+  `fault_is_retryable`.
+- Fixed: the `HMAC required` errors of the TypeScript builders say what to pass.
+- Fixed: examples of the guide that did not type-check or could not run
+  (validator operations, `dropIndex` with `unique`, comparison of a `switchCase`
+  value, `listTables` of another database) and the procedure builder example.
+  CI now type-checks the guide pages and the examples in `examples/`.
+
+### A damaged vector index file is an error
+- Fixed: a damaged HNSW snapshot could end the server process, take memory for
+  a number it only declared, or be read past the end of a buffer. Such a
+  snapshot is refused and the index is rebuilt from the rows. A graph of
+  another dimension than its index is refused as well.
+- Fixed: on a processor with AVX2 and without FMA vector distances used
+  instructions the processor lacks.
+
+### Less room for a careless or hostile peer
+- Fixed: before the login a WebSocket peer may send 128 KiB in all. A message
+  was collected up to 16 MiB before its size was checked.
+- Fixed: an address with a line break is refused by `http_fetch`.
+- Fixed: compiled patterns of string functions take at most 256 MiB, and a full
+  cache takes new patterns. A pattern longer than 64 KiB or larger than 2 MiB
+  when compiled is `bad_regex`.
+- Fixed: peers refused by the rate limit fill the audit log no faster than one
+  record per minute, subnet and listener.
+- Added: the metric `shamir_audit_events_lost_total` counts audit events that
+  were not written.
+- Fixed: a new data directory is open to its owner only (Unix). An existing one
+  that other accounts can enter is named in the log. The systemd unit sets
+  `UMask=0077` and `LimitCORE=0`.
+- Fixed: TypeScript kept a field called `__proto__` as the prototype of the
+  row, so its members looked like fields of the row.
+- Fixed: Rust `FilterValue::from(QueryValue)` turned a value it could not convert
+  into `Null` in release builds. It panics now; use
+  `FilterValue::try_from_query_value` for values from outside.
+- Documented: how to check the signature of a release, the real lockout rule
+  and the 24 hours of a bootstrap token.
+
 ### Text search next to other conditions
 - Fixed: an `fts` condition joined with others by `and` ignored its index. The
   table was scanned, words were compared literally and nothing was ranked: with a

@@ -222,6 +222,11 @@ jobs:
           cargo check -p shamir-sdk --features query-builder --target wasm32-unknown-unknown --locked
           cargo clippy -p shamir-sdk --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p shamir-sdk --features query-builder --target wasm32-unknown-unknown --locked -- -D warnings
+          # Each example is its own workspace; it starts from the workspace lock.
+          for manifest in examples/*/Cargo.toml; do
+            cp Cargo.lock "${manifest%Cargo.toml}Cargo.lock"
+            CARGO_TARGET_DIR=target cargo check --manifest-path "$manifest" --target wasm32-unknown-unknown
+          done
       - name: cargo clippy (selected packages)
         if: needs.affected.outputs.run_check == 'true' || needs.affected.outputs.run_pipeline == 'true'
         env:
@@ -366,6 +371,11 @@ jobs:
           cargo check -p shamir-sdk --features query-builder --target wasm32-unknown-unknown --locked
           cargo clippy -p shamir-sdk --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p shamir-sdk --features query-builder --target wasm32-unknown-unknown --locked -- -D warnings
+          # Each example is its own workspace; it starts from the workspace lock.
+          for manifest in examples/*/Cargo.toml; do
+            cp Cargo.lock "${manifest%Cargo.toml}Cargo.lock"
+            CARGO_TARGET_DIR=target cargo check --manifest-path "$manifest" --target wasm32-unknown-unknown
+          done
       # The guest dictionary and the import seam exist with this feature only;
       # the lib test job builds the default features.
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0

@@ -662,6 +662,7 @@ Reconciliation группирует pending-квитанции по репози
 репозиторий, wire этого не различает — не мирите квитанцию через
 delete/recreate. После наблюдения открывайте НОВЫЙ снапшот.
 
+<!-- ts-declare batch: object -->
 ```ts
 const { receipts } = await client.executeWithReceipts('db', batch, { mode: 'bounded', timeout_ms: 0 });
 const pending = receipts.filter((r) => r.visibility.state === 'pending');
@@ -958,6 +959,7 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | Серия | Тип | Метки | Что измеряет | Норма | Отклонение и первая проверка |
 |---|---|---|---|---|---|
 | `auth_attempts_total{result}` | counter | `result=success\|bad_proof\|locked_out\|unknown_user\|rate_limited\|unsupported_version\|policy\|io_or_decode` | Результаты native-аутентификации | ошибки редки | Разбить по результату, проверить трафик и credentials |
+| `shamir_audit_events_lost_total` | counter | нет | События аудита, которые не записаны: хранилище отказало или запись отклонена. После отказа хранилища журнал не пишется до перезапуска, вход и работа продолжаются | прирост 0 | Проверить место на диске и ошибки `audit append`, затем перезапустить сервер |
 | `shamir_auth_pair_slots` | gauge | нет | Занятые слоты таблицы пар (пользователь, источник) счётчика блокировок | ниже лимита таблицы | Проверить поток неудачных входов и лимиты блокировки |
 | `shamir_auth_pair_accounting_dropped{reason}` | counter | `reason=pair_quota\|pair_table_full` | Учёт неудачных входов отброшен из-за квоты пары или переполнения таблицы | прирост 0 | Проверить источник перебора и размер таблицы блокировок |
 | `shamir_post_auth_rate_limit_rejected_total` | counter | нет | Отказы посессионного лимита после auth | прирост 0 | Проверить паттерны запросов сессии |
@@ -1461,7 +1463,8 @@ security: {
   запас равен одной секунде: при значении по умолчанию это 2 входа сразу и
   2 в секунду на всю подсеть (все клиенты за одним NAT).
 * Отказ молчаливый: соединение закрывается до первого кадра, клиент сообщает о
-  закрытии до challenge (оболочка — `connection_failed`); в аудите и в
+  закрытии до challenge (оболочка — `login_refused`, повтор имеет смысл после
+  паузы); в аудите и в
   `auth_attempts_total` — `rate_limited`.
 * GC: idle buckets удаляются через 5 минут.
 * Persistence: `RateLimitSnapshotSink` — durable rehydration при restart.
@@ -2924,9 +2927,10 @@ handles), при этом появившаяся между попытками �
 serde_json):
 
 ```ts
-const repos = ddl.listRepos('app2');           // после --as-db
-const tables = ddl.listTables('app2', 'archive');
-const described = ddl.describeRepo('app2.archive');
+const app2 = client.db('app2');                // после --as-db
+const repos = await app2.run(ddl.listRepos());
+const tables = await app2.run(ddl.listTables({ repo: 'archive' }));
+const described = await app2.run(ddl.describeRepo('archive'));
 ```
 
 ### Online export job: экспорт на живом сервере
@@ -4379,9 +4383,9 @@ shamir-server shell --profile prod --secret-prompt -- validator bind guard main 
 | 0 | Команда выполнена, либо выведена справка, либо REPL завершён обычным `exit`/`quit`/EOF. Сам по себе код 0 не доказывает, что результат записан: справка игнорирует ошибки записи в stderr, а REPL может завершиться без результата. |
 | 1 | Локальная ошибка использования, включая `invalid_record_id`, `export_session_only`, `invalid_document`, `document_required`, `interactive_only`, `transaction_state`. |
 | 2 | Ошибка соединения/транспорта. |
-| 3 | Ошибка аутентификации. |
+| 3 | Ошибка аутентификации, в том числе `login_refused` (сервер закрыл вход без объяснения: предел частоты, блокировка, предел сессий) и `primary_login_required`. |
 | 4 | Отказ прав. Оболочка печатает `permission_denied` (в него сворачиваются проводные `access_denied` — в том числе отказ смены регистрации `data get`, — и `export_scope_denied`). |
-| 5 | Типизированная ошибка сервера или операции; в том числе `unknown_table`, `not_found`, `server_error`, `tree_too_large`. Неизвестные оболочке серверные коды сворачиваются в `server_error`. |
+| 5 | Типизированная ошибка сервера или операции; в том числе `unknown_table`, `not_found`, `server_error`, `tree_too_large`. Код проводной таблицы печатается как есть; прочие строки — `server_error`. |
 | 6 | Отказ политики оболочки или неподдерживаемая комбинация: неподтверждённая команда, root-мутация, `not_supported` (неверный MODE — это выход 1). Код 6 **не доказывает**, что запрос не был отправлен: сервер может ответить `not_supported` на отправленный запрос. |
 | 7 | Таймаут с неизвестным исходом (`timeout_outcome_unknown` / `head_wall_time`): неизвестно даже, был ли запрос отправен; повтор автоматически небезопасен. |
 | 130 | Прерывание. |
@@ -4413,6 +4417,12 @@ shamir-server shell --profile prod --secret-prompt -- validator bind guard main 
 | Проекция записи глубже 32 уровней (отказ после получения ответа) | `projection_limit` | 5 |
 | Таймаут с неизвестным исходом / `data head` deadline | `timeout_outcome_unknown` / `head_wall_time` | 7 |
 
+**Повторять ли команду.** Каждая запись об ошибке несёт `retryable` (в JSON —
+булево поле, в таблице на stderr — строка `retryable  yes|no`). Для проводных
+кодов ответ берётся из таблицы SDK (`is_retryable`). `true` также у
+`connection_failed` (ничего не отправлено) и `rate_limited`; `false` везде, где
+исход записи неизвестен.
+
 **Проводной код → код оболочки** (код выхода — по коду оболочки, см. первую таблицу):
 
 | Проводной код | Код оболочки | Выход |
@@ -4420,7 +4430,6 @@ shamir-server shell --profile prod --secret-prompt -- validator bind guard main 
 | `not_found` | `not_found` | 5 |
 | `unknown_table` | `unknown_table` | 5 |
 | `unknown_db` | `unknown_db` | 5 |
-| `unknown_repo` | **`server_error`** (в списке типизаций нет) | 5 |
 | `resync_required` | `resync_required` | 5 |
 | `result_too_large` | `result_too_large` (кроме `projection_limit` — это локальный код выше) | 5 |
 | `permission_denied`, `access_denied`, `export_scope_denied` | `permission_denied` | 4 |
@@ -4428,14 +4437,14 @@ shamir-server shell --profile prod --secret-prompt -- validator bind guard main 
 | `read_only_replica` | `read_only_replica` | 5 |
 | `nesting_too_deep` (вложенность сверх предела сервера; команду нужно упростить) | `nesting_too_deep` | 5 |
 | `cancelled` (целевой запрос был отменён другим оператором — не путать с успешным ответом отмены `data.outcome: cancelled`) | `cancelled` | 5 |
-| `session_expired`, `session_invalidated` | `authentication_failed` | 3 |
+| `session_expired`, `session_invalidated` | `primary_login_required` | 3 |
+| `rate_limited` | `rate_limited` | 5 |
 | `not_supported`, `unsupported_operation` (в том числе ненастроенный экспорт, `online_export_unsupported` и выключенная миграция движка: по проводу они приходят этим кодом) | `unsupported` | **6** |
 | `backup_already_running`, `backup_invalid_destination`, `backup_unavailable`, `backup_io_error`, `online_backup_follower_read_only`, `schema_migration_follower_read_only`, `online_export_already_running` → `online_export_already_running`, `online_export_unavailable`, `online_export_not_found` | те же | 5 |
 | `schema_migration_in_progress`, `_in_doubt`, `_checksum_mismatch`, `_gap`, `_predecessor_mismatch`, `_durability_unavailable`, `_postcondition_failed`, `_identity_mismatch`, `_operation_deferred` | те же | 5 |
-| `invalid_request` (например, имя `db`/`repo`/`table` не 1..=255 байт у `data get`) | **`server_error`** | 5 |
-| `online_export_invalid_scope`, `online_export_scope_unavailable`, `online_export_invalid_form`, `internal_error` | `server_error` (сопоставлены явно) | 5 |
-| `server_busy` | **`server_error`** | 5 |
-| Любой прочий проводной код | **`server_error`** (список типизаций закрытый) | 5 |
+| `online_export_invalid_scope`, `online_export_invalid_form`, `internal_error` | `server_error` (сопоставлены явно) | 5 |
+| Любой прочий код таблицы проводных кодов (`unique_violation`, `tx_conflict`, `server_busy`, `unknown_repo`, `invalid_request` и др.) | тот же код с локальным текстом SDK | 5 |
+| Строка, которой в таблице нет | `server_error` | 5 |
 
 **Сводка по выходам.** Выход 4 — `permission_denied` (ACL-отказы); выход 3 — отказ аутентификации, включая истёкшую/отозванную сессию; выход 6 — политика оболочки и `unsupported`; выход 7 — таймаут с неизвестным исходом; выход 5 — все остальные типизированные и схлопнутые отказы; выход 1 — локальные ошибки использования (`usage`, `invalid_record_id`, `invalid_mode`, `export_session_only`).
 

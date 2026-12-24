@@ -95,7 +95,7 @@ Running alongside the main current:
   run a KDF, and it does not touch the gate or its metrics.
 - **RateLimit / Backoff / Lockout** — three layers of brute-force
   defence: per-subnet sliding window, per-`(subnet, user_hash)`
-  exponential backoff, durable lockout after 50 failures per hour.
+  exponential backoff, durable one-hour lockout after 50 failures without a five-minute pause.
 
 ---
 

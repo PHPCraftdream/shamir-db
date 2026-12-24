@@ -85,7 +85,8 @@ pub use client::{
 };
 pub mod visibility;
 pub use error::{
-    rendered_limit, ClientError, CloseCause, IdentityFailure, PendingRotation, ServerIdentityChange,
+    fault_words, rendered_limit, ClientError, CloseCause, IdentityFailure, PendingRotation,
+    ServerIdentityChange,
 };
 pub use interner_cache::{DictionaryCache, FieldMap, InternerCacheRegistry};
 // The path by name: build against `NameScopes`, get rows keyed by names.
@@ -94,7 +95,8 @@ pub use interner_cache::{
     NamedSubscription,
 };
 pub use receipts::{
-    extract_receipts, reconcile_receipts, AliasReceipt, ClientAction, LostOutcome, RepoObservation,
+    extract_receipts, fault_is_retryable, reconcile_receipts, AliasReceipt, ClientAction,
+    LostOutcome, RepoObservation,
 };
 pub use schema_migration::{
     ApplicationMigrationSet, MigrationError, MigrationStatus, PrefixCoverage, UnknownApply,

@@ -36,8 +36,13 @@ upstream fix yet.
 - `src/hnsw.rs`: `reverse_update_neighborhood_simple` snapshots the neighbour list under the read
   lock and releases it before taking any write lock, so no `neighbours` lock is ever acquired
   while another is held; regression test `reverse_update_never_holds_read_across_write`.
+- `src/hnswio.rs`: the reload path returns errors where upstream ended the process or
+  panicked on a damaged file. The declared dimension is compared with the bytes of every
+  record (upstream built a slice of the declared length over a shorter buffer), items are
+  copied unaligned, and a declared count or length no longer decides the size of an
+  allocation. The file format is unchanged.
 
 ## Dropping the vendor copy
 
 Remove `vendor/hnsw_rs`, the `[patch.crates-io]` entry and the `members` entry once an upstream
-release contains an equivalent fix and has passed the dependency cooldown (3 days); re-pin `HNSW_RS_VERSION`.
+release contains equivalent fixes and has passed the dependency cooldown (3 days); re-pin `HNSW_RS_VERSION`.

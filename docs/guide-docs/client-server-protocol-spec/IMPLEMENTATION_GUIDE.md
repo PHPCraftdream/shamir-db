@@ -150,7 +150,6 @@ data_dir = "./data"
 
 # Bootstrap token output — варианты, выбрать один
 bootstrap_token_output = "tty"          # tty | file:<path> | command:<cmd>
-bootstrap_token_ttl_ns = 3_600_000_000_000     # default 1 час (60·60·1e9 nanos), min 300s=3e11, max 24h=8.64e13
 
 # Argon2id defaults (must satisfy floor §3.7.2 AUTH)
 [kdf_defaults]
@@ -300,7 +299,7 @@ Audit-line (одна запись на строку, no inner whitespace в prod
 
 > **Состояние реализации:** набор ниже — целевой v1-минимум. На сегодня в durable HMAC-chained audit-лог (`AuditChainWriter`) wired **только категория Auth lifecycle** (единственный append call site — `crates/server/shamir-sync/src/sync/connection/handshake.rs`). Остальные категории (Bootstrap, Lockout, User management, Sessions, Resumption, Rotation, Revocation) durable-аудит пока не попадают — для них существует только эфемерный `log`/`tracing` и in-memory `AuditSink` (`InMemoryAuditSink`, используется в тестах). Мост `AuditSink` → `AuditChainWriter` и append call sites для этих категорий — planned improvement (P1); см. release-audit report 03 (capability-matrix row 1b).
 
-**Auth lifecycle:** `auth_success` (sampled), `auth_failed` (rate-limited 1/мин per (subnet, user)), `auth_aborted` (sampled).
+**Auth lifecycle:** `auth_success` (sampled), `auth_failed`, `rate_limited` (не чаще раза в минуту на подсеть и listener), `auth_aborted` (sampled).
 
 **Bootstrap:** `bootstrap_used`, `bootstrap_token_file_orphan_cleaned`.
 

@@ -295,7 +295,7 @@ that sees each write to a table before it is stored and can refuse it.
 | check only | `ddl.checkFunction({...})` | `function check --file …` |
 | drop, rename | `ddl.dropFunction('f', { signer: client })`, `ddl.renameFunction` | `function drop`, `function rename` |
 | create a validator | `ddl.createValidator('v', { wasm })` | `validator create v --file v.wasm` |
-| attach it | `ddl.bindValidator('v', 'orders', ['Insert', 'Update'], 100, { db: 'shop' })` | `validator bind v main orders --on insert,update` |
+| attach it | `ddl.bindValidator('v', 'orders', ['insert', 'update'], 100, { db: 'shop' })` | `validator bind v main orders --on insert,update` |
 
 ```ts
 await db.run(ddl.createFunction('vat', {
