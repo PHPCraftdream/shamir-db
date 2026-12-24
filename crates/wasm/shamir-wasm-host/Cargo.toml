@@ -41,7 +41,7 @@ scc = "3.8"
 # in the workspace `Cargo.lock`; pinned here as a direct dependency.
 wait-timeout = "0.2.1"
 # WAT-text -> binary conversion for `WasmFunction::from_wat`.
-wat = "=1.254.2"
+wat = "=1.264.0"
 # Owner-private directory create/verify. Windows disk tier (DEC-3 Q5-c) uses
 # it for `<data_dir>/cache/wasm`; the hidden lib re-export also serves the
 # server's online-export root validation on ALL platforms (the crate builds
