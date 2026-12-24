@@ -450,7 +450,7 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         } if matches!(
             source.downcast_ref::<ConnectError>(),
             Some(ConnectError::LoginRefused)
-        ) && !context.ends_with("after the proof") =>
+        ) && !context.starts_with("login refused after the proof") =>
         {
             ShellError::LoginRefused {
                 retryable: error.is_retryable(),

@@ -404,8 +404,9 @@ fn every_wire_code_is_printed_with_its_retry_answer() {
 /// A throttled login and an ended session are not a wrong password.
 #[test]
 fn refusals_that_are_not_about_the_password_say_so() {
+    // The client appends the cause to the context.
     let refused = |context: &str| ClientError::Handshake {
-        context: context.to_string(),
+        context: format!("{context}: {}", ConnectError::LoginRefused),
         source: Some(Box::new(ConnectError::LoginRefused)),
     };
     let early = request_error(refused("login refused before the challenge"));
