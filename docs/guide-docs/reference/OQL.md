@@ -312,6 +312,8 @@ await db.run(write.del('users', filter.eq('email', 'bob@example.com')));
 ```
 
 - **`update` without `where` changes every record.** A `del` always needs its filter.
+- Without a unique index on the key, two upserts of one new key at the same time
+  may add two records.
 - `update` and `upsert` set the fields they are given and keep the others. A nested
   object or a list is one value: the new one replaces the old one whole.
 - Every record gets an id, `_id`, that the server makes.
@@ -436,10 +438,12 @@ only the rollback (`tx_rollback_only`).
 
 | Isolation | Promise |
 |---|---|
-| `'snapshot'` (default) | all reads see one moment; the last writer wins |
+| `'snapshot'` (default) | all queries see one moment. `update`, `delete` and `upsert` pick rows by their newest values; if another transaction changes one of them before the commit, the last writer wins with its whole row |
 | `'serializable'` | also: a commit fails with `tx_conflict` if another transaction changed what this one read. Rows newly inserted into a scanned range are not noticed |
-| `'pessimistic'` | locks keep other writers out |
+| `'pessimistic'` | the rows it touches are locked for other pessimistic transactions; a commit fails with `tx_conflict` if another writer changed one it writes |
 
+- A single operation outside a transaction never undoes the change of another one:
+  the server repeats it when its row has changed meanwhile.
 - One transaction works in one repository.
 - DDL and function calls do not take part in a transaction.
 - On `tx_conflict` start again from the beginning.

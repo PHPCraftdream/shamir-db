@@ -25,7 +25,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
-use crate::query::batch::fk::fk_restrict::scalar_ref_matches_qv;
+use crate::query::batch::fk::scalar_ref_matches_qv;
 use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::tests::fk::actions::support::{bind_fk_validator, make_scope_for};
 use crate::query::batch::tests::fk::support::FkTestResolver;

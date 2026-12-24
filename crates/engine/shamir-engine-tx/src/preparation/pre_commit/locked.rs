@@ -6,6 +6,7 @@ use shamir_wal::WalEntryV2;
 use super::claims::{claim_write_set, PreCommit, REPO_INTERNER_SCOPE};
 use crate::tx::commit::core::RepoCore;
 use crate::tx::commit::{maybe_crash, wal_ops_from_tx, TxError};
+use crate::tx::preparation::parent_refs::check_parent_refs;
 
 /// Outcome of [`pre_commit_locked_validate`]: the assigned commit version,
 /// built WAL entry, and uwl_guards — ready for WAL begin (Phase 4).
@@ -152,6 +153,9 @@ pub(in crate::tx) async fn pre_commit_locked_validate(
     if tx.is_empty() {
         return Ok(None);
     }
+
+    // After the empty check: only a transaction that writes needs its parents.
+    check_parent_refs(tx, repo).await?;
 
     // SSI fix S2 — CLAIM the write-set (Serializable only), AFTER read-validate
     // and BEFORE version assign + Phase 4 WAL. A loser aborts here with
@@ -333,6 +337,9 @@ pub(in crate::tx) async fn pre_commit_locked(
     if tx.is_empty() {
         return Ok(None);
     }
+
+    // After the empty check: only a transaction that writes needs its parents.
+    check_parent_refs(tx, repo).await?;
 
     // SSI fix S2 — CLAIM the write-set (Serializable only), AFTER read-validate
     // and BEFORE version assign + Phase 4 WAL. A loser aborts here with

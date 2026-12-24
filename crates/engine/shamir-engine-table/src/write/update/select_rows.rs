@@ -87,6 +87,12 @@ impl TableManager {
                 |_id, bytes| matches(bytes),
             ));
         }
-        Ok(rows)
+        // The command of a serializable transaction reads as a query does. A
+        // single operation has the check of its rows instead.
+        if !tx.implicit {
+            self.record_filter_reads(filter, ctx, tx);
+            self.record_row_reads(&rows, tx);
+        }
+        self.with_newest_rows(rows, matches, tx).await
     }
 }

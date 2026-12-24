@@ -6,15 +6,15 @@ use shamir_query_types::read::{OpSlot, RefStep};
 use shamir_types::access::{trace_access, Action};
 use shamir_types::core::own_frame::on_heap;
 
-use super::runner::{DataArm, QueryRunner};
+use super::super::runner::{DataArm, QueryRunner};
 
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
-use super::helpers::{
+use super::super::helpers::{
     effective_max_iterations, is_typed_refusal, transactional_body_outcome_error,
 };
-use super::nested::run_nested_body_in_outer_tx;
+use super::super::nested::run_nested_body_in_outer_tx;
 use crate::query::batch::batch_execute::{
     execute_batch_impl, execute_planned_batch_impl, plan_and_validate_batch,
 };
@@ -28,7 +28,7 @@ use crate::query::filter::{
 use crate::query::read::QueryResult;
 
 impl<'a> QueryRunner<'a> {
-    pub(super) async fn run_sub_batch_arm(
+    pub(in crate::query::batch::runner::query_runner) async fn run_sub_batch_arm(
         &mut self,
         alias: &str,
         entry: &QueryEntry,
@@ -192,7 +192,7 @@ impl<'a> QueryRunner<'a> {
         })
     }
 
-    pub(super) async fn run_for_each_arm(
+    pub(in crate::query::batch::runner::query_runner) async fn run_for_each_arm(
         &mut self,
         alias: &str,
         entry: &QueryEntry,
@@ -509,7 +509,7 @@ impl<'a> QueryRunner<'a> {
         unreachable!("op was matched as ForEach above");
     }
 
-    pub(super) async fn run_read_arm(
+    pub(in crate::query::batch::runner::query_runner) async fn run_read_arm(
         &mut self,
         arm: DataArm<'_>,
     ) -> Result<QueryResult, BatchError> {

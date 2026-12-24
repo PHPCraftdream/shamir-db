@@ -277,6 +277,10 @@ parent changes:
 | `set_null` | empty the field of the children | the same |
 | `no_action` | do nothing | do nothing. Default for `onUpdate` |
 
+An upsert that changes the key is an update. If other tables refer to the children,
+the rules go on from table to table; one `restrict` on the way refuses the whole
+command.
+
 ```ts
 await db.run(ddl.createIndex('users_email', 'users', [['email']], { unique: true }));
 await db.run(ddl.addSchemaRule('orders',

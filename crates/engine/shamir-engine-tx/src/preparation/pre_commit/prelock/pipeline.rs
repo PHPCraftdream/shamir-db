@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::changed_rows::ChangedRows;
 use super::interner;
-use super::row_locks::lock_staged_rows;
+use super::row_locks::{lock_staged_rows, refuse_changed_rows};
 use super::unique_revalidation::revalidate_unique_under_uwl_guards;
 use crate::tx::commit::core::RepoCore;
 use crate::tx::commit::TxError;
@@ -263,7 +263,7 @@ pub(in crate::tx) async fn pre_commit_prelock(
         }
     }
 
-    // Phase 2.52: the rows of the other indexed tables. Held with the table
+    // Phase 2.52: the rows of the other tables. Held with the table
     // locks until Phase 5c has written the index entries.
     let row_guards = lock_staged_rows(
         tx,
@@ -273,6 +273,7 @@ pub(in crate::tx) async fn pre_commit_prelock(
     )
     .await?;
     uwl_guards.extend(row_guards);
+    refuse_changed_rows(tx, repo).await?;
 
     // Phase 2.55 (#2196 leak fix): SECOND partial overlay merge, now that
     // Phase 2.5 holds every touched table's `unique_write_lock` / writer-

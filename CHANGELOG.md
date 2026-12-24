@@ -31,6 +31,41 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   it. `text/levenshtein` and `text/jaro_winkler` refuse texts whose lengths
   multiply to more than 16,777,216.
 
+### Upsert and foreign keys
+- Fixed: an `upsert` that gave a parent row another key ignored `onUpdate`; the
+  children kept the old one. It now follows the rule as `UPDATE` does.
+- Fixed: an `upsert` inside a transaction did not see what the transaction had
+  changed: a new key given twice made two rows, a row whose key had moved was
+  found by the old key, and a deleted row was reported as missing.
+- Fixed: a child inserted by a transaction could be committed after its parent row
+  had been deleted or had got another key. The commit is refused with
+  `tx_conflict`; a single insert is repeated by the server and then judged anew.
+- Fixed: `onUpdate` reached the children only. Tables that refer to the changed
+  field of a child follow now, to any depth.
+- Fixed: `onDelete: restrict` held for the deleted row only. A row deleted by a
+  cascade is protected too: the whole command is refused.
+- Fixed: with an index on the foreign key a parent could not be deleted after its
+  children in one transaction.
+- Fixed: `cascade` and `set_null` passed over a child row that cannot be decoded.
+  Every rule refuses the command now, as `restrict` did.
+- Deleting or updating a few rows of a parent table finds them by an index; the
+  foreign-key rules read the whole table before.
+- Breaking: an `upsert` with an empty key is refused; it changed an arbitrary row.
+
+### Two writers of one row
+- Fixed (data loss): of two single `update` or `upsert` operations on one row at
+  about the same time one was undone, although they set different fields, and an
+  update could bring a deleted row back. The server notices that the row has
+  changed and repeats the operation, up to ten times; then it answers
+  `tx_conflict`.
+- Fixed (data loss): an `UPDATE` in a `pessimistic` transaction that had waited for
+  another one wrote the row as it was before the wait.
+- Changed: a `pessimistic` commit is refused with `tx_conflict` when a writer that
+  takes no locks has changed one of its rows.
+- Fixed: `serializable` did not count what `UPDATE`, `DELETE` and `upsert` read:
+  two transactions could swap values that one after the other would have made
+  equal. One of them gets `tx_conflict`.
+
 ### Writes that changed the wrong rows or fields
 - Fixed (data loss): an `upsert` of an existing row reset every field that has a
   schema `default` and was not given. A default now fills a field on insert only.

@@ -9,6 +9,7 @@ use scc::hash_map::Entry;
 use shamir_collections::{TFxMap, TFxSet, THasher};
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::QueryValue;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -373,6 +374,18 @@ pub struct TxContext {
     /// commit path.
     pub ri_barrier_tokens: scc::HashSet<u64, THasher>,
 
+    /// Parent rows the foreign-key checks of this tx relied on: table token,
+    /// row, referred field -> the key the row held. The commit refuses with a
+    /// conflict when such a row has lost its key meanwhile. See
+    /// `record_parent_ref`.
+    pub parent_refs: scc::HashMap<(u64, RecordId, u64), QueryValue, THasher>,
+
+    /// The commit is refused when a staged row was written after this tx read
+    /// it. See `guard_rows`.
+    rows_guarded: AtomicBool,
+    /// Rows read in a version above the snapshot, with that version.
+    newer_rows: scc::HashMap<(u64, RecordId), u64, THasher>,
+
     /// Commit visibility / ack policy. Default `Synchronous` (no behaviour
     /// change). When set to `AsyncIndex`, the engine's `commit_tx` returns
     /// to the caller right after WAL durability + data apply + publish; the
@@ -503,6 +516,9 @@ impl TxContext {
             predicate_set: crate::predicate_set::PredicateSet::new(),
             footprint_tokens: TFxSet::default(),
             ri_barrier_tokens: scc::HashSet::with_hasher(THasher::default()),
+            parent_refs: scc::HashMap::with_hasher(THasher::default()),
+            rows_guarded: AtomicBool::new(false),
+            newer_rows: scc::HashMap::with_hasher(THasher::default()),
             visibility: CommitVisibility::default(),
             async_prefix_failed: false,
             actor: Actor::System,
