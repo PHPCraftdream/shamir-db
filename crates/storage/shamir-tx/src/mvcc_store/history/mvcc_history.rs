@@ -12,6 +12,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use super::super::store::TS_TAG;
 use super::super::{ts_key, MvccStore, RecordCell};
+use super::mvcc_gc::{commit_time_value, decode_commit_time};
 use super::version_entry::{StreamingGroupByState, VersionEntry};
 use crate::version_codec::{decode_version_key, encode_version_key};
 
@@ -122,14 +123,9 @@ impl MvccStore {
                     continue;
                 }
                 // Decode the recorded commit ts (little-endian u64, 8 bytes).
-                if val.len() != 8 {
+                let Some(recorded_ts) = decode_commit_time(&val) else {
                     continue;
-                }
-                let ts_bytes: [u8; 8] = match val.as_ref().try_into() {
-                    Ok(b) => b,
-                    Err(_) => continue,
                 };
-                let recorded_ts = u64::from_le_bytes(ts_bytes);
                 if recorded_ts > ts_millis {
                     continue;
                 }
@@ -235,10 +231,7 @@ impl MvccStore {
             match self.history.get_many(keys).await {
                 Ok(values) => {
                     for (&i, value) in chunk.iter().zip(values) {
-                        stamps[i] = value.and_then(|value| {
-                            let bytes: [u8; 8] = value.as_ref().try_into().ok()?;
-                            Some(u64::from_le_bytes(bytes))
-                        });
+                        stamps[i] = value.and_then(|value| decode_commit_time(&value));
                     }
                 }
                 Err(error) => {
@@ -391,7 +384,7 @@ impl MvccStore {
                 .get_sync(&v)
                 .map(|e| *e.get())
                 .unwrap_or_else(|| self.now_millis());
-            let ts_val = Bytes::from(ts_ms.to_le_bytes().to_vec());
+            let ts_val = commit_time_value(ts_ms, ops);
             ts_entries.push((v, ts_ms));
 
             // Data ops: version-key entries.
@@ -547,7 +540,7 @@ impl MvccStore {
             .get_sync(&commit_version)
             .map(|e| *e.get())
             .unwrap_or_else(|| self.now_millis());
-        let ts_val = Bytes::from(ts_ms.to_le_bytes().to_vec());
+        let ts_val = commit_time_value(ts_ms, ops);
 
         // HIGH-3: batch the physical writes through `Store::transact`.
         // Per-op `set`/`remove` collapses to a single atomic write-tx on
@@ -899,23 +892,9 @@ impl MvccStore {
     /// malformed stamps from storage failures for reporting callers.
     pub(crate) async fn try_lookup_ts(&self, version: u64) -> DbResult<Option<u64>> {
         match self.history.get(ts_key(version).into()).await {
-            Ok(val) if val.len() == 8 => match <[u8; 8]>::try_from(val.as_ref()) {
-                Ok(bytes) => Ok(Some(u64::from_le_bytes(bytes))),
-                Err(_) => Ok(None),
-            },
-            Ok(_) | Err(DbError::NotFound(_)) => Ok(None),
+            Ok(val) => Ok(decode_commit_time(&val)),
+            Err(DbError::NotFound(_)) => Ok(None),
             Err(error) => Err(error),
-        }
-    }
-
-    /// Conservative timestamp lookup for GC: storage failures are unknown age.
-    pub(crate) async fn lookup_ts(&self, version: u64) -> Option<u64> {
-        match self.try_lookup_ts(version).await {
-            Ok(ts) => ts,
-            Err(error) => {
-                log::warn!("timestamp lookup failed for version {version}: {error}");
-                None
-            }
         }
     }
 }

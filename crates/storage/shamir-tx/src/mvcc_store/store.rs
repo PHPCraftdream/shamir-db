@@ -18,6 +18,7 @@ use shamir_storage::types::RecordKey;
 use shamir_storage::types::Store;
 use shamir_tunables::store_defaults::MAINT_SCAN_BATCH;
 
+use super::history::mvcc_gc::decode_commit_time;
 use super::key_lock::KeyLock as KeyLockInner;
 use super::RecordCell;
 use super::Retention;
@@ -157,6 +158,8 @@ pub struct MvccStore {
     /// Rows with an older version the retention may let go, and the time in
     /// millis from which to look at them.
     pub(crate) superseded: SccHashMap<RecordKey, u64, THasher>,
+    /// Taken only to count down a commit time several rows share.
+    pub(crate) shared_time_lock: tokio::sync::Mutex<()>,
 }
 
 impl MvccStore {
@@ -180,6 +183,7 @@ impl MvccStore {
             ts_index_ready: AtomicBool::new(false),
             drain_exclusive: tokio::sync::Mutex::new(()),
             superseded: SccHashMap::with_hasher(THasher::default()),
+            shared_time_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -360,14 +364,9 @@ impl MvccStore {
                 if phys_key.len() != 9 || phys_key[0] != TS_TAG {
                     continue;
                 }
-                if val.len() != 8 {
+                let Some(recorded_ts) = decode_commit_time(&val) else {
                     continue;
-                }
-                let ts_bytes: [u8; 8] = match val.as_ref().try_into() {
-                    Ok(b) => b,
-                    Err(_) => continue,
                 };
-                let recorded_ts = u64::from_le_bytes(ts_bytes);
                 let v_bytes: [u8; 8] = phys_key[1..9].try_into().expect("checked len==9");
                 let version = u64::from_be_bytes(v_bytes);
                 self.ts_index_insert(recorded_ts, version);

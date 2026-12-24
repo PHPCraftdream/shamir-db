@@ -432,7 +432,7 @@ async fn a_sweep_leaves_the_current_version_of_updated_and_deleted_rows() {
 
     mvcc.set_test_now(40_000);
     sweep(&mvcc).await;
-    assert_eq!(count_history_entries(&mvcc).await, 2);
+    assert_eq!(count_history_entries(&mvcc).await, 1, "`b` is forgotten");
     let current = mvcc.get_current_bytes(b"a").await.unwrap();
     assert_eq!(current, Some(Bytes::from("a3")));
     assert_eq!(mvcc.get_current_bytes(b"b").await.unwrap(), None);
@@ -476,7 +476,7 @@ async fn a_sweep_keeps_what_a_snapshot_reads_until_it_closes() {
     drop(snapshot);
     mvcc.set_test_now(80_000);
     sweep(&mvcc).await;
-    assert_eq!(count_history_entries(&mvcc).await, 1);
+    assert_eq!(count_history_entries(&mvcc).await, 0);
 }
 
 #[tokio::test]

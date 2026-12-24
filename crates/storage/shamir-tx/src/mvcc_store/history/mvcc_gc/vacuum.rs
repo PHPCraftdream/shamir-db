@@ -4,11 +4,11 @@ use bytes::{BufMut, Bytes, BytesMut};
 use futures::StreamExt;
 use shamir_collections::TFxMap;
 use shamir_storage::error::DbResult;
-use shamir_storage::types::{KvOp, RecordKey};
+use shamir_storage::types::RecordKey;
 use shamir_tunables::store_defaults::MAINT_SCAN_BATCH;
 
-use super::super::ts_key;
-use super::super::MvccStore;
+use super::super::super::{ts_key, MvccStore};
+use super::commit_time::{decode_commit_time, Doomed};
 use crate::version_codec::{decode_version_key, encode_version_key};
 
 /// How long an old version waits for its row to be looked at. A row written many
@@ -16,28 +16,6 @@ use crate::version_codec::{decode_version_key, encode_version_key};
 const SWEEP_DELAY_MS: u64 = 30_000;
 
 impl MvccStore {
-    async fn flush_history_reclaims(
-        &self,
-        removals: &mut Vec<KvOp>,
-        reclaimed: &mut Vec<(Vec<u8>, u64, Option<u64>)>,
-    ) -> DbResult<usize> {
-        if removals.is_empty() {
-            return Ok(0);
-        }
-        self.history.transact(std::mem::take(removals)).await?;
-        let reclaimed = std::mem::take(reclaimed);
-        let count = reclaimed.len();
-        for (orig, version, ts) in reclaimed {
-            if let Some(ts) = ts {
-                self.ts_index_remove(ts, version);
-            }
-            if version <= self.gate.durable_watermark() {
-                self.overlay.remove(&orig, version);
-            }
-        }
-        Ok(count)
-    }
-
     /// T1b.2 + T1c: per-key retention-aware eager vacuum. After a
     /// write/delete to `key`, reclaim that key's OLD history versions that
     /// BOTH the count cap AND the age cap agree to drop, subject to the
@@ -131,25 +109,12 @@ impl MvccStore {
             let prev_anchor = self.swap_vacuum_anchor(key, old_v);
             if let Some(deferred) = prev_anchor {
                 if deferred != old_v && deferred > 0 {
-                    // Audit 2.1: capture the commit ts BEFORE we remove the
-                    // ts_key, so the ts-index entry can be pruned in lockstep.
-                    let ts = self.lookup_ts(deferred).await;
-                    // RV-TX-088DE4B5: one batched transact instead of two
-                    // individual removals on the write hot path.
-                    self.history
-                        .transact(vec![
-                            KvOp::Remove(encode_version_key(key, deferred).into()),
-                            KvOp::Remove(ts_key(deferred).into()),
-                        ])
-                        .await?;
-                    if let Some(ts) = ts {
-                        self.ts_index_remove(ts, deferred);
-                    }
-                    // P1c: drop from overlay in lockstep.
-                    // D2 P1d-2b: gate on durable_watermark.
-                    if deferred <= self.gate.durable_watermark() {
-                        self.overlay.remove(key, deferred);
-                    }
+                    // RV-TX-088DE4B5: one batched transact on the write hot path.
+                    self.remove_versions(vec![Doomed {
+                        phys: encode_version_key(key, deferred),
+                        time: None,
+                    }])
+                    .await?;
                 }
             }
             return Ok(());
@@ -173,7 +138,7 @@ impl MvccStore {
             return Ok(());
         }
 
-        self.vacuum_scan(key, u64::MAX, true).await?;
+        self.vacuum_scan(key, u64::MAX).await?;
         Ok(())
     }
 
@@ -234,7 +199,11 @@ impl MvccStore {
             self.look_again(row, soon);
             return Ok(());
         }
-        match self.vacuum_scan(row.as_slice(), newest, false).await {
+        let looked = match self.vacuum_scan(row.as_slice(), newest).await {
+            Ok(None) => self.forget_deleted(row.as_slice(), newest).await,
+            other => other,
+        };
+        match looked {
             Ok(None) => Ok(()),
             Ok(Some(at)) => {
                 self.look_again(row, at.max(soon));
@@ -247,19 +216,77 @@ impl MvccStore {
         }
     }
 
+    /// Forget a deleted row: once nothing older is left, no snapshot predates
+    /// the removal and the age window has passed, its tombstone and cell go.
+    /// Returns when to look again, `None` when there is nothing to wait for.
+    async fn forget_deleted(&self, key: &[u8], newest: u64) -> DbResult<Option<u64>> {
+        let gone = self
+            .cells
+            .read_sync(key, |_, c| {
+                c.removed && c.version == newest && c.reserved_by == 0
+            })
+            .unwrap_or(false);
+        if !gone {
+            return Ok(None);
+        }
+        if newest > self.gate.min_alive() || self.gate.snapshots_opening() {
+            return Ok(Some(0));
+        }
+        let time = self.history.get(ts_key(newest).into()).await.ok();
+        if let Some(age) = self.retention().max_age_secs {
+            let Some(ts) = time.as_deref().and_then(decode_commit_time) else {
+                return Ok(None);
+            };
+            let until = ts.saturating_add(age.saturating_mul(1000));
+            if until >= self.now_millis() {
+                return Ok(Some(until.saturating_add(1)));
+            }
+        }
+        let tombstone = encode_version_key(key, newest);
+        let mut prefix = BytesMut::with_capacity(key.len() + 1);
+        prefix.extend_from_slice(key);
+        prefix.put_u8(crate::version_codec::VERSION_SEP);
+        let stream = self
+            .history
+            .scan_prefix_stream(prefix.freeze(), MAINT_SCAN_BATCH);
+        futures::pin_mut!(stream);
+        let mut found = false;
+        while let Some(batch) = stream.next().await {
+            for (phys, value) in batch? {
+                let Some((orig, version)) = decode_version_key(&phys) else {
+                    continue;
+                };
+                if orig != key {
+                    continue;
+                }
+                // Something older (or newer) is there: it stays.
+                if version != newest || !value.is_empty() {
+                    return Ok(None);
+                }
+                found = true;
+            }
+        }
+        if found {
+            self.remove_versions(vec![Doomed {
+                phys: tombstone,
+                time,
+            }])
+            .await?;
+        }
+        self.forget_cell(key, newest);
+        Ok(None)
+    }
+
+    /// Drop the cell of a removed row, unless a writer has moved on meanwhile.
+    fn forget_cell(&self, key: &[u8], removed_at: u64) {
+        self.cells
+            .remove_if_sync(key, |c| c.version == removed_at && c.reserved_by == 0);
+    }
+
     /// Reclaim the versions of `key` below `keep_from` that every cap drops.
     /// Returns the time in millis from which a version kept only for now can
     /// go, `None` when nothing is left to wait for.
-    ///
-    /// `forget_ts` removes the commit time with the version. The time belongs
-    /// to all rows of the commit: a caller that visits its rows one by one must
-    /// keep it, or the age cap never drops the others.
-    async fn vacuum_scan(
-        &self,
-        key: &[u8],
-        keep_from: u64,
-        forget_ts: bool,
-    ) -> DbResult<Option<u64>> {
+    async fn vacuum_scan(&self, key: &[u8], keep_from: u64) -> DbResult<Option<u64>> {
         let policy = self.retention();
         let snapshots_empty = self.gate.active_snapshots_empty();
         let mut look_again_at: Option<u64> = None;
@@ -345,10 +372,7 @@ impl MvccStore {
         //                                                       unknown ts → keep)
         //   AND version < min_alive                           (sacred snapshot floor)
         //   AND Some(version) != anchor                       (single anchor)
-        let mut removals: Vec<KvOp> = Vec::new();
-        // In-memory side effects, applied after the removal batch is
-        // attempted (best-effort — the transact result is discarded).
-        let mut reclaimed: Vec<(u64, Option<u64>)> = Vec::new();
+        let mut doomed: Vec<Doomed> = Vec::new();
         for (idx, (version, phys_key)) in entries.iter().enumerate() {
             // C1 SACRED: never reclaim the current version.
             if *version == cur_v || *version >= keep_from {
@@ -365,30 +389,21 @@ impl MvccStore {
                 }
             }
             // (age cap) newer than the cutoff (or unknown ts) → keep. The
-            // fetched ts is reused for the index prune below — one lookup
-            // per version (RV-TX-088DE4B5: no duplicated ts get).
-            let reclaimed_ts: Option<u64> = match age_cutoff_ms {
-                Some(cutoff) => match self.lookup_ts(*version).await {
-                    Some(t) if t < cutoff => Some(t),
+            // fetched time is reused by the removal (RV-TX-088DE4B5).
+            let mut time = None;
+            if let Some(cutoff) = age_cutoff_ms {
+                time = self.history.get(ts_key(*version).into()).await.ok();
+                match time.as_deref().and_then(decode_commit_time) {
+                    Some(t) if t < cutoff => {}
                     Some(t) => {
                         // Within the age window → keep.
                         wait_until(t.saturating_add(max_age_ms).saturating_add(1));
                         continue;
                     }
                     None => continue, // unknown ts → keep
-                },
-                // Count-only reclaim: sacred/anchor checks run BEFORE the
-                // lookup so kept versions cost no ts get.
-                None if *version >= min_alive || Some(*version) == anchor => {
-                    wait_until(0);
-                    continue;
                 }
-                None if !forget_ts => None,
-                None => self.lookup_ts(*version).await,
-            };
+            }
             // (sacred floor) pinned by a live snapshot → keep.
-            // (already applied in the count-only arm above; repeated for the
-            // age arm where the lookup had to happen first.)
             if *version >= min_alive {
                 wait_until(0);
                 continue;
@@ -398,34 +413,12 @@ impl MvccStore {
                 wait_until(0);
                 continue;
             }
-            // All caps agree + not protected → reclaim the version AND its ts.
-            // RV-TX-088DE4B5: batch data+ts removals into ONE transact
-            // (best-effort — a vacuum failure must not fail the write).
-            removals.push(KvOp::Remove(phys_key.clone().into()));
-            if forget_ts {
-                removals.push(KvOp::Remove(ts_key(*version).into()));
-            }
-            reclaimed.push((*version, reclaimed_ts.filter(|_| forget_ts)));
+            doomed.push(Doomed {
+                phys: phys_key.clone(),
+                time,
+            });
         }
-        if !removals.is_empty() {
-            self.history.transact(removals).await?;
-        }
-        for (version, reclaimed_ts) in reclaimed {
-            if let Some(ts) = reclaimed_ts {
-                self.ts_index_remove(ts, version);
-            }
-            // P1c: drop the same (key, version) from the overlay in lockstep so
-            // the overlay never serves a value that history just reclaimed.
-            // D2 P1d-2b: but NEVER drop a version the drainer has not yet made
-            // durable (`version > durable_watermark`) — post-cutover the
-            // overlay holds the ONLY copy of an undrained version, so removing
-            // it here would lose committed data. Such a version is also a
-            // superseded-history candidate that simply isn't in history yet;
-            // the real overlay-GC on durable_watermark advance is P1e.
-            if version <= self.gate.durable_watermark() {
-                self.overlay.remove(key, version);
-            }
-        }
+        self.remove_versions(doomed).await?;
 
         // L6: do not clear while completion-protected history may remain.
         // The flag is store-wide, so this key catching up is not sufficient:
@@ -490,8 +483,7 @@ impl MvccStore {
 
         // Bound removal operations to one scan batch. The version anchor map
         // is necessarily O(distinct keys); candidate versions are not retained.
-        let mut removals: Vec<KvOp> = Vec::with_capacity(MAINT_SCAN_BATCH * 2);
-        let mut reclaimed: Vec<(Vec<u8>, u64, Option<u64>)> = Vec::with_capacity(MAINT_SCAN_BATCH);
+        let mut doomed: Vec<Doomed> = Vec::with_capacity(MAINT_SCAN_BATCH);
         let mut deleted = 0usize;
         let stream = self.history.iter_stream(MAINT_SCAN_BATCH);
         futures::pin_mut!(stream);
@@ -506,21 +498,16 @@ impl MvccStore {
                 {
                     continue;
                 }
-                let ts = self.lookup_ts(version).await;
-                let original = orig.to_vec();
-                removals.push(KvOp::Remove(phys_key));
-                removals.push(KvOp::Remove(ts_key(version).into()));
-                reclaimed.push((original, version, ts));
-                if reclaimed.len() == MAINT_SCAN_BATCH {
-                    deleted += self
-                        .flush_history_reclaims(&mut removals, &mut reclaimed)
-                        .await?;
+                doomed.push(Doomed {
+                    phys: phys_key.into(),
+                    time: None,
+                });
+                if doomed.len() == MAINT_SCAN_BATCH {
+                    deleted += self.remove_versions(std::mem::take(&mut doomed)).await?;
                 }
             }
         }
-        deleted += self
-            .flush_history_reclaims(&mut removals, &mut reclaimed)
-            .await?;
+        deleted += self.remove_versions(doomed).await?;
 
         // Phase 3: prune the in-memory version cache.
         // gate's `min_alive()`, independent of the `min_version` history
@@ -541,7 +528,7 @@ impl MvccStore {
     /// SACRED MVCC invariants:
     ///
     /// 1. **ts predicate** — a version is reclaim-eligible ONLY if its
-    ///    commit ts is known (`lookup_ts`) AND `ts < cutoff_millis`.
+    ///    commit ts is known AND `ts < cutoff_millis`.
     ///    A version of UNKNOWN age is always KEPT (never purge what
     ///    you can't prove is old enough).
     /// 2. **snapshot floor** — a version `>= min_alive` (pinned by a
@@ -553,8 +540,9 @@ impl MvccStore {
     /// Current versions live in `history` (the single log), so an explicit
     /// `cur_v` guard prevents reclaiming them.
     ///
-    /// When a version is reclaimed, its `ts_key(version)` is removed in
-    /// lockstep so timestamps never outlive their versions. Returns the
+    /// A commit time goes with the last version that uses it. A deleted row of
+    /// which only the tombstone is left goes too.
+    /// Returns the
     /// number of history version entries deleted.
     pub async fn purge_below_ts(&self, cutoff_millis: u64) -> DbResult<usize> {
         // Phase 1: scan all history version entries, group by key.
@@ -565,56 +553,75 @@ impl MvccStore {
         let stream = self.history.iter_stream(MAINT_SCAN_BATCH);
         futures::pin_mut!(stream);
 
-        let mut anchors: TFxMap<Vec<u8>, u64> = TFxMap::default();
+        // Per key: the anchor (newest version below the floor) and whether the
+        // key has another entry.
+        let mut anchors: TFxMap<Vec<u8>, (u64, bool)> = TFxMap::default();
         while let Some(batch) = stream.next().await {
             for (phys_key, _value) in batch? {
                 if let Some((orig, version)) = decode_version_key(&phys_key) {
-                    if version < min_alive {
-                        anchors
-                            .entry(orig.to_vec())
-                            .and_modify(|v| *v = (*v).max(version))
-                            .or_insert(version);
-                    }
+                    anchors
+                        .entry(orig.to_vec())
+                        .and_modify(|(anchor, others)| {
+                            if version < min_alive {
+                                *anchor = (*anchor).max(version);
+                            }
+                            *others = true;
+                        })
+                        .or_insert((if version < min_alive { version } else { 0 }, false));
                 }
             }
         }
 
         let mut deleted = 0usize;
-        let mut removals: Vec<KvOp> = Vec::with_capacity(MAINT_SCAN_BATCH * 2);
-        let mut reclaimed: Vec<(Vec<u8>, u64, Option<u64>)> = Vec::with_capacity(MAINT_SCAN_BATCH);
+        let mut doomed: Vec<Doomed> = Vec::with_capacity(MAINT_SCAN_BATCH);
+        let mut forgotten: Vec<(Vec<u8>, u64)> = Vec::new();
         let stream = self.history.iter_stream(MAINT_SCAN_BATCH);
         futures::pin_mut!(stream);
         while let Some(batch) = stream.next().await {
-            for (phys_key, _value) in batch? {
+            for (phys_key, value) in batch? {
                 let Some((orig, version)) = decode_version_key(&phys_key) else {
                     continue;
                 };
-                if version >= min_alive
-                    || anchors.get(orig).is_some_and(|v| *v == version)
-                    || self.current_version(orig) == version
+                // A deleted row of which only the tombstone is left.
+                let dead = value.is_empty()
+                    && version <= min_alive
+                    && version <= self.gate.durable_watermark()
+                    && !self.gate.snapshots_opening()
+                    && anchors.get(orig).is_some_and(|(_, others)| !others)
+                    && matches!(self.current_version(orig), 0 | v if v == version);
+                if !dead
+                    && (version >= min_alive
+                        || anchors.get(orig).is_some_and(|(v, _)| *v == version)
+                        || self.current_version(orig) == version)
                 {
                     continue;
                 }
-                let Some(ts) = self.lookup_ts(version).await else {
+                let time = self.history.get(ts_key(version).into()).await.ok();
+                let Some(ts) = time.as_deref().and_then(decode_commit_time) else {
                     continue;
                 };
                 if ts >= cutoff_millis {
                     continue;
                 }
-                let original = orig.to_vec();
-                removals.push(KvOp::Remove(phys_key));
-                removals.push(KvOp::Remove(ts_key(version).into()));
-                reclaimed.push((original, version, Some(ts)));
-                if reclaimed.len() == MAINT_SCAN_BATCH {
-                    deleted += self
-                        .flush_history_reclaims(&mut removals, &mut reclaimed)
-                        .await?;
+                if dead {
+                    forgotten.push((orig.to_vec(), version));
+                }
+                doomed.push(Doomed {
+                    phys: phys_key.into(),
+                    time,
+                });
+                if doomed.len() == MAINT_SCAN_BATCH {
+                    deleted += self.remove_versions(std::mem::take(&mut doomed)).await?;
+                    for (row, at) in forgotten.drain(..) {
+                        self.forget_cell(&row, at);
+                    }
                 }
             }
         }
-        deleted += self
-            .flush_history_reclaims(&mut removals, &mut reclaimed)
-            .await?;
+        deleted += self.remove_versions(doomed).await?;
+        for (row, at) in forgotten {
+            self.forget_cell(&row, at);
+        }
 
         Ok(deleted)
     }

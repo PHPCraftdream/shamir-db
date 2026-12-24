@@ -86,6 +86,7 @@ pub(crate) fn decided_fault_code(code: &str) -> Option<WireFaultCode> {
         | "persist_failed"
         | "cascade_drop_failed"
         | "seed_upstream_unavailable"
+        | "seed_storage_failure"
         | "migration_start_error"
         | "migration_cutover_error"
         | "subscription_catalogue_invalid"
