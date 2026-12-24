@@ -92,6 +92,19 @@ const described = ddl.describeRepo('archive');
 
 Политика durability репозитория наследует серверные значения по умолчанию; sparse override задаётся при создании репозитория и изменяется через `ALTER REPO`. Rust DTO запроса всегда передаёт `wal_retention_max_bytes` десятичной строкой. TypeScript принимает положительные безопасные числа, `bigint` и канонические десятичные строки и нормализует значения выше `i64::MAX` в десятичный текст. В эффективном ответе значения до `i64::MAX` включительно передаются как native MessagePack integer и декодируются в TypeScript как `number` или `bigint` в зависимости от ширины wire integer; значения выше `i64::MAX` передаются строками. Неизвестные поля и значения отвергаются. Retention должен быть не меньше 2 × effective WAL segment size. `completed_reseed` — поддерживаемый режим репликационной отдачи (default по-прежнему `durable`; семантика и стоимость — в [Этаж 7](./07-operations.md)). На in-memory/hybrid WAL `wal_commit` игнорируется (не добавляет persistence); для репликации такие репозитории обслуживаются только с явным `completed_reseed`. Политика открытого репозитория применяется live через shared policy swap. `DESCRIBE REPO` показывает обе секции: эффективную `durability` и sparse `durability_override`; отсутствующий override в старой записи каталога читается как `None`. При старте persisted override имеет приоритет над серверным default.
 
+### Срок хранения журнала изменений
+
+Журнал changefeed (`__changelog__`) обрезается с начала: события старше 7 дней
+и самые старые сверх 1 ГиБ на репозиторий. Оба предела — поля того же
+override: `changelog_retention_max_age_secs` и `changelog_retention_max_bytes`.
+
+```ts
+const alter = ddl.alterRepo('archive', { changelog_retention_max_age_secs: 86400 });
+```
+
+Чтение с обрезанной версии возвращает `gap_at`; отставшей реплике нужен новый
+seed. Подробнее — [Этаж 8](./08-interconnect.md).
+
 ### Durability и replication lag
 
 `R` — **непрерывный префикс recoverability**, а не максимальная версия,

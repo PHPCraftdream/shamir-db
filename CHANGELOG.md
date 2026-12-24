@@ -16,6 +16,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Changefeed journal
+- Fixed (security): the changefeed journal was never cut, so the disk grew without
+  end and deleted data stayed readable. It now keeps 7 days and at most 1 GiB per
+  repository. New repository options
+  `durability.changelog_retention_max_age_secs` and
+  `durability.changelog_retention_max_bytes` in `CREATE REPO` / `ALTER REPO`.
+- Breaking: a read or pull from a version that was cut now reports `gap_at`; a
+  replica that far behind must be seeded again. Hello reports `journal_floor`.
+
 ### Requests that could exhaust the server
 - Fixed (security): writing a reply has a time limit, 30 s plus the time the reply
   takes at 128 KiB/s; then the connection is closed and its share of the response

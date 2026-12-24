@@ -8,7 +8,7 @@ use shamir_types::types::value::InnerValue;
 
 use crate::repo::{BoxRepo, RepoInstance};
 use crate::table::TableConfig;
-use crate::tx::drain::history_sweep::HistorySweep;
+use crate::tx::drain::sweep::history_sweep::HistorySweep;
 
 #[tokio::test]
 async fn versions_left_by_transactions_are_removed() {

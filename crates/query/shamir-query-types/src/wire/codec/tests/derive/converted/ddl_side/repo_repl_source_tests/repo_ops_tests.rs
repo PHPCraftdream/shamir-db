@@ -132,6 +132,7 @@ fn create_repo_op_has_exact_numeric_bytes() {
                     wal_retention_max_bytes: Some(std::num::NonZeroU64::new(1024).unwrap()),
                     on_wal_retention_exceeded: Some(RetentionOverflow::DeclareGap),
                     replication_serve: Some(ReplicationServe::CompletedReseed),
+                    ..Default::default()
                 }),
             },
             CREATE_DURABILITY_FULL,

@@ -687,6 +687,10 @@ fn effective_override(policy: &DurabilityPolicy) -> DurabilityOverride {
         wal_retention_max_bytes: NonZeroU64::new(policy.wal_retention_max_bytes()),
         on_wal_retention_exceeded: Some(policy.on_wal_retention_exceeded()),
         replication_serve: Some(policy.replication_serve()),
+        changelog_retention_max_age_secs: NonZeroU64::new(
+            policy.changelog_retention_max_age_secs(),
+        ),
+        changelog_retention_max_bytes: NonZeroU64::new(policy.changelog_retention_max_bytes()),
     }
 }
 

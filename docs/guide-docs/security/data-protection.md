@@ -254,12 +254,18 @@ Compose the primitives:
    index**, also account for index-resident embeddings that survive until HNSW
    compaction — a separate, slower reclamation path (§2.5). FTS postings ride
    the same LSM cadence as the rows and need no extra step.
-   **The changefeed journal is not covered.** Every repository keeps the full
-   body of each written row in its `__changelog__` store, and nothing removes
-   entries from it yet, not even in a repository without replicas. A superuser
-   can still read the old values with `changes_since`, and a new replica
-   receives them. The only complete removal today is to move the remaining rows
-   to a new repository and to `DROP REPO` the old one.
+   **The changefeed journal keeps the body of each written row for a limited
+   time.** Every repository stores it in `__changelog__`, also without
+   replicas. It is cut from the oldest end: by default after 7 days, and
+   earlier when it exceeds 1 GiB; both limits are repository options
+   (`durability.changelog_retention_max_age_secs`,
+   `durability.changelog_retention_max_bytes`). Until then a superuser can
+   read the old values with `changes_since` and a new replica receives them.
+   Three things delay the age limit: a replica that is pulling and has not
+   read the versions yet, a journal hold of a replica's first load, and a
+   repository that has had no write since the server started (its cut begins
+   with the first one). Deleted entries leave the disk only after LSM
+   compaction. To erase sooner, set a shorter age limit.
 5. **Repeat for every table** where the subject's data may live.
 6. **Purge every replica separately** — `PurgeHistory`/delete-vacuum do not
    propagate through replication; each node that has pulled the subject's data
