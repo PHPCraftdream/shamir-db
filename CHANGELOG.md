@@ -16,6 +16,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Client guides
+- Fixed: several examples of the Node and Rust client guides did not type-check
+  or compile (a missing import, the wrong option type for a reconnect by state, a
+  match on `ConnectionClosed` with one field). CI now checks every example of
+  both pages. The Node guide says which Node versions can `require`
+  `@shamir/client`.
+
 ### Functions, operation and alerts
 - Fixed: a `db_execute` or other database request of a function ran under the
   limits of an embedded caller. It is now held to the server's limits on the

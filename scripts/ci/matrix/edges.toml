@@ -55,6 +55,19 @@ flags = ["ts"]
 reason = "ts-unit type-checks the TypeScript examples of these pages against the client sources (.github/actions/docs/examples)"
 
 [[edge]]
+paths = ["docs/guide-docs/guide/node-client.md"]
+crates = []
+propagate = "tests"
+flags = ["node"]
+reason = "node-binding type-checks the JavaScript examples of this guide against the packed binding (.github/actions/docs/examples)"
+
+[[edge]]
+paths = ["docs/guide-docs/guide/rust-client.md"]
+crates = ["shamir-client"]
+propagate = "tests"
+reason = "the clippy job compiles the Rust examples of this guide against shamir-client (.github/actions/docs/rust-examples)"
+
+[[edge]]
 paths = ["docs/dev-artifacts/packaging/03-quickstart-draft.md"]
 crates = []
 propagate = "tests"
