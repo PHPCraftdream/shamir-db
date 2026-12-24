@@ -61,6 +61,7 @@ REQUIRED_JOBS = [
     "node-e2e",
     "recursion-release",
     "matrix-self-check",
+    "packaging",
 ]
 
 # Checks a job reports by an output: its success alone does not show they ran.
@@ -116,6 +117,7 @@ FULL_TIER_ONLY_JOBS = frozenset(
         "semver",
         "ts-e2e",
         "node-e2e",
+        "packaging",
     }
 )
 
@@ -340,6 +342,15 @@ def evaluate(
                 continue
             # `fast` is the only job omitted by design in the full tier.
             if not is_draft_pr and job == "fast":
+                continue
+
+            # Selected by changed paths, on pull requests only.
+            if job == "packaging" and (
+                event != "pull_request"
+                or (affected_outputs or {}).get("package") == "false"
+            ):
+                if notices is not None:
+                    notices.append("job packaging not selected")
                 continue
 
             if tree_green and job in TREE_SKIP_JOBS:

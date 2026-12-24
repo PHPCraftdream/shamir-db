@@ -271,6 +271,7 @@ paths = [
   "crates/engine/shamir-engine-table/src/tests/table_core/storage_lifecycle/*",
   "crates/engine/shamir-engine-table/src/support/model/tests/*",
   "crates/engine/shamir-engine-table/src/support/guards/tests/loom_model.rs",
+  "crates/engine/shamir-engine-table/src/support/guards/tests/loom_row_commit_locks.rs",
 ]
 crates = ["shamir-engine"]
 propagate = "tests"

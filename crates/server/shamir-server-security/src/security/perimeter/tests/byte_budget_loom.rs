@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use loom::thread;
 
 use super::ByteBudget;
@@ -35,6 +37,50 @@ fn loom_model_shrink_releases_once() {
         }
         second.join().unwrap();
 
+        assert_eq!(budget.used(), 0);
+    });
+}
+
+/// Two holders grow into room that fits only one of them: one is refused, the
+/// cap holds, and both give everything back.
+#[test]
+fn loom_model_growth_of_two_holders_stays_under_cap() {
+    loom::model(|| {
+        let budget = ByteBudget::new(Some(4));
+        let first = budget.try_cas(1, 4).expect("room for the first base");
+        let second = budget.try_cas(1, 4).expect("room for the second base");
+        let first_growth = budget.growth(&first, 8, true).expect("bounded");
+        let second_growth = budget.growth(&second, 8, true).expect("bounded");
+
+        let other = thread::spawn(move || (second_growth.cover(3), second_growth));
+        let first_covered = first_growth.cover(3);
+        let (second_covered, second_growth) = other.join().unwrap();
+
+        assert!(first_covered != second_covered);
+        assert_eq!(budget.used(), 4);
+        drop((first_growth, second_growth, first, second));
+        assert_eq!(budget.used(), 0);
+    });
+}
+
+/// A reservation takes over its growth while the batch still covers more: every
+/// byte is released exactly once.
+#[test]
+fn loom_model_absorb_racing_cover_releases_once() {
+    loom::model(|| {
+        let budget = ByteBudget::new(Some(8));
+        let mut base = budget.try_cas(1, 8).expect("room for the base");
+        let growth = budget.growth(&base, 8, false).expect("bounded");
+        assert!(growth.cover(2));
+
+        let other = Arc::clone(&growth);
+        let second = thread::spawn(move || assert!(other.cover(3)));
+        base.absorb(&growth);
+        second.join().unwrap();
+
+        drop(growth);
+        assert_eq!(budget.used(), base.bytes_reserved());
+        drop(base);
         assert_eq!(budget.used(), 0);
     });
 }
