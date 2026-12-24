@@ -373,7 +373,20 @@ impl ExecScope {
         // Budget only, not payload publication. Mirror W6's cold overflow path.
         let previous = self.bytes.fetch_add(n, Ordering::Relaxed);
         match previous.checked_add(n) {
-            Some(actual) if actual <= self.limits.max_result_size as u64 => Ok(()),
+            Some(actual) if actual <= self.limits.max_result_size as u64 => {
+                if self
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|handle| !handle.cover_result_bytes(actual))
+                {
+                    return Err(BatchError::query_coded(
+                        "",
+                        "server_busy",
+                        "the shared response byte budget is full",
+                    ));
+                }
+                Ok(())
+            }
             total => {
                 if total.is_none() {
                     self.bytes.fetch_max(u64::MAX, Ordering::Relaxed);

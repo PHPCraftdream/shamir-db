@@ -35,6 +35,11 @@ impl Default for HistorySweep {
 }
 
 impl HistorySweep {
+    /// Rows of the current round still wait for a slice.
+    pub fn has_due(&self) -> bool {
+        !self.due.is_empty()
+    }
+
     /// Work for at most one slice. The caller holds the replay lock.
     ///
     /// cancel-safe: rows taken and not finished lose their note, no data is lost.

@@ -1,4 +1,5 @@
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -8,12 +9,18 @@ use shamir_tx::{CancelHandle, RequestCancelled, WaitState};
 
 #[cfg(any(test, feature = "test-util"))]
 use crate::tx::clean_horizon::checkpoint::test_seam;
+use crate::tx::commit::core::repo_core::LiveToken;
 use crate::tx::commit::core::RepoCore;
 use crate::tx::materialize::interner_delta_safe_to_truncate;
 
 use super::Drainer;
+
 use crate::tx::drain::sweep::history_sweep::HistorySweep;
 use crate::tx::drain::sweep::journal_retention::JournalRetention;
+
+/// Longest park of an idle repository's drain; also the pause between two
+/// rounds of the history sweep and the journal retention.
+const IDLE_INTERVAL: Duration = Duration::from_secs(10);
 
 impl Drainer {
     async fn seed_startup(
@@ -60,6 +67,12 @@ impl Drainer {
     /// under that guard and never acquires it again. The ceiling is recomputed
     /// from `pending_unsafe` and the current durable watermark on every pass.
     pub(super) async fn settle_and_truncate(&self, repo: &RepoCore) -> DbResult<()> {
+        // Recovery markers: one write per pass. No segment below `durable` may
+        // go before the stored marker covers it.
+        let gate = repo.tx_gate().await?;
+        let durable = gate.durable_watermark();
+        let marker_stored = self.persist_drained_marker(repo, &gate, durable).await;
+
         // S5c-X PR5b: land repair-pending (channel-full deferred) journal
         // events BEFORE computing the truncation ceiling — an admission here
         // lifts its clamp below, and a still-pending version holds the WAL
@@ -92,8 +105,6 @@ impl Drainer {
             // ceiling below `v`.
         }
 
-        let gate = repo.tx_gate().await?;
-        let durable = gate.durable_watermark();
         let min_pending: Option<u64> = {
             let guard = scc::Guard::new();
             self.pending_unsafe.iter(&guard).next().map(|(k, _)| *k)
@@ -134,7 +145,7 @@ impl Drainer {
         let _retention_action =
             crate::tx::clean_horizon::retention::enforce_retention(repo, checkpoint_ceiling)
                 .await?;
-        if wal.has_truncatable(checkpoint_ceiling) {
+        if marker_stored && wal.has_truncatable(checkpoint_ceiling) {
             // PR2 S5c-X crash seam: BEFORE the clean-horizon checkpoint. A
             // HARD crash here leaves every sealed segment on disk — nothing
             // checkpointed, nothing unlinked.
@@ -191,6 +202,39 @@ impl Drainer {
         }
         Ok(())
     }
+    /// False when the stored marker is behind `durable`.
+    async fn persist_drained_marker(
+        &self,
+        repo: &RepoCore,
+        gate: &shamir_tx::RepoTxGate,
+        durable: u64,
+    ) -> bool {
+        if durable <= self.marker_floor() {
+            return true;
+        }
+        #[cfg(any(test, feature = "test-util"))]
+        if crate::tx::commit::TEST_POST_WAL_PRE_PUBLISH_HOOK
+            .get()
+            .is_some_and(|hook| {
+                hook.repo_name == repo.name()
+                    && hook.fail_orphan_markers.swap(false, Ordering::AcqRel)
+            })
+        {
+            log::warn!("drain_step: injected marker persist failure");
+            return false;
+        }
+        match crate::tx::commit_phases::persist_markers_at(repo, gate, durable).await {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!(
+                    "drain_step: recovery marker persist at {durable} failed: {e}; \
+                     truncation waits for the next pass"
+                );
+                false
+            }
+        }
+    }
+
     /// Drain until the versions visible at the call are durable or a pass
     /// drains nothing; commits published later are left to later passes.
     /// Waits for an already-running replay pass, but stops at an active commit
@@ -309,8 +353,8 @@ impl Drainer {
     ///
     /// The fix: `repo` here is the core of a BACKGROUND clone whose `live` token
     /// is `None` (`RepoInstance::clone_for_background`), so it does NOT count toward the
-    /// repo's liveness. `live` is a `Weak<()>` of the repo's shared liveness
-    /// `Arc<()>`, held STRONGLY only by the real (foreground) repo clones. The
+    /// repo's liveness. `live` is a `Weak` of the repo's shared [`LiveToken`]
+    /// held STRONGLY only by the real (foreground) repo clones. The
     /// loop parks on the wake/interval, then checks `live.upgrade()`: once the
     /// last foreground clone drops, the strong count hits zero, the upgrade
     /// fails, the loop breaks, and the owned background clone is dropped —
@@ -318,11 +362,11 @@ impl Drainer {
     /// strong ref to the `Drainer` is severed when the loop exits), no
     /// deadlock (the loop only `.await`s I/O + the notify).
     ///
-    /// Driven by [`wake`](Self::wake) (commit-path notify) with an `interval`
-    /// backstop so a missed wakeup still makes progress. The single-owner
+    /// Driven by [`wake`](Self::wake) and the gate's `drain_work` signal, with
+    /// an `interval` backstop that backs off while the repository is idle. The single-owner
     /// contract (exactly one task per repo) is the caller's responsibility
     /// (spawn once behind the repo's `OnceCell<Arc<Drainer>>`).
-    pub fn spawn(self: &Arc<Self>, repo: RepoCore, live: Weak<()>, interval: Duration) {
+    pub fn spawn(self: &Arc<Self>, repo: RepoCore, live: Weak<LiveToken>, interval: Duration) {
         #[cfg(any(test, feature = "test-util"))]
         if crate::tx::commit::TEST_POST_WAL_PRE_PUBLISH_HOOK
             .get()
@@ -354,29 +398,50 @@ impl Drainer {
             }
             let mut sweep = HistorySweep::default();
             let mut journal = JournalRetention::default();
+            // Resolves only when the last foreground clone is gone.
+            let Some(mut closed) = live.upgrade().map(|token| token.subscribe()) else {
+                return;
+            };
+            let mut drain_work = None;
+            // Doubles while there is nothing to do, up to `IDLE_INTERVAL`.
+            let mut pause = interval;
             loop {
                 // Exit promptly once every foreground repo clone has dropped.
                 if live.upgrade().is_none() {
                     break;
                 }
-                // Park on the next wake OR the interval backstop. Upgrade the
-                // drainer just to reach its `notify`; drop it before the work
-                // so a quiescent system can release it.
-                match drainer.upgrade() {
+                if drain_work.is_none() {
+                    drain_work = repo.tx_gate().await.ok().map(|gate| gate.drain_work());
+                }
+                // Park on the next wake OR the backstop. Upgrade the drainer
+                // just to reach its `notify`; drop it before the work so a
+                // quiescent system can release it. A publisher stores a permit
+                // after publishing, so work published while a pass runs ends
+                // the next park at once.
+                let woken = match drainer.upgrade() {
                     Some(this) => {
                         tokio::select! {
-                            _ = this.notify.notified() => {}
-                            _ = tokio::time::sleep(interval) => {}
+                            _ = this.notify.notified() => true,
+                            _ = async {
+                                match &drain_work {
+                                    Some(signal) => signal.notified().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => true,
+                            _ = closed.changed() => break,
+                            _ = tokio::time::sleep(pause) => false,
                         }
                     }
                     None => break,
-                }
+                };
                 // Re-check liveness after the park (the last clone may have
                 // dropped while we slept) so we never drain a dead repo.
                 if live.upgrade().is_none() {
                     break;
                 }
                 if let Some(this) = drainer.upgrade() {
+                    this.background_passes.fetch_add(1, Ordering::Relaxed);
+                    let mut journal_pending = false;
                     // F-68 (#895) cluster D / task #124 diagnostic
                     // instrumentation: timestamped "tick started"/"tick
                     // finished" pair around this background loop's core
@@ -403,13 +468,29 @@ impl Drainer {
                             let now_ns = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
                                 .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
-                            journal.run_slice(&repo, now_ns).await;
+                            journal_pending = journal.run_slice(&repo, now_ns).await;
                         }
                     }
                     log::debug!(
                         "drainer background loop: tick finished after {:?}",
                         tick_started.elapsed()
                     );
+                    // An unresolved WAL ticket changes without a signal, a failed
+                    // pass leaves a gap and a deferred journal event waits for
+                    // the next pass: all keep the short backstop.
+                    let behind = repo.tx_gate().await.is_ok_and(|gate| {
+                        gate.durable_watermark() < gate.last_committed().max(gate.orphan_max())
+                            || !gate.unresolved_wal_versions().is_empty()
+                    }) || repo
+                        .durability_handle()
+                        .changefeed
+                        .get()
+                        .is_some_and(|handle| handle.feed.repair_pending_min().is_some());
+                    pause = if woken || behind || journal_pending || sweep.has_due() {
+                        interval
+                    } else {
+                        pause.saturating_mul(2).min(IDLE_INTERVAL)
+                    };
                 } else {
                     break;
                 }

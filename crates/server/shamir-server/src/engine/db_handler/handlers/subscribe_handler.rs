@@ -632,6 +632,8 @@ pub(crate) fn finalize_reply(
             }
             let mut guard = budget_guard;
             if let Some(guard) = guard.as_mut() {
+                // Growth follows an estimate; the reply itself may be longer.
+                guard.grow_unchecked(bytes.len().saturating_sub(guard.bytes_reserved()));
                 guard.shrink_to(bytes.len());
             }
             if let Some(guard) = guard {

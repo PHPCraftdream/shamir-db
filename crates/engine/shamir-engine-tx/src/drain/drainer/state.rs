@@ -37,6 +37,12 @@ pub struct Drainer {
     /// Total versions drained across all `drain_step` calls — telemetry and
     /// a hook for tests to assert progress without reading the gate.
     drained_total: AtomicU64,
+    /// Highest version this process stored in the recovery marker; 0 = none.
+    marker_floor: AtomicU64,
+    /// Marker writes by this process (tests count them).
+    marker_writes: AtomicU64,
+    /// Passes of the background loop (tests count idle wake-ups).
+    pub(super) background_passes: AtomicU64,
     /// pub(super): read directly by the `orphan_repair` modules
     /// (mounted in the parent `drainer`); audience identical to the
     /// pre-split private-in-`drainer` scope.
@@ -168,6 +174,9 @@ impl Drainer {
         Self {
             notify: Notify::new(),
             drained_total: AtomicU64::new(0),
+            marker_floor: AtomicU64::new(0),
+            marker_writes: AtomicU64::new(0),
+            background_passes: AtomicU64::new(0),
             orphan_replay_attempts_total: AtomicU64::new(0),
             orphan_replay_failures_total: AtomicU64::new(0),
             orphan_replay_consecutive_failures: AtomicU64::new(0),
