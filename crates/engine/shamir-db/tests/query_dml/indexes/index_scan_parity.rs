@@ -161,6 +161,31 @@ fn conditions(scope: &RepoScope, k: i64) -> Vec<Filter> {
         qf::lte(s, "num", 5).unwrap(),
         qf::lte(s, "num", 9).unwrap(),
     ]));
+    // Prefixes over the sorted index, also of texts of integers.
+    for pattern in ["x%", "9%", "5", "9223372036854775_0%", "%x"] {
+        all.push(qf::like(s, "num", pattern).unwrap());
+    }
+    all.push(qf::and([
+        qf::like(s, "num", "9%").unwrap(),
+        qf::gt(s, "num", "9").unwrap(),
+    ]));
+    // `or` of indexed branches, and one with a branch no index answers.
+    all.push(qf::or([
+        qf::eq(s, "tag", 1).unwrap(),
+        qf::lt(s, "num", 0).unwrap(),
+    ]));
+    all.push(qf::or([
+        qf::eq(s, "k", k).unwrap(),
+        qf::like(s, "num", "x%").unwrap(),
+        qf::or([
+            qf::eq(s, "tag", "a").unwrap(),
+            qf::between(s, "num", 5, 6).unwrap(),
+        ]),
+    ]));
+    all.push(qf::or([
+        qf::eq(s, "tag", 1).unwrap(),
+        qf::eq(s, "name", "ann").unwrap(),
+    ]));
     all.push(qf::eq(s, "k", k).unwrap());
     all.push(qf::and([
         qf::eq(s, "tag", 1).unwrap(),

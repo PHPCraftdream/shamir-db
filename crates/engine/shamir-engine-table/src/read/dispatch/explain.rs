@@ -11,6 +11,8 @@ use shamir_engine_query::query::read::{
 };
 use shamir_query_types::read::{FieldTarget, IdPath};
 
+use crate::read::dispatch::paged::numeric_page;
+use crate::read::execution::dispatch::is_select_simple;
 use crate::read::numeric_row::RowContract;
 use shamir_types::core::interner::InternerKey;
 use shamir_types::types::common::TMap;
@@ -182,6 +184,19 @@ impl TableManager {
             }
         }
 
+        // `or` of indexed conditions.
+        if let Some(filter @ shamir_engine_query::query::filter::Filter::Or { .. }) =
+            query.r#where.as_ref()
+        {
+            if self.has_index_candidates(filter, interner) {
+                return ExplainPlan {
+                    plan_type: PlanType::IndexScan,
+                    index_used: Some("index_or".into()),
+                    estimated_rows: None,
+                };
+            }
+        }
+
         // 8. Full scan (fallback).
         ExplainPlan {
             plan_type: PlanType::FullScan,
@@ -343,6 +358,11 @@ pub(in crate::read) fn try_project_page_only_bytes(
             "Pagination::After (keyset pagination) is not supported on the limit-pushdown read path"
                 .to_string(),
         ));
+    }
+    // A simple select under the numeric contract: stored bytes to reply, as a
+    // scan answers it, paginated or not.
+    if contract.is_numeric() && is_select_simple(&query.select, query.group_by.as_ref()) {
+        return numeric_page(query, matched, table, corrupt).map(Some);
     }
     if query.pagination.is_none() && !query.count_total {
         return Ok(None);

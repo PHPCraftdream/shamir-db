@@ -480,6 +480,21 @@ impl TableManager {
                 let hi = encode_filter_value_for_sort(value)?;
                 Some((def.planned(), None, Some(hi), Some(filter.clone())))
             }
+            // A match of `abc%…` is a string that starts with `abc`, and
+            // those are one run of keys.
+            Filter::Like { field, pattern } => {
+                let prefix = like_prefix(pattern)?;
+                let field_path = target_source_ids(field)?;
+                let def = mgr.find_by_field_ready(&field_path)?;
+                let mut lo = Vec::new();
+                sort_codec::encode_str(&mut lo, prefix);
+                let hi = successor(prefix).map(|next| {
+                    let mut hi = Vec::new();
+                    sort_codec::encode_str(&mut hi, &next);
+                    hi
+                });
+                Some((def.planned(), Some(lo), hi, Some(filter.clone())))
+            }
             _ => None,
         }
     }
@@ -705,6 +720,32 @@ impl TableManager {
 
         Some((def.planned(), encoded_key, after_id, limit, item.direction))
     }
+}
+
+/// The literal text a `like` pattern starts with; `None` when it starts with
+/// a wildcard.
+fn like_prefix(pattern: &str) -> Option<&str> {
+    let end = pattern.find(['%', '_']).unwrap_or(pattern.len());
+    pattern.get(..end).filter(|prefix| !prefix.is_empty())
+}
+
+/// The first string after every string that starts with `prefix`; `None`
+/// when there is none.
+fn successor(prefix: &str) -> Option<String> {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    while let Some(last) = chars.pop() {
+        // The surrogate block holds no `char`.
+        let next = if last == '\u{D7FF}' {
+            Some('\u{E000}')
+        } else {
+            char::from_u32(last as u32 + 1)
+        };
+        if let Some(next) = next {
+            chars.push(next);
+            return Some(chars.into_iter().collect());
+        }
+    }
+    None
 }
 
 /// Of two bounds on one side, the one that admits less: `wins` is how the

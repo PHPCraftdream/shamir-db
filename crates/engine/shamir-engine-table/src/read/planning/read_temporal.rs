@@ -12,9 +12,10 @@ use crate::read::dispatch::scan::KeysetSource;
 use bytes::Bytes;
 use shamir_engine_query::query::filter::eval::FilterNode;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
+use shamir_engine_query::query::read::aggregate::AggregateScan;
 use shamir_engine_query::query::read::order::{stored_order_items, stored_order_keys_from_bytes};
 use shamir_engine_query::query::read::{
-    exec, At, OrderDirection, QueryRecord, QueryResult, QueryStats, ReadQuery,
+    exec, At, OrderDirection, QueryRecord, QueryResult, QueryStats, ReadQuery, Temporal,
 };
 use shamir_engine_repo::gate_visibility::observe_gate_with_budget;
 use shamir_query_types::batch::{VisibilityPendingReason, VisibilityState};
@@ -24,7 +25,9 @@ use shamir_tx::{RequestCancelled, WaitState};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
 
+use crate::read::execution::page_bound::page_bound;
 use crate::read::numeric_row::RowContract;
+use crate::read::planning::read_shape::check_read_shape;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::read::dispatch::explain::{
@@ -34,6 +37,38 @@ use crate::support::storage::record_cow::RecordCow;
 use crate::table_manager::TableManager;
 
 impl TableManager {
+    /// The next page of an unordered point-in-time read: rows of the version
+    /// `query` names whose ids are greater than `after`, in id order. Nothing
+    /// before `after` is read. `query` has no ORDER BY, grouping, DISTINCT,
+    /// aggregate or `count_total`.
+    pub async fn read_snapshot_after(
+        &self,
+        query: &ReadQuery,
+        ctx: &FilterContext<'_>,
+        after: RecordId,
+    ) -> DbResult<QueryResult> {
+        let start = Instant::now();
+        let interner = self.interner().get().await?;
+        let checked = check_read_shape(query, interner, ctx.interner_overlay_reverse())?;
+        let query = checked.as_ref().unwrap_or(query);
+        let Temporal::AsOf { at } = &query.temporal else {
+            return Err(DbError::Validation(
+                "resuming after a record id needs a point-in-time read".to_string(),
+            ));
+        };
+        let contract = RowContract::Numeric(Default::default());
+        self.read_as_of(
+            query,
+            ctx,
+            interner,
+            at.clone(),
+            contract,
+            start,
+            Some(after),
+        )
+        .await
+    }
+
     /// T4-asof: point-in-time read — return table state as it existed at
     /// the given `at` version or timestamp.
     ///
@@ -54,6 +89,10 @@ impl TableManager {
     ///
     /// `Latest` and `History` arms are NOT handled here — `read()` routes them
     /// before reaching this method.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the resume id joins the inputs of the shared read path"
+    )]
     pub(crate) async fn read_as_of(
         &self,
         query: &ReadQuery,
@@ -62,6 +101,7 @@ impl TableManager {
         at: At,
         contract: RowContract,
         start: Instant,
+        after: Option<RecordId>,
     ) -> DbResult<QueryResult> {
         let mvcc = self.mvcc_store_ref().ok_or_else(|| {
             shamir_storage::error::DbError::Validation(
@@ -255,25 +295,19 @@ impl TableManager {
         let filter_cb: Option<FilterNode> =
             self.compile_row_filter_opt(query.r#where.as_ref()).await?;
 
-        // ── 3. Enumerate every record id via a tombstone-INCLUSIVE variant of
-        //       the same full-scan streaming that the normal no-index read
-        //       path uses. For each id, read the AS-OF value from the MVCC
-        //       history (`get_at`). Records that did not yet exist at
-        //       `version` return `None` and are excluded.
-        //
-        //       CR-B1 (#767): `list_stream` (-> `MvccStore::current_stream`)
-        //       suppresses any key whose CURRENT winner is a tombstone —
-        //       correct for the normal Latest read path, but wrong here: a
-        //       key deleted AFTER `version` must still be considered, because
-        //       its pre-delete value at `version` is exactly what AsOf must
-        //       return. `list_stream_with_tombstones` includes those keys in
-        //       enumeration so they get a `get_at(id, version)` attempt below
-        //       (which resolves the pre-delete value); it does not change the
-        //       WHAT-IS-RETURNED logic in this loop at all.
+        // ── 3. One pass over the versions visible at `version`, in record-id
+        //       order. It yields rows deleted after `version` and no row born
+        //       after it. `after` resumes strictly past a record id.
         //
         //       NOTE: secondary/sorted indexes reflect the CURRENT state and are
         //       intentionally NOT used here. A versioned index is a later slice.
-        let stream = self.list_stream_with_tombstones(FULL_SCAN_BATCH);
+        self.ensure_repo_readable()?;
+        let stream = mvcc.snapshot_stream_range(
+            FULL_SCAN_BATCH,
+            version,
+            after.map(|id| id.to_bytes()),
+            None,
+        );
         futures::pin_mut!(stream);
 
         let mut matched: Vec<(RecordId, Bytes)> = Vec::new();
@@ -341,6 +375,20 @@ impl TableManager {
         } else {
             None
         };
+        // Aggregates accumulate during the scan.
+        let mut aggregate = if has_group_by || has_agg {
+            Some(AggregateScan::new(
+                &query.select,
+                query.group_by.as_ref(),
+                interner,
+                ctx,
+            )?)
+        } else {
+            None
+        };
+        // Rows taken in scan order: `skip + limit + 1` of them answer a page.
+        let enough = page_bound(query);
+        let mut readable = 0usize;
         let topk_proj = if use_topk {
             Some(exec::SelectProjection::new_with_context(
                 &query.select,
@@ -357,30 +405,28 @@ impl TableManager {
         // top-K projection can report corrupt rows during the scan.
         let mut corrupt: Vec<shamir_engine_query::query::read::CorruptRecordRef> = Vec::new();
 
-        while let Some(batch_result) = stream.next().await {
+        while enough.is_none_or(|enough| readable < enough) {
+            let Some(batch_result) = stream.next().await else {
+                break;
+            };
             let batch = batch_result?;
             records_scanned += batch.len() as u64;
             if let Some(meter) = ctx.row_byte_meter {
                 meter.viewed(batch.len() as u64);
             }
 
-            // CR-C3 (#778): fetch the AS-OF value for the WHOLE batch in one
-            // vectored call instead of one `get_at` await per record. The
-            // ids are collected up front so `get_at_many` can partition them
-            // into a batched history.get_many subset (direct path) and a
-            // per-key fallback subset (concurrent-write range-scan) — see
-            // `MvccStore::get_at_many`'s doc comment. Zipping the results
-            // back against `batch` preserves order, so the filter/projection
-            // body below is byte-identical to the prior per-record loop.
-            let ids: Vec<Bytes> = batch.iter().map(|(id, _cow)| id.to_bytes()).collect();
-            let asof_values = mvcc.get_at_many(&ids, version).await?;
-
-            for ((id, _cow), asof_bytes) in batch.into_iter().zip(asof_values) {
-                let Some(bytes) = asof_bytes else {
-                    // Record did not exist at this version — exclude it.
+            let mut rows: Vec<(RecordId, Bytes)> = Vec::new();
+            for (key, bytes) in batch {
+                // A key that is not a record id is skipped, as a scan does.
+                let Ok(id) = <[u8; 16]>::try_from(key.as_ref()).map(RecordId) else {
                     continue;
                 };
-                // bytes is already Bytes from get_at_many.
+                if after == Some(id) {
+                    continue;
+                }
+                if enough.is_some_and(|enough| readable >= enough) {
+                    break;
+                }
                 // Apply the WHERE filter to the AS-OF value (NOT the current
                 // value). This ensures `AsOf` semantics: the filter evaluates
                 // the world as it was at `version`.
@@ -438,10 +484,20 @@ impl TableManager {
                         let stored =
                             stored_order.map(|items| stored_order_keys_from_bytes(&bytes, items));
                         heap.push_stored(qv, Some(id), stored);
+                    } else if aggregate.is_some() {
+                        rows.push((id, bytes));
                     } else {
+                        if enough.is_some()
+                            && shamir_types::record_view::RecordView::new(&bytes).is_ok()
+                        {
+                            readable += 1;
+                        }
                         matched.push((id, bytes));
                     }
                 }
+            }
+            if let Some(aggregate) = aggregate.as_mut() {
+                aggregate.push(&rows)?;
             }
         }
 
@@ -508,17 +564,8 @@ impl TableManager {
             .with_corrupt_records(corrupt));
         }
 
-        let result_qv = if has_group_by {
-            exec::validate_aggregate_select(&query.select)?;
-            #[expect(
-                clippy::unwrap_used,
-                reason = "guard: has_group_by selects this branch only when group_by is present"
-            )]
-            let group_by = query.group_by.as_ref().unwrap();
-            exec::try_apply_group_by(&matched, group_by, &query.select, interner, ctx)?
-        } else if has_agg {
-            exec::validate_aggregate_select(&query.select)?;
-            exec::apply_aggregate_all_with_context(&matched, &query.select, interner, ctx)?
+        let result_qv = if let Some(aggregate) = aggregate {
+            aggregate.finish()?
         } else {
             apply_select_value_bytes(
                 &matched,

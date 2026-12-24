@@ -8,12 +8,14 @@ use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::read_budget::ReadByteMeter;
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::FieldId;
-use shamir_query_types::read::{Pagination, QueryRecord, QueryResult, ReadQuery};
+use shamir_query_types::read::{At, Pagination, QueryRecord, QueryResult, ReadQuery, Temporal};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
-use shamir_tx::{IsolationLevel, TxContext, TxId};
+use shamir_tunables::store_defaults::FULL_SCAN_BATCH;
+use shamir_tx::{IsolationLevel, MvccStore, RepoTxGate, TxContext, TxId};
 use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::support::test_seams::test_support::filter_field_target::field_target;
@@ -173,5 +175,130 @@ async fn the_unique_rule_probe_reads_no_rows_when_an_index_answers() {
             assert!(db.exists_in_self(field, &taken, None).await.unwrap());
             assert_eq!(self_full_scans(), before, "{n} rows");
         }
+    }
+}
+
+/// As [`table`] with a sorted index, plus `name` (`k` in five digits) with a
+/// sorted index of its own, over an MVCC store.
+async fn mvcc_table(n: i64) -> (TableManager, Arc<RepoTxGate>) {
+    let data: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let info: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let history: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let gate = Arc::new(RepoTxGate::fresh());
+    let tbl = TableManager::create("t".into(), data, info)
+        .await
+        .unwrap()
+        .with_mvcc_store(Arc::new(MvccStore::new(history, Arc::clone(&gate))));
+    let interner = tbl.interner().get().await.unwrap();
+    let k = interner.touch_ind("k").unwrap().into_key();
+    let name = interner.touch_ind("name").unwrap().into_key();
+    tbl.interner().persist().await.unwrap();
+    for i in 0..n {
+        let mut row = new_map();
+        row.insert(k.clone(), InnerValue::Int(i));
+        row.insert(name.clone(), InnerValue::Str(format!("{i:05}")));
+        tbl.insert(&InnerValue::Map(row)).await.unwrap();
+    }
+    tbl.create_sorted_index("by_k", &["k"]).await.unwrap();
+    tbl.create_sorted_index("by_name", &["name"]).await.unwrap();
+    (tbl, gate)
+}
+
+// Both shapes scanned the whole table before.
+#[tokio::test]
+async fn an_or_and_a_like_prefix_walk_the_indexes() {
+    for n in SIZES {
+        let (tbl, _) = mvcc_table(n).await;
+        let either = on(&tbl, |f| Filter::Or {
+            filters: vec![
+                Filter::Eq {
+                    field: f("k"),
+                    value: FilterValue::Int(50),
+                },
+                Filter::Lt {
+                    field: f("k"),
+                    value: FilterValue::Int(3),
+                },
+            ],
+        })
+        .await;
+        let (result, fetched) = read(&tbl, &either).await;
+        // The strict bound is rechecked on its own edge row.
+        assert_eq!((result.records.len(), fetched), (4, 5), "or, {n} rows");
+
+        let prefix = on(&tbl, |f| Filter::Like {
+            field: f("name"),
+            pattern: "0007%".into(),
+        })
+        .await;
+        let (result, fetched) = read(&tbl, &prefix).await;
+        assert_eq!((result.records.len(), fetched), (10, 10), "like, {n} rows");
+    }
+}
+
+// A page without a condition locked every row of the table before.
+#[tokio::test]
+async fn a_pessimistic_page_locks_the_rows_of_the_page() {
+    for n in SIZES {
+        let (tbl, _) = mvcc_table(n).await;
+        let interner = tbl.interner().get().await.unwrap();
+        let refs = new_map();
+        let ctx = FilterContext::new(interner, &refs);
+        let mut page = ReadQuery::new("t");
+        page.pagination = Pagination::LimitOffset {
+            limit: Some(1),
+            offset: 0,
+        };
+        let tx = TxContext::new(TxId::new(1), 0, u64::MAX, IsolationLevel::Pessimistic);
+        let result = tbl.read_tx(&page, &ctx, Some(&tx)).await.unwrap();
+        assert_eq!(result.records.len(), 1, "{n} rows");
+        // The page and the row that tells there is a next one.
+        #[expect(clippy::disallowed_methods)] // O(N) ack: a test counts the locks
+        let locked = tx.locked_keys.len();
+        assert_eq!(locked, 2, "{n} rows");
+    }
+}
+
+// Every page enumerated the snapshot from its start before.
+#[tokio::test]
+async fn a_later_snapshot_page_starts_after_the_previous_one() {
+    for n in SIZES {
+        let (tbl, gate) = mvcc_table(n).await;
+        let interner = tbl.interner().get().await.unwrap();
+        let refs = new_map();
+        let fetched = Fetched::default();
+        let ctx = FilterContext::new(interner, &refs).with_row_byte_meter(Some(&fetched));
+        let mut query = ReadQuery::new("t");
+        query.temporal = Temporal::AsOf {
+            at: At::Version(gate.last_committed()),
+        };
+        let all = tbl
+            .read_with_encoding(&query, &ctx, Default::default())
+            .await
+            .unwrap();
+        let ids: Vec<RecordId> = all.records.iter().filter_map(row_id).collect();
+        assert_eq!(ids.len() as i64, n);
+
+        query.pagination = Pagination::LimitOffset {
+            limit: Some(10),
+            offset: 0,
+        };
+        let skipped = ids.len() / 2;
+        fetched.0.store(0, Ordering::Relaxed);
+        let page = tbl
+            .read_snapshot_after(&query, &ctx, ids[skipped - 1])
+            .await
+            .unwrap();
+        let got: Vec<RecordId> = page.records.iter().filter_map(row_id).collect();
+        assert_eq!(got, ids[skipped..skipped + 10], "{n} rows");
+        let fetched = fetched.0.load(Ordering::Relaxed);
+        assert!(fetched <= FULL_SCAN_BATCH as u64, "{n} rows: {fetched}");
+    }
+}
+
+fn row_id(record: &QueryRecord) -> Option<RecordId> {
+    match record {
+        QueryRecord::Full(_, id) => *id,
+        _ => None,
     }
 }

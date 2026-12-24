@@ -12,7 +12,10 @@ use shamir_types::types::common::{new_map_wc, new_set_wc, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
-use crate::query::filter::{compile_filter_with_context, FilterContext};
+use crate::query::filter::{
+    compile_filter_with_context, prescan_cond_cache, prescan_field_path_cache,
+    prescan_query_ref_cache, CondCache, FieldPathCache, FilterContext, QueryRefCache,
+};
 use crate::query::read::{GroupBy, QueryResult, Select, SelectItem};
 use shamir_query_types::read::{FieldTarget, IdPath, OpSlot};
 
@@ -21,9 +24,9 @@ use super::accumulator::{
 };
 use super::function_inputs::make_aggregate_fn;
 use super::group_projection::{
-    build_aggregate_object, item_alias_slot, last_segment_spelling, scalar_ref_to_query,
-    select_output_keys, RowView,
+    item_alias_slot, last_segment_spelling, scalar_ref_to_query, select_output_keys, RowView,
 };
+use super::group_state::GroupState;
 use super::validation::validate_aggregate_select;
 
 // ============================================================================
@@ -47,118 +50,189 @@ pub fn try_apply_group_by(
     interner: &Interner,
     ctx: &FilterContext<'_>,
 ) -> DbResult<Vec<QueryValue>> {
-    validate_aggregate_select(select)?;
-    // §6 validation runs on EVERY group execution (not only when a HAVING
-    // filter is present): `GroupBy.output_slots` must be exactly aligned
-    // one-to-one with the grouping fields, unique, and either REUSE a
-    // declared select-item slot for the SAME source `IdPath` or be fresh
-    // (no collision with any declared select slot). Source equality is
-    // compared on the actual `IdPath` — never on display labels.
-    validate_group_output_slots(group_by, select)?;
-    // Validate bindings even when there are no groups to build.
-    for item in &select.items {
-        if let SelectItem::AggregateFn { name, args, .. } = item {
-            make_aggregate_fn(name, args, ctx)?;
-        }
-    }
-    if records.is_empty() {
-        return Ok(Vec::new());
-    }
+    let mut scan = AggregateScan::new(select, Some(group_by), interner, ctx)?;
+    scan.push(records)?;
+    scan.finish()
+}
 
-    // Group-by field paths: numeric lens keys, the `IdPath` source (for
-    // output-slot reuse checks and key-value pairing) plus the default
-    // display label (registered spelling of the last path segment).
-    let group_paths: Vec<(String, IdPath, Option<Vec<InternerKey>>)> = group_by
-        .fields
-        .iter()
-        .map(|f| {
-            let display_name = last_segment_spelling(interner, ctx.interner_overlay.as_deref(), f)?;
-            Ok((display_name, f.clone(), aggregate_field_keys(f)))
-        })
-        .collect::<DbResult<Vec<_>>>()?;
+/// Grouping and aggregation fed batch by batch: rows are accumulated, not
+/// retained, and the byte budget is charged per group.
+pub struct AggregateScan<'a, 'c> {
+    select: &'a Select,
+    group_by: Option<&'a GroupBy>,
+    interner: &'a Interner,
+    ctx: &'a FilterContext<'c>,
+    /// The one group of an aggregate without GROUP BY.
+    all: Option<GroupState<'a>>,
+    groups: TMap<Vec<GroupKeyItem>, GroupState<'a>>,
+    /// Display label, source path and lens keys of each grouping field.
+    group_paths: Option<Vec<(String, IdPath, Option<Vec<InternerKey>>)>>,
+    /// Backs `GroupKeyItem::NanOnce`: each NaN leaf is its own group.
+    nan_counter: u64,
+    cond_cache: CondCache,
+    field_path_cache: FieldPathCache,
+    query_ref_cache: QueryRefCache,
+}
 
-    // Build groups: typed `Vec<GroupKeyItem>` key drives an `IndexMap`
-    // hashed via FxHasher. Each group's key values stay alongside the
-    // record list so the output projection can read them without re-hitting
-    // the records.
-    #[allow(clippy::type_complexity)] // grouped aggregate accumulator; clarity over brevity
-    let mut groups: TMap<
-        Vec<GroupKeyItem>,
-        (Vec<(RecordId, Bytes)>, Vec<(String, IdPath, QueryValue)>),
-    > = new_map_wc(0);
-
-    // Per-execution counter backing GroupKeyItem::NanOnce — advanced once
-    // per NaN leaf, so each NaN occurrence is its own group (NaN != NaN).
-    let mut nan_counter: u64 = 0;
-    for (id, bytes) in records {
-        // Per-row lens for the group-key resolution (same hot/fallback pair
-        // as the accumulator loop). The bytes are refcounted `Bytes` —
-        // cheap to clone into the group bucket.
-        let key_items: Vec<GroupKeyItem> = match RecordView::new(bytes) {
-            Ok(v) => group_paths
-                .iter()
-                .map(|(_, _, path)| {
-                    group_key_from_lens(&v, path.as_deref(), interner, ctx, &mut nan_counter)
-                })
-                .collect(),
-            Err(_) => match InnerValue::from_bytes(bytes.as_ref()) {
-                Ok(iv) => group_paths
-                    .iter()
-                    .map(|(_, _, path)| {
-                        group_key_from_lens(&iv, path.as_deref(), interner, ctx, &mut nan_counter)
-                    })
-                    .collect(),
-                Err(_) => continue, // malformed — skip defensively
-            },
-        };
-
-        match groups.entry(key_items) {
-            Entry::Occupied(mut e) => {
-                e.get_mut().0.push((*id, bytes.clone()));
-            }
-            Entry::Vacant(v) => {
-                // First row of a new group — compute the output key values
-                // (QueryValue form, for the projection). Same per-row lens.
-                let mut key_qv_values = Vec::with_capacity(group_paths.len());
-                let view = match RecordView::new(bytes) {
-                    Ok(rv) => RowView::Lens(rv),
-                    Err(_) => match InnerValue::from_bytes(bytes.as_ref()) {
-                        Ok(iv) => RowView::Tree(iv),
-                        // Unreachable: the key_items arm above already
-                        // skipped malformed rows. Keep a safe fallback.
-                        Err(_) => RowView::Tree(InnerValue::Null),
-                    },
-                };
-                for (field_name, field_source, interned_path) in &group_paths {
-                    let qv =
-                        view.with_ref(|r| group_value_to_query(r, interned_path.as_deref(), ctx));
-                    key_qv_values.push((field_name.clone(), field_source.clone(), qv));
+impl<'a, 'c> AggregateScan<'a, 'c> {
+    pub fn new(
+        select: &'a Select,
+        group_by: Option<&'a GroupBy>,
+        interner: &'a Interner,
+        ctx: &'a FilterContext<'c>,
+    ) -> DbResult<Self> {
+        validate_aggregate_select(select)?;
+        let all = match group_by {
+            Some(group_by) => {
+                // §6 validation runs on EVERY group execution: `output_slots`
+                // must be aligned with the grouping fields, unique, and reuse
+                // a select slot only over the same source `IdPath`.
+                validate_group_output_slots(group_by, select)?;
+                // Validate bindings even when there are no groups to build.
+                for item in &select.items {
+                    if let SelectItem::AggregateFn { name, args, .. } = item {
+                        make_aggregate_fn(name, args, ctx)?;
+                    }
                 }
-                v.insert((vec![(*id, bytes.clone())], key_qv_values));
+                None
+            }
+            None => Some(GroupState::new(select, None, interner, ctx)?),
+        };
+        // Fresh caches: never inherit a producer/ForEach snapshot.
+        let mut cond_cache = CondCache::new();
+        let mut field_path_cache = new_map_wc(0);
+        let mut query_ref_cache = new_map_wc(0);
+        for item in &select.items {
+            let input = match item {
+                SelectItem::Aggregate { input, .. } | SelectItem::AggregateFn { input, .. } => {
+                    input.as_ref()
+                }
+                _ => None,
+            };
+            if let Some(input) = input {
+                prescan_cond_cache(input, interner, &mut cond_cache);
+                prescan_field_path_cache(input, interner, &mut field_path_cache);
+                prescan_query_ref_cache(input, &mut query_ref_cache);
             }
         }
-    }
-
-    // The previous `BTreeMap<String, _>` ordering produced alphabetical
-    // group output; tests depend on that. IndexMap::sort_keys does the
-    // same in-place.
-    groups.sort_keys();
-
-    let mut result: Vec<QueryValue> = Vec::with_capacity(groups.len());
-    for (_k, (recs, key_vals)) in &groups {
-        result.push(build_aggregate_object(
-            recs,
+        Ok(Self {
             select,
-            Some(key_vals),
+            group_by,
             interner,
             ctx,
-        )?);
+            all,
+            groups: new_map_wc(0),
+            group_paths: None,
+            nan_counter: 0,
+            cond_cache,
+            field_path_cache,
+            query_ref_cache,
+        })
     }
 
-    // Apply HAVING filter — S4: compare via the `QueryValue` result map
-    // directly (no `query_value_to_inner` bridge). `HavingView` is a thin
-    // `RecordRef` adapter that re-keys String → `InternerKey` once and
-    // serves leaves as `ScalarRef` straight off the `QueryValue`.
+    /// Accumulate one batch of stored rows, in scan order.
+    pub fn push(&mut self, records: &[(RecordId, Bytes)]) -> DbResult<()> {
+        let (interner, ctx, select) = (self.interner, self.ctx, self.select);
+        let unresolved = self.group_paths.is_none() && !records.is_empty();
+        if let Some(group_by) = self.group_by.filter(|_| unresolved) {
+            let paths = group_by
+                .fields
+                .iter()
+                .map(|f| {
+                    let label =
+                        last_segment_spelling(interner, ctx.interner_overlay.as_deref(), f)?;
+                    Ok((label, f.clone(), aggregate_field_keys(f)))
+                })
+                .collect::<DbResult<Vec<_>>>()?;
+            self.group_paths = Some(paths);
+        }
+        let input_ctx = FilterContext::new(interner, ctx.resolved_refs)
+            .with_params(ctx.params)
+            .with_scalars(ctx.scalars.clone())
+            .with_producer_interner(ctx.producer_interner)
+            .with_producers(ctx.producers.clone())
+            .with_overlay_snapshot(ctx.interner_overlay.clone())
+            .with_overlay_ids_snapshot(ctx.interner_overlay_ids.clone())
+            .with_cond_cache(&self.cond_cache)
+            .with_field_path_cache(&self.field_path_cache)
+            .with_query_ref_cache(&self.query_ref_cache);
+
+        for (_, bytes) in records {
+            if let Some(all) = self.all.as_mut() {
+                all.push(bytes, interner, ctx, &input_ctx)?;
+                continue;
+            }
+            let Some(group_paths) = self.group_paths.as_ref() else {
+                continue;
+            };
+            let view: RowView = match RecordView::new(bytes) {
+                Ok(v) => RowView::Lens(v),
+                Err(_) => match InnerValue::from_bytes(bytes.as_ref()) {
+                    Ok(iv) => RowView::Tree(iv),
+                    Err(_) => continue, // malformed — skip defensively
+                },
+            };
+            let nan_counter = &mut self.nan_counter;
+            let key: Vec<GroupKeyItem> = group_paths
+                .iter()
+                .map(|(_, _, path)| {
+                    view.with_ref(|r| {
+                        group_key_from_lens(r, path.as_deref(), interner, ctx, nan_counter)
+                    })
+                })
+                .collect();
+            let group = match self.groups.entry(key) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(v) => {
+                    let values: Vec<(String, IdPath, QueryValue)> = group_paths
+                        .iter()
+                        .map(|(label, source, path)| {
+                            let value =
+                                view.with_ref(|r| group_value_to_query(r, path.as_deref(), ctx));
+                            (label.clone(), source.clone(), value)
+                        })
+                        .collect();
+                    v.insert(GroupState::new(select, Some(&values), interner, ctx)?)
+                }
+            };
+            group.push(bytes, interner, ctx, &input_ctx)?;
+        }
+        Ok(())
+    }
+
+    /// The output rows: groups in key order, then HAVING.
+    pub fn finish(self) -> DbResult<Vec<QueryValue>> {
+        let (interner, ctx, select) = (self.interner, self.ctx, self.select);
+        let Some(group_by) = self.group_by else {
+            return self
+                .all
+                .map(|all| all.finish(interner))
+                .into_iter()
+                .collect();
+        };
+        let mut groups = self.groups;
+        // Alphabetical group output, as tests pin it.
+        groups.sort_keys();
+        let mut result: Vec<QueryValue> = Vec::with_capacity(groups.len());
+        for (_, group) in groups {
+            result.push(group.finish(interner)?);
+        }
+        if result.is_empty() {
+            return Ok(result);
+        }
+        apply_having(&mut result, group_by, select, interner, ctx)?;
+        Ok(result)
+    }
+}
+
+/// HAVING over the projected rows, compared via `HavingView`.
+fn apply_having(
+    result: &mut Vec<QueryValue>,
+    group_by: &GroupBy,
+    select: &Select,
+    interner: &Interner,
+    ctx: &FilterContext<'_>,
+) -> DbResult<()> {
     if let Some(having_filter) = &group_by.having {
         let having_cb = compile_filter_with_context(having_filter, ctx);
         // Slot-keyed HAVING: resolve each projected row's visible output
@@ -215,7 +289,7 @@ pub fn try_apply_group_by(
         });
     }
 
-    Ok(result)
+    Ok(())
 }
 
 /// §6 — validate `GroupBy.output_slots` on every grouped execution
@@ -357,7 +431,7 @@ pub fn apply_aggregate_all_with_context(
     interner: &Interner,
     ctx: &FilterContext<'_>,
 ) -> DbResult<Vec<QueryValue>> {
-    validate_aggregate_select(select)?;
-    let obj = build_aggregate_object(records, select, None, interner, ctx)?;
-    Ok(vec![obj])
+    let mut scan = AggregateScan::new(select, None, interner, ctx)?;
+    scan.push(records)?;
+    scan.finish()
 }

@@ -358,7 +358,14 @@ impl ExecScope {
         self.enforce_result_size
     }
 
-    /// Charge bytes materialized, including intermediates; never give bytes back.
+    /// Undo a charge for bytes the read has dropped again.
+    pub(crate) fn release_bytes(&self, n: u64) {
+        if self.enforce_result_size {
+            self.bytes.fetch_sub(n, Ordering::Relaxed);
+        }
+    }
+
+    /// Charge bytes materialized, including intermediates.
     pub fn charge_bytes(&self, n: u64) -> Result<(), BatchError> {
         if !self.enforce_result_size {
             return Ok(());
@@ -429,6 +436,10 @@ impl ReadByteMeter for ScopeRowMeter<'_> {
 
     fn credit_survivors(&self, records: &[QueryRecord]) {
         Self::credit_survivors(self, records);
+    }
+
+    fn release(&self, bytes: u64) {
+        self.scope.release_bytes(bytes);
     }
 
     fn byte_policy_enabled(&self) -> bool {

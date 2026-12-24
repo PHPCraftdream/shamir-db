@@ -5,5 +5,6 @@
 pub(crate) mod candidate_set;
 pub(crate) mod dispatch;
 pub(crate) mod eq_index;
+mod index_candidates;
 pub(crate) mod page_bound;
 mod row_filter;

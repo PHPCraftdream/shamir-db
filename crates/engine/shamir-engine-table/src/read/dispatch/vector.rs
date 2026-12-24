@@ -10,7 +10,9 @@ use crate::table_manager::TableManager;
 use bytes::Bytes;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::{Filter, FilterNode};
-use shamir_engine_query::query::read::{exec, CorruptRecordRef, QueryResult, ReadQuery};
+use shamir_engine_query::query::read::{
+    exec, CorruptRecordRef, QueryResult, QueryStats, ReadQuery,
+};
 use shamir_index::backend::{IndexQuery, IndexResult};
 use shamir_index::vector::vector_backend::VectorBackend;
 use shamir_index::vector::{SearchOpts, VectorAdapter as _};
@@ -20,8 +22,9 @@ use shamir_storage::types::RecordKey;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
 
+use crate::read::dispatch::paged::numeric_page;
 use crate::read::execution::candidate_set::index2_shortcut_eligible;
-use crate::read::execution::dispatch::DynBatchStream;
+use crate::read::execution::dispatch::{collect_versions, is_select_simple, DynBatchStream};
 use crate::read::numeric_row::RowContract;
 use crate::read::vector::filtered_vector::{
     no_vector_index, resolve_oversample, FilteredVectorQuery,
@@ -756,6 +759,36 @@ impl TableManager {
         } else {
             (rows, None)
         };
+        // A simple select goes from the stored bytes to the reply, as a
+        // scanned row does.
+        if eligible && contract.is_numeric() && is_select_simple(&query.select, None) {
+            if let Some(meter) = ctx.row_byte_meter {
+                meter.viewed(rows.len() as u64);
+            }
+            let mut page = query.clone();
+            page.pagination = shamir_query_types::read::Pagination::None;
+            page.count_total = false;
+            let (records, _) = numeric_page(&page, &rows, self.name(), &mut corrupt)?;
+            let ids: Vec<RecordId> = rows.iter().map(|(id, _)| *id).collect();
+            let records_returned = records.len() as u64;
+            let mut result = QueryResult::with_stats(
+                records,
+                QueryStats {
+                    index_used: Some(index_tag.into()),
+                    records_scanned: total,
+                    records_returned,
+                    execution_time_us: start.elapsed().as_micros() as u64,
+                },
+            )
+            .with_versions(collect_versions(
+                query.with_version,
+                self.mvcc_store_ref(),
+                &ids,
+            ))
+            .with_corrupt_records(corrupt);
+            result.pagination = pagination;
+            return Ok(result);
+        }
         let batch = rows
             .into_iter()
             .map(|(id, b)| (id, RecordCow::Borrowed(b)))
