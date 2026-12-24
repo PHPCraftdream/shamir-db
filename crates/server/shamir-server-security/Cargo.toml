@@ -23,6 +23,7 @@ shamir-db = { path = "../../engine/shamir-db" }
 shamir-query-types = { path = "../../query/shamir-query-types" }
 shamir-types = { path = "../../foundation/shamir-types", default-features = false }
 shamir-tx = { path = "../../storage/shamir-tx" }
+shamir-private-dir = { path = "../../foundation/shamir-private-dir" }
 shamir-transport-tcp = { path = "../../net/shamir-transport-tcp" }
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0.26"

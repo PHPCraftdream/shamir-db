@@ -68,6 +68,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: a functional index answered for any function of its field: with an index
   on `lower(name)` a search for `upper(name)` found nothing.
 
+### Secrets on disk
+- Fixed: when the one-time password of the first superuser could not be written,
+  the account stayed without a known password. The file is written first now.
+- Fixed (security): the one-time password and a generated TLS key were readable by
+  other accounts of the computer for a moment, and for good when the change of
+  the file mode failed. Both files are created with mode `0600`.
+- Fixed: an error while an interrupted rename of a sorted index was finished could
+  leave the index empty after the next start.
+
 ### Text search next to other conditions
 - Fixed: an `fts` condition joined with others by `and` ignored its index. The
   table was scanned, words were compared literally and nothing was ranked: with a
