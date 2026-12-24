@@ -58,7 +58,7 @@ def exported(root: Path):
         for typ,n in MACRO.findall(text):
             if typ!="histogram": add(n,typ); continue
             add(n,"gauge"); add(n+"_sum","gauge"); add(n+"_count","counter")
-        if p.name=="durability_export.rs":
+        if p.name in {"durability_export.rs","transactions.rs"}:
             for table in ("GAUGES","COUNTERS","JOURNAL_COUNTERS"):
                 m=re.search(rf"const {table}[^=]*=\s*\[(.*?)\n\];",text,re.S)
                 if m:
