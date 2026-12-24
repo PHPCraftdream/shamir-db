@@ -86,7 +86,10 @@ pub async fn double(_ctx: Ctx, _batch: Batch, params: Params) -> Result<Value> {
 pub(crate) async fn compile_or_skip(db: &ShamirDb, name: &str, source: &str) -> bool {
     match db.create_function_from_source(name, source, false).await {
         Ok(()) => true,
-        Err(DbError::Function(msg)) if msg.contains("toolchain unavailable") => {
+        Err(DbError::Function(msg))
+            if msg.contains("toolchain unavailable")
+                && std::env::var_os("SHAMIR_REQUIRE_WASM_TOOLCHAIN").is_none() =>
+        {
             eprintln!("SKIP {name} — toolchain unavailable: {msg}");
             false
         }

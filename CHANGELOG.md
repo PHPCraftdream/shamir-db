@@ -16,6 +16,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Running the server
+- Fixed: the example of a daily backup in `deploy/README.md` could not work on a
+  running server. It shows the built-in schedule now, and `restore` instead of
+  copying files by hand.
+- Fixed: `deploy/shamir-db.service` forbade executable memory, which stored
+  functions need.
+
 ### Text search next to other conditions
 - Fixed: an `fts` condition joined with others by `and` ignored its index. The
   table was scanned, words were compared literally and nothing was ranked: with a

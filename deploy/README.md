@@ -91,23 +91,48 @@ docker exec shamir-db cat /var/lib/shamir-db/bootstrap_token.txt
 
 ## Backup
 
-```bash
-# Stop-and-copy is the supported path. Fjall is journal-based, so a copy
-# that races an in-flight append loses only the torn tail batch on next
-# open (RecoveryMode::TolerateCorruptTail truncates back to the last
-# fully-checksummed batch) — earlier committed batches stay intact — but
-# stop-and-copy is the strongest guarantee.
-sudo systemctl stop shamir-db
-shamir-server --config /etc/shamir/server.ktav backup --to /backups/
-sudo systemctl start shamir-db
+The server copies itself while it runs. Create a private directory outside
+`data_dir`, owned by the service account, and add a `backup` block to
+`server.ktav`:
 
-# Cron daily — BEST-EFFORT LIVE SNAPSHOT (no service stop): recovers, on
-# next open, to the last complete journal batch; for a guaranteed-
-# consistent snapshot, stop the service first (see the block above).
-0 3 * * * /usr/local/bin/shamir-server --config /etc/shamir/server.ktav backup --to /backups/
+```ktav
+backup: {
+    destination: /backups/shamir
+    interval: 24h
+    retention: {
+        keep_last: 7
+    }
+}
 ```
 
-Restore = stop service → `cp -r /backups/<timestamp>/* /var/lib/shamir-db/` → start.
+The sandbox of `shamir-db.service` has to let the service write there:
+`sudo systemctl edit shamir-db`, then
+
+```ini
+[Service]
+ReadWritePaths=/backups/shamir
+```
+
+Do not schedule `shamir-server backup --to` with cron: it is the offline
+command and refuses a data directory that a running server holds. Use it for
+a copy of a stopped server, under the account of the service:
+
+```bash
+sudo systemctl stop shamir-db
+sudo -u shamir shamir-server --config /etc/shamir/server.ktav backup --to /backups/shamir
+sudo systemctl start shamir-db
+```
+
+Restore with the server stopped. `restore` checks the copy before it uses it;
+do not copy the files over an existing data directory by hand:
+
+```bash
+sudo systemctl stop shamir-db
+sudo -u shamir shamir-server --config /etc/shamir/server.ktav restore --from /backups/shamir/<YYYYMMDD_HHMMSS>
+sudo systemctl start shamir-db
+```
+
+Details, monitoring and checks of a copy: `docs/guide-docs/guide/07-operations.md`.
 
 ## Monitoring assets
 
