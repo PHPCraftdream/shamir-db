@@ -187,7 +187,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
@@ -322,7 +322,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
@@ -352,7 +352,7 @@ jobs:
         with:
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       - name: enable sccache
         uses: ./.github/actions/enable-sccache
@@ -384,7 +384,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
@@ -487,7 +487,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
@@ -551,7 +551,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
@@ -644,7 +644,7 @@ jobs:
       # The lib tests come prebuilt in the archive from `test-build`; the only
       # compile left in this job is the ubuntu doctest below (shamir-engine and
       # its dependency graph), so the caches stay on for ubuntu only.
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
         if: matrix.os == 'ubuntu-latest'
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
         if: matrix.os == 'ubuntu-latest'
@@ -791,7 +791,7 @@ jobs:
       # Keep the value in sync with .github/actions/build-test-archive's
       # shared-key default; a save with an existing key is skipped, so no
       # new archive class is added.
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
         with:
           shared-key: test-archive-v1
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
@@ -1051,7 +1051,7 @@ jobs:
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
         with:
           tool: nextest@0.9.137
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
@@ -1120,7 +1120,7 @@ jobs:
           components: rustfmt, clippy
       # Distinct cache scope so this job's build of the standalone tool does
       # not fight the workspace cache the other jobs share.
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
         with:
           workspaces: tools/rust-guard
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
@@ -1253,7 +1253,7 @@ jobs:
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
         with:
           tool: nextest@0.9.137
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       # Cache workspace-crate compilation across runs (rust-cache keeps only
       # third-party deps); a crate whose inputs did not change is not rebuilt.
@@ -1447,7 +1447,7 @@ jobs:
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
         with:
           tool: nextest@0.9.137
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
         with:
           workspaces: tools/rust-guard
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
@@ -1609,7 +1609,7 @@ jobs:
           # release tags, the merge base and the baseline tree
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
       - name: enable sccache
         uses: ./.github/actions/enable-sccache
@@ -1689,7 +1689,7 @@ jobs:
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
         with:
           tool: nextest@0.9.137
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f  # v2
       - name: recursion and stack tests
         shell: bash
         run: ./scripts/test.sh -p shamir-wasm-host --release --locked -E 'test(/recurs|stack/)' --no-tests=fail
