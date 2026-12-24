@@ -9,6 +9,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{OpSlot, QueryRecord};
 use shamir_query_types::subscribe::DeliverMode;
@@ -138,6 +139,7 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
             db_name,
             batch: &batch,
             actor: Actor::System,
+            policy: ExecPolicy::EMBEDDED,
             liveness: None,
         },
         &mut response,

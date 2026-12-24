@@ -7,7 +7,7 @@
 use bytes::Bytes;
 use scc::hash_map::Entry;
 use shamir_collections::{TFxMap, TFxSet, THasher};
-use shamir_types::access::Actor;
+use shamir_types::access::{Action, Actor, ResourcePath};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -405,6 +405,9 @@ pub struct TxContext {
     /// principal is available.
     pub actor: Actor,
 
+    /// Rights the batches of an interactive tx needed; COMMIT checks them again.
+    pub staged_access: Vec<(Action, ResourcePath)>,
+
     /// Level-3 wound-wait abort flag. Set to `true` by an OLDER
     /// (higher-priority) tx that wounded this one during `lock_key`.
     /// Shared (`Arc`) so a tx blocked inside `lock_key` can observe a
@@ -522,6 +525,7 @@ impl TxContext {
             visibility: CommitVisibility::default(),
             async_prefix_failed: false,
             actor: Actor::System,
+            staged_access: Vec::new(),
             wounded: Arc::new(AtomicBool::new(false)),
             wound_notify: Arc::new(tokio::sync::Notify::new()),
             cancel_handle: None,

@@ -78,7 +78,7 @@ impl<'a> QueryRunner<'a> {
                 "repo scope is not present in the request scope table".to_string(),
             )
         })?;
-        let wr = match self.tx.as_deref_mut() {
+        let mut wr = match self.tx.as_deref_mut() {
             Some(tx) => {
                 // F-28 Step 5 (S3-C): child-side hook — see the
                 // identical comment on the Insert/Update arms above.
@@ -202,7 +202,7 @@ impl<'a> QueryRunner<'a> {
                     write_child_keys(self.resolver, table_ref, op, row.as_slice(), alias, &mut tx)
                         .await
                         .map_err(|e| (e, None))?;
-                    let wr = table
+                    let mut wr = table
                         .set_row_tx(
                             op,
                             row,
@@ -213,6 +213,9 @@ impl<'a> QueryRunner<'a> {
                         )
                         .await
                         .map_err(refused)?;
+                    self.scope
+                        .limit_set_reply(op, interner, &mut wr)
+                        .map_err(|e| (e, None))?;
                     let out = crate::query::batch::receipts::commit_implicit_with_cancel_probed(
                         &repo,
                         tx,
@@ -260,6 +263,7 @@ impl<'a> QueryRunner<'a> {
                 .await;
             }
         };
+        self.scope.limit_set_reply(op, interner, &mut wr)?;
         write_result_to_query_result_with_encoding(wr, interner)
     }
 }

@@ -46,6 +46,29 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Breaking: a read or pull from a version that was cut now reports `gap_at`; a
   replica that far behind must be seeded again. Hello reports `journal_floor`.
 
+### Rights on reading, subscriptions and names
+- Breaking (security): `update` and `delete` need `read` on the table besides
+  `write`, as `insert ... on_conflict` does. An `upsert` without `read` still
+  runs and answers only with the value it was given: no stored field, no
+  `_created`.
+- Breaking (security): a subscription delivery runs under the operator's query
+  limits; one that writes into a table it subscribes to is refused with
+  `unsupported_operation`; a read-only node refuses one that writes.
+- Breaking (security): a function that runs as its owner (definer or setuid) is
+  refused outside the database it was created in. Functions stored before this
+  release, or created through the embedded API, carry no database: replace them
+  through a request to bind them.
+- Breaking: `chown` of a function makes it `invoker` and clears `setuid`.
+- Breaking: a function is called only by one who may traverse (`x`) the
+  repository of the call; `tx_begin` needs the same. A closed repository answers
+  as an absent one.
+- Fixed: `tx_commit` needs what the batches of the transaction needed, checked
+  again at commit, and no longer `write` on the database.
+- Fixed (security): a refused cursor, a list of validators, an unknown function
+  and a field lookup from a function no longer show what the caller may not see.
+- Fixed (security): a function named `folder/name` needs `create` on the folder;
+  `db_execute` from a function is held to the depth and alias limits of a frame.
+
 ### Requests that could exhaust the server
 - Fixed (security): writing a reply has a time limit, 30 s plus the time the reply
   takes at 128 KiB/s; then the connection is closed and its share of the response

@@ -16,6 +16,7 @@ use shamir_query_builder::write::DictError;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::preflight::check_batch_request_body;
 use shamir_query_types::write::DVal;
 use shamir_types::core::interner::quota::{
     MAX_REPO_REGISTRATION_BYTES, MAX_REPO_REGISTRATION_NAMES,
@@ -95,6 +96,11 @@ impl FacadeDbGateway {
         repo: &str,
         fields: &[String],
     ) -> Result<Rc<dyn FieldResolver>, DbGatewayError> {
+        // Before any name is looked up: whether a repository's dictionary
+        // holds it is not for a caller who may not read the dictionary.
+        if !fields.is_empty() {
+            self.authorize_dictionary(repo, false).await?;
+        }
         let mut dict = LocalFieldDictionary::new();
         let mut missing: Vec<String> = Vec::new();
         {
@@ -817,6 +823,11 @@ impl DbGateway for FacadeDbGateway {
     }
 
     async fn execute(&self, request: &[u8]) -> Result<Vec<u8>, DbGatewayError> {
+        check_batch_request_body(request).map_err(|e| DbGatewayError::ExecutionSource {
+            message: format!("execute: request refused: {e}"),
+            code: None,
+            source: Box::new(e),
+        })?;
         let mut req: BatchRequest =
             wire_decode(request).map_err(|e| DbGatewayError::ExecutionSource {
                 message: format!("execute: request decode error: {e}"),

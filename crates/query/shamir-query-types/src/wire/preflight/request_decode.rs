@@ -8,7 +8,8 @@ use crate::read::filter::MAX_FILTER_DEPTH;
 use crate::wire::codec::{wire_decode, StrictIdsError};
 use crate::wire::db_message::DbRequest;
 use crate::wire::preflight::numeric_caps::{
-    validate_numeric_request_alias_caps, AliasWalkError, NumericPreflightError,
+    validate_numeric_request_alias_caps, AliasWalkError, FieldAction, NumericPreflightError,
+    EXECUTE_FIELDS, IDS,
 };
 use crate::wire::preflight::numeric_root::{check_numeric_root, RootRefusal};
 use crate::wire::preflight::raw_cursor::{walk_raw_body, RawCursorError, MAX_RAW_WIRE_DEPTH};
@@ -71,6 +72,46 @@ impl std::error::Error for RequestDecodeError {
             RequestDecodeError::NumericDepth(e) => Some(e),
             RequestDecodeError::NumericCaps(e) => Some(e),
             RequestDecodeError::NumericDecode(e) => Some(e),
+        }
+    }
+}
+
+/// The preliminary limits of [`decode_db_request`] for a bare batch body (a
+/// function's `db_execute`): the raw depth bound and the alias caps.
+pub fn check_batch_request_body(body: &[u8]) -> Result<(), RequestDecodeError> {
+    walk_raw_body(body).map_err(RequestDecodeError::NumericDepth)?;
+    let Some((batch_field, _)) = EXECUTE_FIELDS
+        .iter()
+        .find(|(_, action)| matches!(action, FieldAction::Batch))
+    else {
+        return Err(RequestDecodeError::NumericCaps(
+            NumericPreflightError::Malformed,
+        ));
+    };
+    // The alias caps are defined on the request envelope: `{Execute: {batch}}`.
+    let mut envelope = Vec::with_capacity(body.len() + 16);
+    envelope.push(0x81);
+    push_uint(&mut envelope, IDS.db_request_execute);
+    envelope.push(0x81);
+    push_uint(&mut envelope, *batch_field);
+    envelope.extend_from_slice(body);
+    match validate_numeric_request_alias_caps(&envelope) {
+        // A shape refusal is the typed decode's to report.
+        Ok(()) | Err(AliasWalkError::Typed(_)) => Ok(()),
+        Err(AliasWalkError::Cap(collection)) => Err(RequestDecodeError::NumericCaps(
+            NumericPreflightError::AliasCapExceeded(collection),
+        )),
+        Err(AliasWalkError::Raw(error)) => Err(RequestDecodeError::NumericCaps(error)),
+    }
+}
+
+/// A MessagePack unsigned id, as fixint or `uint64`.
+fn push_uint(out: &mut Vec<u8>, value: u64) {
+    match u8::try_from(value) {
+        Ok(small) if small < 0x80 => out.push(small),
+        _ => {
+            out.push(0xcf);
+            out.extend_from_slice(&value.to_be_bytes());
         }
     }
 }

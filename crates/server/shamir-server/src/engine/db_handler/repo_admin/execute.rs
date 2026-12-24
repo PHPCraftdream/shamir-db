@@ -342,7 +342,7 @@ impl ShamirDbHandler {
                         ),
                     );
                 }
-                if entry.op.is_write() {
+                if entry.op.is_write() || subpre::delivers_writes(&entry.op) {
                     return backup_handlers::follower_write_refusal(&entry.op, &alias);
                 }
             }
@@ -645,6 +645,7 @@ impl ShamirDbHandler {
                                         db_name,
                                         &batch,
                                         actor.clone(),
+                                        self.execution_policy(),
                                         liveness,
                                     ),
                                     &mut response,
