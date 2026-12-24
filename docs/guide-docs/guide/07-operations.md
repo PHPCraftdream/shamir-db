@@ -952,6 +952,7 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | Серия | Тип | Метки | Что измеряет | Норма | Отклонение и первая проверка |
 |---|---|---|---|---|---|
 | `auth_attempts_total{result}` | counter | `result=success\|bad_proof\|locked_out\|unknown_user\|rate_limited\|unsupported_version\|policy\|io_or_decode` | Результаты native-аутентификации | ошибки редки | Разбить по результату, проверить трафик и credentials |
+| `shamir_audit_events_lost_total` | counter | нет | События аудита, которые не записаны: хранилище отказало или запись отклонена. После отказа хранилища журнал не пишется до перезапуска, вход и работа продолжаются | прирост 0 | Проверить место на диске и ошибки `audit append`, затем перезапустить сервер |
 | `shamir_auth_pair_slots` | gauge | нет | Занятые слоты таблицы пар (пользователь, источник) счётчика блокировок | ниже лимита таблицы | Проверить поток неудачных входов и лимиты блокировки |
 | `shamir_auth_pair_accounting_dropped{reason}` | counter | `reason=pair_quota\|pair_table_full` | Учёт неудачных входов отброшен из-за квоты пары или переполнения таблицы | прирост 0 | Проверить источник перебора и размер таблицы блокировок |
 | `shamir_post_auth_rate_limit_rejected_total` | counter | нет | Отказы посессионного лимита после auth | прирост 0 | Проверить паттерны запросов сессии |

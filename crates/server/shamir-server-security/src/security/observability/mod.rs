@@ -431,31 +431,7 @@ async fn spawn_serving(
     // "register without changing the value" — `describe_*` alone only
     // attaches metadata, the counter itself remains absent from the
     // exporter's output until first touched.
-    metrics::describe_counter!(
-        "shutdown_unclean_total",
-        metrics::Unit::Count,
-        "Shutdowns that did not complete cleanly"
-    );
-    metrics::counter!("shutdown_unclean_total").increment(0);
-    metrics::describe_counter!(
-        "auth_attempts_total",
-        metrics::Unit::Count,
-        "Number of authentication attempts, bucketed by terminal result \
-         label: success / bad_proof / locked_out / unknown_user / \
-         rate_limited / unsupported_version / policy / io_or_decode"
-    );
-    for label in [
-        "success",
-        "bad_proof",
-        "locked_out",
-        "unknown_user",
-        "rate_limited",
-        "unsupported_version",
-        "policy",
-        "io_or_decode",
-    ] {
-        metrics::counter!("auth_attempts_total", "result" => label).increment(0);
-    }
+    export::activity::process::register_process_counters();
 
     // Tx metrics — gauges snapshotted from TxMetrics every poller cycle.
     metrics::describe_gauge!(

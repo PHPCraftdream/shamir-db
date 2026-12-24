@@ -396,7 +396,7 @@ typed server error.
 
 6.1. Генерируется при первом запуске. `ed25519-dalek::SigningKey::generate()`.
 
-6.2. **Хранение priv:** `__system__/server_meta` с `chmod 600` + `mlock` (best-effort) + `disable_core_dumps` (best-effort per-OS). Backup — encrypted-at-rest **отдельно** от users data.
+6.2. **Хранение priv:** `server_meta` внутри `data_dir`; новый каталог данных создаётся с правами `0700`. Сервер не вызывает `mlock` и сам не отключает дампы памяти: в `deploy/shamir-db.service` это делает `LimitCORE=0`, файл подкачки шифрует или отключает оператор. Backup — encrypted-at-rest **отдельно** от users data.
 
 6.3. **Pinning model.** Pin = `SHA256(server_pub_key)` 32 байта, где `server_pub_key` — **raw 32-byte Ed25519 public key encoding** (RFC 8032 §5.1.5 compressed Y coordinate). НЕ SPKI/DER wrapping. Эта же raw form используется во всех `SHA256(server_pub_key)` operations (§5.2.4 identity_sig, §11.3.3 bootstrap, §12.2 rotation).
 

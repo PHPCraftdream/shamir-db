@@ -63,7 +63,8 @@ fn negotiate_subprotocol(req: &Request, resp: Response) -> Result<Response, Erro
 /// Tungstenite's accept-time message and frame ceilings bound wire buffering
 /// to 16 MiB plus the four-byte prefix, including fragmented messages.
 /// The framing adapter enforces the limit supplied by its caller only after
-/// message assembly; callers select any tighter pre-authentication limit.
+/// message assembly, so a caller that serves unauthenticated peers wraps the
+/// transport in [`crate::PreAuthLimited`].
 pub(crate) fn server_ws_config() -> WebSocketConfig {
     // `WebSocketConfig` is `#[non_exhaustive]`: build from `Default` via the
     // setters so any other field keeps its default.
@@ -114,8 +115,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     // NEW-1: cap tungstenite's per-connection buffering at the 16 MiB frame
-    // ceiling (vs. the 64 MiB default) so an unauthenticated peer can't force
-    // 64 MiB of buffering before the 4 KiB pre-auth logical check.
+    // ceiling (vs. the 64 MiB default).
     let path = path.to_string();
     // Not a hot path: once-per-handshake capture, the callback and the
     // single awaiting task are the only users.

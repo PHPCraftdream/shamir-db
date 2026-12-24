@@ -312,6 +312,10 @@ pub(crate) async fn load_snapshot_with_intent(
         .map_err(|e| SnapshotError::Io(format!("spawn_blocking join error: {e}")))??
     };
 
+    if quantizer.is_none() {
+        check_dimension(hnsw.get_point_indexation().get_data_dimension(), dim)?;
+    }
+
     // Compare the persisted parameters against the loaded f32 graph. The
     // quantized branch compares its u8 graph below, not the throwaway stub.
     if quantizer.is_none()
@@ -364,6 +368,7 @@ pub(crate) async fn load_snapshot_with_intent(
                     "quantized graph build parameters mismatch".into(),
                 ));
             }
+            check_dimension(hnsw_u8.get_point_indexation().get_data_dimension(), dim)?;
             Some((hnsw_u8, quantizer))
         } else {
             None
@@ -424,6 +429,17 @@ pub(crate) async fn load_snapshot_with_intent(
         quantization,
     );
     Ok(adapter)
+}
+
+/// The distance kernels walk two vectors of one length, so a graph of another
+/// dimension than the sidecar declares is refused. An empty graph reports 0.
+fn check_dimension(graph: usize, declared: u32) -> Result<(), SnapshotError> {
+    if graph != 0 && graph != declared as usize {
+        return Err(SnapshotError::Corrupt(format!(
+            "graph vectors hold {graph} coordinates, the sidecar declares {declared}"
+        )));
+    }
+    Ok(())
 }
 
 fn verify_section_len(section: &str, actual: u64, expected: u64) -> Result<(), SnapshotError> {

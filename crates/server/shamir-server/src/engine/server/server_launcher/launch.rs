@@ -264,11 +264,19 @@ impl ServerLauncher {
             shutdown_token.clone(),
         ));
 
+        // 4. Share the recovered chain between the writer and the scheduler
+        // so periodic checkpoints track the same state that appends advance.
+        let audit_writer = Arc::new(AuditChainWriter::new_with_shared(
+            audit_chain.clone(),
+            audit_appender.clone() as Arc<dyn AuditAppender>,
+        ));
+
         // The metrics recorder is installed later in boot, so pair-slot
         // updates published before then are lost; republish the absolute
-        // occupancy.
+        // occupancy. Lost audit events are published on the same tick.
         {
             let lockout = lockout.clone();
+            let audit_writer = Arc::clone(&audit_writer);
             let token = shutdown_token.clone();
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval_at(
@@ -281,18 +289,13 @@ impl ServerLauncher {
                         _ = token.cancelled() => break,
                         _ = tick.tick() => {
                             lockout.republish_occupancy();
+                            metrics::counter!("shamir_audit_events_lost_total")
+                                .absolute(audit_writer.lost_events());
                         }
                     }
                 }
             });
         }
-
-        // 4. Share the recovered chain between the writer and the scheduler
-        // so periodic checkpoints track the same state that appends advance.
-        let audit_writer = Arc::new(AuditChainWriter::new_with_shared(
-            audit_chain.clone(),
-            audit_appender.clone() as Arc<dyn AuditAppender>,
-        ));
 
         // 5. ShamirDb — durable system store + a pre-configured `default.main`
         //    repo backed by redb. Layout under `data_dir`:

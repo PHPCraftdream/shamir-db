@@ -16,6 +16,36 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A damaged vector index file is an error
+- Fixed: a damaged HNSW snapshot could end the server process, take memory for
+  a number it only declared, or be read past the end of a buffer. Such a
+  snapshot is refused and the index is rebuilt from the rows. A graph of
+  another dimension than its index is refused as well.
+- Fixed: on a processor with AVX2 and without FMA vector distances used
+  instructions the processor lacks.
+
+### Less room for a careless or hostile peer
+- Fixed: before the login a WebSocket peer may send 128 KiB in all. A message
+  was collected up to 16 MiB before its size was checked.
+- Fixed: an address with a line break is refused by `http_fetch`.
+- Fixed: compiled patterns of string functions take at most 256 MiB, and a full
+  cache takes new patterns. A pattern longer than 64 KiB or larger than 2 MiB
+  when compiled is `bad_regex`.
+- Fixed: peers refused by the rate limit fill the audit log no faster than one
+  record per minute, subnet and listener.
+- Added: the metric `shamir_audit_events_lost_total` counts audit events that
+  were not written.
+- Fixed: a new data directory is open to its owner only (Unix). An existing one
+  that other accounts can enter is named in the log. The systemd unit sets
+  `UMask=0077` and `LimitCORE=0`.
+- Fixed: TypeScript kept a field called `__proto__` as the prototype of the
+  row, so its members looked like fields of the row.
+- Fixed: Rust `FilterValue::from(QueryValue)` turned a value it could not convert
+  into `Null` in release builds. It panics now; use
+  `FilterValue::try_from_query_value` for values from outside.
+- Documented: how to check the signature of a release, the real lockout rule
+  and the 24 hours of a bootstrap token.
+
 ### Text search next to other conditions
 - Fixed: an `fts` condition joined with others by `and` ignored its index. The
   table was scanned, words were compared literally and nothing was ranked: with a
