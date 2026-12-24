@@ -530,7 +530,8 @@ export function isOutcomeUnknown(error: unknown): boolean {
   const shaped = error as { unknownOutcome?: unknown; transaction?: { status?: unknown } };
   if (typeof shaped.unknownOutcome === 'boolean') return shaped.unknownOutcome;
   if (shaped.transaction !== undefined) return shaped.transaction.status === 'indeterminate';
-  return error instanceof ShamirDbError && UNKNOWN_OUTCOME_CODES.has(error.code);
+  return error instanceof ShamirDbError
+    && (UNKNOWN_OUTCOME_CODES.has(error.code) || error.code.startsWith('unknown_fault('));
 }
 
 /**

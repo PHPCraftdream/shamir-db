@@ -19,6 +19,7 @@ use crate::interner_cache::naming::{Declared, RepoNames};
 /// Why the closure of a named batch could not build it. Every builder error
 /// converts with `?`.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum NamedBuildError {
     #[error(transparent)]
     Write(#[from] BuilderError),

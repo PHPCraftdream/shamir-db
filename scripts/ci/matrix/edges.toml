@@ -22,6 +22,13 @@ flags = ["ts", "live"]
 reason = "Rust query-types tests and TypeScript wire-dictionary tests read the shared protocol dictionary; the Node binding's error_wire target pins the same wire bytes, so a dictionary change must run it too; it is the wire itself, so the live client lanes run as well"
 
 [[edge]]
+paths = ["docs/guide-docs/client-server-protocol-spec/future-replies.txt"]
+crates = ["shamir-client", "shamir-client-node"]
+propagate = "tests"
+flags = ["ts"]
+reason = "the Rust client, TypeScript and Node tests read the same error replies of a newer server"
+
+[[edge]]
 paths = ["docs/guide-docs/client-server-protocol-spec/CLIENT_BROWSER.md"]
 crates = []
 propagate = "tests"

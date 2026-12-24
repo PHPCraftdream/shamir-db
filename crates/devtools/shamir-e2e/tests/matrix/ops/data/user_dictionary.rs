@@ -167,10 +167,11 @@ async fn setup(matrix: &Matrix) -> (Client, Client) {
         .create_scram_user(USER, Zeroizing::new(PASSWORD.to_string()), Vec::new())
         .await
         .expect("create the account");
-    let user = Client::connect(ConnectOptions {
-        username: USER.into(),
-        password: Zeroizing::new(PASSWORD.as_bytes().to_vec()),
-        ..options(matrix.tcp)
+    let user = Client::connect({
+        let mut new_options = options(matrix.tcp);
+        new_options.username = USER.into();
+        new_options.password = Zeroizing::new(PASSWORD.as_bytes().to_vec());
+        new_options
     })
     .await
     .expect("user login");
