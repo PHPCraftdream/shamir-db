@@ -76,7 +76,7 @@ impl Tables {
             }]);
             let validator_id = RecordId::from_ts(9_500 + number as i64);
             registry
-                .register(validator_id, &format!("key_{number}"), Arc::new(schema))
+                .register(validator_id, format!("key_{number}"), Arc::new(schema))
                 .unwrap();
             let mut child = db.get_table("default", key.child).await.unwrap();
             child.set_validator_registry(Arc::clone(&registry));
