@@ -51,7 +51,10 @@
 //! which does not happen under the realistic workload (a fixed pool of
 //! `max_active_connections` each issuing one batch at a time).
 
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicUsize, Ordering};
 use std::cell::RefCell;
+#[cfg(not(loom))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -61,6 +64,10 @@ use tokio::sync::Notify;
 #[cfg(test)]
 #[path = "tests/byte_budget_tests.rs"]
 mod tests;
+
+#[cfg(loom)]
+#[path = "tests/byte_budget_loom.rs"]
+mod loom_model;
 
 /// Shared state behind [`ByteBudget`]'s `Arc`. Split out so [`ByteBudget`]
 /// itself can be a cheap `Clone` (just bumps the `Arc` refcount).

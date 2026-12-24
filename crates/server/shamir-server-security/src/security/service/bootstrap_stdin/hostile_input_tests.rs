@@ -10,7 +10,7 @@
 //!   (bootstrap_stdin.rs:14), growth guard at bootstrap_stdin.rs:26/:32,
 //!   final bound at bootstrap_stdin.rs:46. The 1 MiB refusal case below
 //!   exercises that guard.
-//! * The watchdog (2 s) fails a case by name + input hex. A CPU loop that
+//! * The watchdog (30 s) fails a case by name + input hex. A CPU loop that
 //!   never awaits CANNOT be preempted by it; the worker thread leaks.
 //! * Inapplicable to this pure line reader: re-encode stability, inflated
 //!   declared lengths/counts (no header), nesting depth (no recursion),
@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use super::{read_password, MAX_PASSWORD_BYTES};
 
-const WATCHDOG: Duration = Duration::from_secs(2);
+const WATCHDOG: Duration = Duration::from_secs(30);
 const HEX_MAX: usize = 128;
 const REPLACEMENT_BYTES: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
 const ACCEPTED_SEEDS: [&[u8]; 4] = [

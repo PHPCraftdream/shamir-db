@@ -83,7 +83,7 @@ pub fn table_token_for(name: &str) -> u64 {
 ///
 /// S5c-X P2 (Round 6, split Round 7): the boundary for the raw component
 /// handles `info_store`, `data_store`, and `interner` is now enforced by the
-/// source-scan test `crates/engine/shamir-engine-table/tests/source_scan_tests.rs`,
+/// source scan `scripts/ci/gates/compiled/engine_handles_check.py`,
 /// which fails the build if any crate outside the engine family touches those
 /// accessors. They are `#[doc(hidden)] pub`, reserved for engine-family
 /// callers (shamir-engine-repo, shamir-engine-table, shamir-engine,

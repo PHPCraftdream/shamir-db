@@ -206,6 +206,8 @@ jobs:
         run: python3 -I scripts/ci/check_layout.py
       - name: private paths check
         run: python3 -I scripts/ci/gates/compiled/private_paths_check.py
+      - name: engine handles stay in the engine
+        run: python3 -I scripts/ci/gates/compiled/engine_handles_check.py
       - name: documentation links
         run: python3 -I .github/actions/docs/links/check.py
       # Prometheus rules (deploy/alerts): `promtool check rules` from a
@@ -295,6 +297,8 @@ jobs:
         run: python3 -I scripts/ci/check_layout.py
       - name: private paths check
         run: python3 -I scripts/ci/gates/compiled/private_paths_check.py
+      - name: engine handles stay in the engine
+        run: python3 -I scripts/ci/gates/compiled/engine_handles_check.py
       - name: documentation links
         run: python3 -I .github/actions/docs/links/check.py
       # Prometheus rules (deploy/alerts): `promtool check rules` from a
@@ -837,6 +841,12 @@ jobs:
           printenv RUSTC_WRAPPER SCCACHE_GHA_ENABLED || true
           command -v sccache || true
           sccache --show-stats || true
+      # The wire dictionary gates read every crate, but the selection runs them
+      # only for changes their own crate depends on.
+      - name: gates over the whole repository
+        if: runner.os == 'Linux'
+        shell: bash
+        run: ./scripts/test.sh -p shamir-query-types --locked --no-tests=fail -- wire_dictionary
       # Tests that live in the server binary (reading passwords, the shell) belong
       # neither to the lib archive nor to `kind(test)`.
       - name: tests of the server binary
@@ -1057,11 +1067,17 @@ jobs:
   # job in this file uses. The loom model is a regular `#[test]`; nextest
   # discovers and runs it identically.
   loom-model:
-    name: loom model (writer_drain_barrier)
+    name: loom models
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     needs: [plan, affected]
-    if: needs.plan.outputs.full == 'true' && needs.affected.outputs.run_engine == 'true' && needs.affected.outputs.tree_green != 'true'
+    if: >-
+      needs.plan.outputs.full == 'true' && needs.affected.outputs.tree_green != 'true' &&
+      (needs.affected.outputs.run_engine == 'true' ||
+      contains(needs.affected.outputs.check_args, '-p shamir-index-core') ||
+      contains(needs.affected.outputs.check_args, '-p shamir-metrics') ||
+      contains(needs.affected.outputs.check_args, '-p shamir-server-security') ||
+      contains(needs.affected.outputs.check_args, '-p shamir-tx'))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
@@ -1083,28 +1099,20 @@ jobs:
       # silently turn this job into a vacuous pass. nextest's own
       # `--no-tests=fail` (supported since 0.9.x, and by the pinned
       # 0.9.137) backs the same rule at run time.
-      - name: discover loom model tests (must be non-empty)
-        env:
-          ENGINE: ${{ needs.affected.outputs.run_engine }}
-          PIPELINE: ${{ needs.affected.outputs.run_pipeline }}
+      - name: loom models
         shell: bash
         run: |
           set -euo pipefail
-          cargo nextest list -p shamir-engine-table --features loom --lib -E 'test(loom_model)' --message-format json > loom_list.json
-          python3 -I scripts/ci/gates/compiled/loom_preflight_check.py --list-file loom_list.json --name-filter loom_model
-          rm -f loom_list.json
-          # shamir-metrics: the two-counter seqlock snapshot model (LOOM-METRICS-GATE).
-          cargo nextest list -p shamir-metrics --features loom --lib -E 'test(loom_model)' --message-format json > loom_metrics_list.json
-          python3 -I scripts/ci/gates/compiled/loom_preflight_check.py --list-file loom_metrics_list.json --name-filter loom_model
-          rm -f loom_metrics_list.json
-      - name: loom model (affected crates)
-        env:
-          ENGINE: ${{ needs.affected.outputs.run_engine }}
-          PIPELINE: ${{ needs.affected.outputs.run_pipeline }}
-        shell: bash
-        run: |
+          for package in shamir-engine-table shamir-metrics shamir-index-core shamir-tx shamir-server-security; do
+            cargo nextest list -p "$package" --features loom --lib -E 'test(loom_model)' --message-format json > loom_list.json
+            python3 -I scripts/ci/gates/compiled/loom_preflight_check.py --list-file loom_list.json --name-filter loom_model
+            rm -f loom_list.json
+          done
           cargo nextest run -p shamir-engine-table --features loom --lib -E 'test(loom_model)' --nocapture --no-tests=fail
           cargo nextest run -p shamir-metrics --features loom --lib -E 'test(loom_model)' --nocapture --no-tests=fail
+          cargo nextest run -p shamir-index-core --features loom --lib -E 'test(loom_model)' --no-tests=fail
+          cargo nextest run -p shamir-tx --features loom --lib -E 'test(loom_model)' --no-tests=fail
+          cargo nextest run -p shamir-server-security --features loom --lib -E 'test(loom_model)' --no-tests=fail
 
   # rust-guard source-integrity gates (CI-03a). Runs the workspace-excluded
   # `tools/rust-guard` binary against the whole repo: `modules` (every
@@ -1734,6 +1742,8 @@ jobs:
           python3 -I -m unittest discover -s scripts/ci/tests
           python3 -I -m unittest discover -s scripts/ci/tests/matrix
           python3 -I scripts/ci/matrix/test_matrix.py --check --metadata cargo-metadata.json
+          # Every Rust test runs in some job, also when only its file changed.
+          python3 -I scripts/ci/gates/compiled/coverage_check.py --metadata cargo-metadata.json
           python3 -I scripts/ci/matrix/test_matrix.py --backtest HEAD~30..HEAD --metadata cargo-metadata.json
           python3 -I - <<'PY'
           import json
