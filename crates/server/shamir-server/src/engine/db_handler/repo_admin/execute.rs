@@ -25,7 +25,7 @@ use super::activity::server_busy_response;
 use super::admin::{check_destructive_hmacs, refused_admin_op};
 use super::config::NodeMode;
 use super::cursor_handlers::error_response;
-use super::handler::abandon_with_session;
+use super::handler::{abandon_with_session, SlowBatch};
 use super::handlers::backup_handlers;
 use super::operator_state::table_unavailable_response;
 use super::repo_audit;
@@ -412,6 +412,7 @@ impl ShamirDbHandler {
                 Err(()) => return server_busy_response(),
             };
             let exec_id = in_flight.id();
+            let started = std::time::Instant::now();
             let cancel = std::sync::Arc::clone(in_flight.cancel_handle());
 
             // Listing is tracked but never parks behind the shared byte budget.
@@ -609,21 +610,15 @@ impl ShamirDbHandler {
                             // The pinned test seam overrides the measured
                             // duration for the decision AND the field; the
                             // response itself is untouched.
-                            let elapsed_us = self.slow_query_elapsed(response.execution_time_us);
-                            if self.slow_query.threshold_us > 0
-                                && elapsed_us > self.slow_query.threshold_us
-                            {
-                                tracing::warn!(
-                                    elapsed_us = elapsed_us,
-                                    threshold_us = self.slow_query.threshold_us,
-                                    db = db_name,
-                                    queries = batch.queries.len(),
-                                    request_id = ?response.id,
-                                    request_exec_id = exec_id.0,
-                                    client_rid = ?in_flight.client_rid(),
-                                    "slow query",
-                                );
-                            }
+                            self.warn_slow_batch(SlowBatch {
+                                measured_us: response.execution_time_us,
+                                db: db_name,
+                                user: &session.username,
+                                queries: batch.queries.len(),
+                                request_exec_id: exec_id.0,
+                                client_rid: in_flight.client_rid(),
+                                outcome: "ok",
+                            });
                             subpre::fill_subscribe_placeholders(&batch, &mut response);
                             // The bridges of this request die with the session:
                             // a revoked/kicked session stops its pushes.
@@ -656,6 +651,16 @@ impl ShamirDbHandler {
                             }
                         }
                         Err(e) => {
+                            self.warn_slow_batch(SlowBatch {
+                                measured_us: u64::try_from(started.elapsed().as_micros())
+                                    .unwrap_or(u64::MAX),
+                                db: db_name,
+                                user: &session.username,
+                                queries: batch.queries.len(),
+                                request_exec_id: exec_id.0,
+                                client_rid: in_flight.client_rid(),
+                                outcome: e.code().unwrap_or("error"),
+                            });
                             typed_canonical_refusal = is_typed_canonical_refusal(&e);
                             if typed_canonical_refusal {
                                 table_unavailable_response()

@@ -152,33 +152,45 @@ pub fn ensure_superuser(
 
     let record = password_verifier(&password_buf, kdf)?;
 
-    insert_superuser(dir, name, record)?;
-
-    // Write the token file (only in RandomToken mode).
-    let token_path = if let Some(tok) = &token_str {
-        let path = token_path_override.unwrap_or_else(|| data_dir.join(BOOTSTRAP_TOKEN_FILE));
-        if let Some(parent) = path.parent() {
-            if !parent.exists() {
-                fs::create_dir_all(parent)?;
-            }
+    // The token file comes before the account: an unwritable path must leave
+    // no account behind whose token nobody can read.
+    let token_path = match &token_str {
+        Some(token) => {
+            let path = token_path_override.unwrap_or_else(|| data_dir.join(BOOTSTRAP_TOKEN_FILE));
+            write_token_file(&path, token)?;
+            Some(path)
         }
-        fs::write(&path, tok.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&path)?.permissions();
-            perms.set_mode(0o600);
-            let _ = fs::set_permissions(&path, perms);
-        }
-        Some(path)
-    } else {
-        None
+        None => None,
     };
+
+    if let Err(error) = insert_superuser(dir, name, record) {
+        if let Some(path) = &token_path {
+            let _ = fs::remove_file(path);
+        }
+        return Err(error.into());
+    }
 
     Ok(BootstrapOutcome::Created {
         token: token_str,
         token_path,
     })
+}
+
+fn write_token_file(path: &Path, token: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    fs::write(path, token.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(path)?.permissions();
+        perms.set_mode(0o600);
+        let _ = fs::set_permissions(path, perms);
+    }
+    Ok(())
 }
 
 /// SCRAM verifier of `password` under a fresh salt. Runs Argon2id on the

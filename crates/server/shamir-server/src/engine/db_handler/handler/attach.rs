@@ -8,6 +8,17 @@ use super::export_activity::ExportActivityProjection;
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 
+/// One finished batch, as the slow-query line names it.
+pub(in crate::engine::db_handler) struct SlowBatch<'a> {
+    pub(in crate::engine::db_handler) measured_us: u64,
+    pub(in crate::engine::db_handler) db: &'a str,
+    pub(in crate::engine::db_handler) user: &'a str,
+    pub(in crate::engine::db_handler) queries: usize,
+    pub(in crate::engine::db_handler) request_exec_id: u64,
+    pub(in crate::engine::db_handler) client_rid: Option<u32>,
+    pub(in crate::engine::db_handler) outcome: &'a str,
+}
+
 /// Boot metadata captured at server launch (see `with_operator_boot`).
 /// `pub(in crate::engine::db_handler)` on purpose (= `pub(in crate::engine::db_handler)`): only
 /// the launcher attaches it and only the `operator_state` handler reads
@@ -120,5 +131,24 @@ impl ShamirDbHandler {
             return pinned;
         }
         measured
+    }
+
+    /// WARN line of a batch over the threshold, whatever its outcome.
+    pub(in crate::engine::db_handler) fn warn_slow_batch(&self, batch: SlowBatch<'_>) {
+        let elapsed_us = self.slow_query_elapsed(batch.measured_us);
+        if self.slow_query.threshold_us == 0 || elapsed_us <= self.slow_query.threshold_us {
+            return;
+        }
+        tracing::warn!(
+            elapsed_us = elapsed_us,
+            threshold_us = self.slow_query.threshold_us,
+            db = batch.db,
+            user = batch.user,
+            queries = batch.queries,
+            request_exec_id = batch.request_exec_id,
+            client_rid = ?batch.client_rid,
+            outcome = batch.outcome,
+            "slow query",
+        );
     }
 }

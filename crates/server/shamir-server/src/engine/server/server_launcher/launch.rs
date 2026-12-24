@@ -149,6 +149,9 @@ impl ServerLauncher {
             node_mode,
         } = self;
         config.validate_for_launch().map_err(BootError::from)?;
+        // Stopped before the full server binds the same address; dropped, and
+        // so stopped, when the boot fails.
+        let boot_probe = super::helpers::start_boot_probe(&config.observability.addr).await;
         // Operator boot diagnostics: wall-clock origin of this launch, used
         // with the observed format epoch for the with_operator_boot call.
         let started_at = std::time::Instant::now();
@@ -156,7 +159,6 @@ impl ServerLauncher {
             .durability
             .resolve_policy()
             .map_err(BootError::from)?;
-        config.durability.warn_unimplemented_retention();
         // Resolved BEFORE any store opens: a fallible boot step that fails
         // here has no stores and no tasks to roll back.
         let now_ns = boot_now_ns()?;
@@ -719,6 +721,9 @@ impl ServerLauncher {
                 });
             }
         };
+        if let Some(probe) = boot_probe {
+            probe.stop().await;
+        }
         // 10. Optional observability HTTP server. Spawned LAST so its
         //     `/readyz` flips to 200 only after every listener is bound.
         #[cfg(test)]
@@ -768,7 +773,6 @@ impl ServerLauncher {
                 addr,
                 state.clone(),
                 true,
-                None,
                 Some(byte_budget.clone()),
                 Some(shamir.clone()),
                 allow_public_metrics,
@@ -783,7 +787,6 @@ impl ServerLauncher {
                         addr,
                         state.clone(),
                         false,
-                        None,
                         Some(byte_budget.clone()),
                         Some(shamir.clone()),
                         allow_public_metrics,

@@ -404,3 +404,31 @@ fn a_directory_with_a_superuser_gets_no_second_one() {
         .join(crate::bootstrap::BOOTSTRAP_TOKEN_FILE)
         .exists());
 }
+
+/// A token file that cannot be written leaves no account behind, so the next
+/// boot can still issue a token.
+#[test]
+fn unwritable_token_path_creates_no_account() {
+    let dir = TempDir::new().unwrap();
+    let user_dir = FjallUserDirectory::open(dir.path().join("users.redb")).unwrap();
+    let taken = dir.path().join("taken");
+    fs::create_dir(&taken).unwrap();
+    let issue = |path: PathBuf| {
+        ensure_superuser(
+            &user_dir,
+            dir.path(),
+            DEFAULT_BOOTSTRAP_NAME,
+            BootstrapPolicy::RandomToken(Some(path)),
+            &fast_kdf(),
+        )
+    };
+    assert!(
+        issue(taken).is_err(),
+        "a directory is not writable as a file"
+    );
+    assert!(user_dir.user_id(DEFAULT_BOOTSTRAP_NAME).is_none());
+    assert!(matches!(
+        issue(dir.path().join("token.txt")),
+        Ok(BootstrapOutcome::Created { .. })
+    ));
+}

@@ -214,7 +214,7 @@ pub(super) async fn spawn_listeners(
     // Per-source-IP cap — bounds a single attacker host to a small
     // fraction of the global cap (audit §2a / top-5 #4). `0` = off.
     let per_ip_limiter =
-        PerIpLimiter::new(config.security.connection.max_active_connections_per_ip);
+        conn_limiter.per_ip(config.security.connection.max_active_connections_per_ip);
     let mut rest_addr: Option<SocketAddr> = None;
     let result = async {
         // Before the stream listeners: a control connection must find the

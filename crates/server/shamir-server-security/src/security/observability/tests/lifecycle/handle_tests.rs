@@ -43,7 +43,6 @@ async fn spawn_on_tempdir() -> (TempDir, ObservabilityHandle) {
         ObservabilityState::new(),
         false,
         None,
-        None,
         Some(Arc::new(db)),
         false,
     )
@@ -414,7 +413,6 @@ async fn cancelled_while_parked_poller_tick_joins_without_releasing_the_park() {
             state,
             false,
             None,
-            None,
             Some(Arc::new(db)),
             false,
         )
@@ -465,7 +463,6 @@ async fn released_park_lets_the_poller_tick_complete() {
             "127.0.0.1:0".parse().expect("addr"),
             state,
             false,
-            None,
             None,
             Some(Arc::new(db)),
             false,

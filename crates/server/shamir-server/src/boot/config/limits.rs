@@ -12,6 +12,7 @@ use shamir_query_types::batch::BatchLimits;
 /// entry and in-memory staging until OOM — the cap aborts the tx with
 /// `tx_too_large` before that happens.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TxLimitsConfig {
     /// Maximum total bytes that an interactive tx may stage across all
     /// its `TxExecute` calls. Over-budget aborts the tx with
@@ -41,6 +42,7 @@ fn default_max_tx_bytes() -> usize {
 /// count or an unbounded idle window would let one client block GC
 /// indefinitely.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CursorLimitsConfig {
     /// Maximum concurrently-open cursors per session. Default 16.
     #[serde(default = "default_max_cursors_per_session")]
@@ -89,6 +91,7 @@ fn default_max_cursor_page_size() -> u32 {
 /// Omitted fields use operator defaults; request limits may lower but never
 /// raise these caps or the hard engine ceilings.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueryLimitsConfig {
     /// Enforce the cumulative bytes materialized by an execution, estimated
     /// conservatively and checked before commit. Includes intermediates even

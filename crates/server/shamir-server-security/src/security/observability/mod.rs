@@ -82,7 +82,9 @@ pub use crate::security::backup_metrics::{install_backup_metrics_source, BackupM
 pub use export::activity::ActivityMetricsSnapshot;
 pub use export::activity::LoadMetricsSnapshot;
 
-pub use lifecycle::{ObservabilityHandle, ObservabilityShutdownOutcome, OBS_TASK_JOIN_TIMEOUT};
+pub use lifecycle::{
+    BootProbe, ObservabilityHandle, ObservabilityShutdownOutcome, OBS_TASK_JOIN_TIMEOUT,
+};
 
 use crate::security::backup_metrics::{
     backup_scrape_snapshot, record_backup_metrics, register_backup_metrics,
@@ -301,11 +303,6 @@ static INSTALLED_PROM_HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 /// are global and only one can be installed). The recorder still answers
 /// `/metrics` if a previous call installed one.
 ///
-/// `tx_metrics` — optional transaction metrics to bridge into Prometheus
-/// gauges. Snapshotted every 5 s in the background poller. Pass `None`
-/// when no RepoTxGate is running yet; the gauges are still registered at
-/// zero so Prometheus scrapers see them from the first scrape.
-///
 /// `shamir_db` — #984: optional `Arc<ShamirDb>` used to compute the
 /// `shamir_degraded_indexes_total` gauge (count of indexes stuck in
 /// `Building` state across all open tables). Snapshotted every 5 s in
@@ -338,14 +335,12 @@ pub async fn spawn(
     addr: SocketAddr,
     state: Arc<ObservabilityState>,
     install_recorder: bool,
-    tx_metrics: Option<Arc<shamir_tx::TxMetrics>>,
     allow_public_metrics: bool,
 ) -> Result<ObservabilityHandle, ObservabilityError> {
     spawn_with_byte_budget(
         addr,
         state,
         install_recorder,
-        tx_metrics,
         None,
         None,
         allow_public_metrics,
@@ -368,7 +363,6 @@ pub async fn spawn_with_byte_budget(
     addr: SocketAddr,
     state: Arc<ObservabilityState>,
     install_recorder: bool,
-    tx_metrics: Option<Arc<shamir_tx::TxMetrics>>,
     byte_budget: Option<ByteBudget>,
     shamir_db: Option<Arc<shamir_db::ShamirDb>>,
     allow_public_metrics: bool,
@@ -406,14 +400,13 @@ pub async fn spawn_with_byte_budget(
         None
     };
 
-    spawn_serving(addr, state, prom_handle, tx_metrics, byte_budget, shamir_db).await
+    spawn_serving(addr, state, prom_handle, byte_budget, shamir_db).await
 }
 
 async fn spawn_serving(
     addr: SocketAddr,
     state: Arc<ObservabilityState>,
     prom_handle: Option<PrometheusHandle>,
-    tx_metrics: Option<Arc<shamir_tx::TxMetrics>>,
     byte_budget: Option<ByteBudget>,
     shamir_db: Option<Arc<shamir_db::ShamirDb>>,
 ) -> Result<ObservabilityHandle, ObservabilityError> {
@@ -433,39 +426,6 @@ async fn spawn_serving(
     // exporter's output until first touched.
     export::activity::process::register_process_counters();
 
-    // Tx metrics — gauges snapshotted from TxMetrics every poller cycle.
-    metrics::describe_gauge!(
-        "shamir_tx_started_total",
-        metrics::Unit::Count,
-        "Transactions started"
-    );
-    metrics::describe_gauge!(
-        "shamir_tx_committed_total",
-        metrics::Unit::Count,
-        "Transactions committed"
-    );
-    metrics::describe_gauge!(
-        "shamir_tx_aborted_ssi_total",
-        metrics::Unit::Count,
-        "SSI conflict aborts"
-    );
-    metrics::describe_gauge!(
-        "shamir_tx_aborted_expired_total",
-        metrics::Unit::Count,
-        "Expired tx aborts"
-    );
-    metrics::describe_gauge!(
-        "shamir_tx_aborted_storage_total",
-        metrics::Unit::Count,
-        "Storage error aborts"
-    );
-    metrics::describe_gauge!("shamir_gc_runs_total", metrics::Unit::Count, "GC runs");
-    metrics::describe_gauge!(
-        "shamir_gc_entries_deleted_total",
-        metrics::Unit::Count,
-        "GC entries deleted"
-    );
-
     // #984 — degraded (non-Ready) index count gauge. O(number of
     // indexes across ALREADY-OPEN tables), in-memory only, zero store
     // reads. Does NOT force-open closed tables — so the gauge reflects
@@ -478,18 +438,11 @@ async fn spawn_serving(
          currently-open tables only. Zero store reads — inspects in-memory \
          index registries. Does NOT open closed tables; an index on a \
          table that has never been queried since boot is invisible here \
-         until first access opens it. Non-zero means an operator should \
-         run doctor::repair() to rebuild the stuck index(es)."
+         until first access opens it. An index being built also counts; \
+         check the log before repairing with the doctor command (offline)."
     );
 
     // Zero-touch registration so gauges appear in /metrics from first scrape.
-    metrics::gauge!("shamir_tx_started_total").set(0.0);
-    metrics::gauge!("shamir_tx_committed_total").set(0.0);
-    metrics::gauge!("shamir_tx_aborted_ssi_total").set(0.0);
-    metrics::gauge!("shamir_tx_aborted_expired_total").set(0.0);
-    metrics::gauge!("shamir_tx_aborted_storage_total").set(0.0);
-    metrics::gauge!("shamir_gc_runs_total").set(0.0);
-    metrics::gauge!("shamir_gc_entries_deleted_total").set(0.0);
     metrics::gauge!("shamir_degraded_indexes_total").set(0.0);
 
     // VIS-4c: visibility acknowledgement/reconciliation family, zero-touch.
@@ -532,7 +485,6 @@ async fn spawn_serving(
     // `server/server_handle.rs`'s `shutdown_token` doc comment.
     let shutdown = CancellationToken::new();
     let shutdown_for_poller = shutdown.clone();
-    let tx_metrics_clone = tx_metrics;
     let shamir_db_clone = shamir_db.clone();
     #[cfg(test)]
     let poller_park_state = state.clone();
@@ -564,17 +516,6 @@ async fn spawn_serving(
                             let _ = release.await;
                         }
                         collector.collect();
-                        if let Some(ref tx_m) = tx_metrics_clone {
-                            let snap = tx_m.snapshot();
-                            metrics::gauge!("shamir_tx_started_total").set(snap.txs_started as f64);
-                            metrics::gauge!("shamir_tx_committed_total").set(snap.txs_committed as f64);
-                            metrics::gauge!("shamir_tx_aborted_ssi_total").set(snap.txs_aborted_ssi as f64);
-                            metrics::gauge!("shamir_tx_aborted_expired_total").set(snap.txs_aborted_expired as f64);
-                            metrics::gauge!("shamir_tx_aborted_storage_total").set(snap.txs_aborted_storage as f64);
-                            record_transactions_metrics(&snap);
-                            metrics::gauge!("shamir_gc_runs_total").set(snap.gc_runs as f64);
-                            metrics::gauge!("shamir_gc_entries_deleted_total").set(snap.gc_entries_deleted as f64);
-                        }
                         // #984: degraded-index count — O(indexes) in-memory walk,
                         // zero store reads.
                         if let Some(ref db) = shamir_db_clone {
@@ -660,7 +601,7 @@ pub(crate) async fn spawn_with_prom_handle_for_tests(
     byte_budget: Option<ByteBudget>,
     shamir_db: Option<Arc<shamir_db::ShamirDb>>,
 ) -> Result<ObservabilityHandle, ObservabilityError> {
-    spawn_serving(addr, state, prom, None, byte_budget, shamir_db).await
+    spawn_serving(addr, state, prom, byte_budget, shamir_db).await
 }
 
 #[derive(Clone)]
@@ -869,6 +810,7 @@ pub(crate) fn sample_gate_metrics(db: &shamir_db::ShamirDb) {
                 let snapshot = handle.durability_metrics_snapshot();
                 record_durability_metrics(&db_name, &repo, &snapshot);
                 record_storage_metrics(&db_name, &repo, &snapshot);
+                record_transactions_metrics(&db_name, &repo, &handle.tx_metrics().snapshot());
                 let query_snapshot = handle.query_metrics_snapshot();
                 record_engine_metrics(&db_name, &repo, &query_snapshot);
             }

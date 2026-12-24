@@ -826,3 +826,40 @@ async fn get_record_logs_slow_query_past_the_threshold_and_not_when_disabled() {
     let (level, _message) = &records[0];
     assert_eq!(level, "WARN");
 }
+
+/// A batch that ends in an error is as slow as one that succeeds.
+#[tokio::test]
+async fn failed_batch_past_the_threshold_is_logged_with_its_outcome() {
+    let (dispatch, captured) = slow_query_dispatch();
+    let handler = build_handler(QueryLimitsCap::UNLIMITED)
+        .await
+        .with_slow_query(SlowQueryConfig {
+            threshold_us: 1_000,
+        })
+        .with_slow_query_elapsed(1_001);
+    let mut batch = Batch::new();
+    batch.id(1).query("rows", Query::from("no_such_table"));
+    let response = send_captured(
+        &handler,
+        &alice_session(),
+        DbRequest::Execute {
+            query_version: crate::version::CURRENT_QUERY_LANG_VERSION,
+            db: "app".into(),
+            batch: batch.build(),
+        },
+        &dispatch,
+    )
+    .await;
+    assert!(
+        matches!(response, DbResponse::Error { .. }),
+        "an unknown table is refused: {response:?}"
+    );
+    let records = captured.lock().expect("slow-query capture mutex");
+    assert_eq!(records.len(), 1, "exactly one slow-query WARN");
+    let (level, message) = &records[0];
+    assert_eq!(level, "WARN");
+    assert!(
+        message.contains("outcome=") && !message.contains("outcome=\"ok\""),
+        "{message}"
+    );
+}
