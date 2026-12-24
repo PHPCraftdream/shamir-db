@@ -23,6 +23,7 @@ use crate::server::bootstrap_mode::BootstrapMode;
 use crate::server_meta::ServerMetaStore;
 use crate::user_directory::FjallUserDirectory;
 
+use super::data_dir;
 use super::helpers::{
     bind_backup_owner, boot_now_ns, kdf_from_config, log_bootstrap_outcome, resolve_backup,
 };
@@ -47,7 +48,7 @@ pub(super) async fn open(
     bootstrap: &BootstrapMode,
 ) -> Result<DurableStores, BootError> {
     // 1. Durable stores.
-    std::fs::create_dir_all(&config.data_dir)?;
+    data_dir::ensure(&config.data_dir)?;
     let backup = resolve_backup(config)?;
 
     // Single-instance guard: acquire an advisory OS file lock on
