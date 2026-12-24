@@ -503,6 +503,7 @@ pub(in crate::query::batch) fn plan_abort_reason(error: &BatchError) -> Transact
                 | "persist_failed"
                 | "cascade_drop_failed"
                 | "seed_upstream_unavailable"
+                | "seed_storage_failure"
                 | "migration_start_error"
                 | "migration_cutover_error"
                 | "subscription_catalogue_invalid" => Some(TransactionAbortReason::Internal),

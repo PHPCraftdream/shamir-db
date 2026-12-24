@@ -37,6 +37,24 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   through an index, and a stored `float32` compared with a large integer was
   rounded.
 
+### Replication, doctor and history
+- Fixed: a storage failure during a replication seed check was reported as
+  `seed_wrong_scope`, `seed_conflicting_binding` or `seed_incomplete_install`,
+  and a profile that could not be read passed as "no profile". It is now refused
+  with `seed_storage_failure` (`internal_error` over the network), and the cause is in
+  the server log.
+- Fixed: `doctor` compared only the number of index entries, so a wrong entry, or
+  a missing one next to a surplus one, stayed unnoticed. It now compares every
+  entry with the rows and `--apply` repairs `fts` and `functional` indexes too.
+  A vector index is compared by the rows it holds, not by the vector values.
+- Fixed: rows written by one commit share its commit time, and removing one row
+  removed the time for all of them, so under retention by age the others stayed
+  for ever. The time now goes with the last of them. Rows affected before this
+  release are not repaired. An earlier build reads such a time as unknown.
+- Fixed: a deleted row left its removal marker, commit time and memory entry
+  for ever. They go once no snapshot and no retention needs them; rows deleted
+  before a restart go with `PurgeHistory`.
+
 ### Changefeed journal
 - Fixed (security): the changefeed journal was never cut, so the disk grew without
   end and deleted data stayed readable. It now keeps 7 days and at most 1 GiB per
