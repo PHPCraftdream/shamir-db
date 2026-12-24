@@ -102,8 +102,9 @@ impl CompletionTracker {
         let _ = self.abort_coverage.set(coverage);
     }
 
-    /// Taking and releasing the bucket lock of `version`: an access to `states`
-    /// has one on each side.
+    /// The bucket lock of `version`: released by the insert, taken by the read.
+    /// A read that finds no entry thereby comes before the insert, which then
+    /// sees the watermark the reader left.
     #[cfg(loom)]
     fn bucket_lock(&self, version: u64) {
         self.buckets[(version % 4) as usize].fetch_add(1, Ordering::AcqRel);
@@ -119,8 +120,6 @@ impl CompletionTracker {
         if version <= current_wm {
             return; // already compacted
         }
-        #[cfg(loom)]
-        self.bucket_lock(version);
         let _ = self.states.insert_sync(version, state);
         #[cfg(loom)]
         self.bucket_lock(version);
@@ -233,8 +232,6 @@ impl CompletionTracker {
             let completed = self.states.read_sync(&next, |_, s| {
                 matches!(s, State::Materialized | State::Aborted)
             });
-            #[cfg(loom)]
-            self.bucket_lock(next);
 
             match completed {
                 Some(true) => {
@@ -256,11 +253,7 @@ impl CompletionTracker {
                                 self.progress.notify_waiters();
                             }
                             // Successfully advanced — remove the entry.
-                            #[cfg(loom)]
-                            self.bucket_lock(next);
                             let _ = self.states.remove_sync(&next);
-                            #[cfg(loom)]
-                            self.bucket_lock(next);
                         }
                         Err(_) => {
                             // Another thread advanced; retry from top.

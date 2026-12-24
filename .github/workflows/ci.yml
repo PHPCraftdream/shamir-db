@@ -1144,11 +1144,14 @@ jobs:
             python3 -I scripts/ci/gates/compiled/loom_preflight_check.py --list-file loom_list.json --name-filter loom_model
             rm -f loom_list.json
           done
-          cargo nextest run -p shamir-engine-table --features loom --lib -E 'test(loom_model)' --nocapture --no-tests=fail
-          cargo nextest run -p shamir-metrics --features loom --lib -E 'test(loom_model)' --nocapture --no-tests=fail
-          cargo nextest run -p shamir-index-core --features loom --lib -E 'test(loom_model)' --no-tests=fail
-          cargo nextest run -p shamir-tx --features loom --lib -E 'test(loom_model)' --no-tests=fail
-          cargo nextest run -p shamir-server-security --features loom --lib -E 'test(loom_model)' --no-tests=fail
+          # Every crate runs, also when an earlier one failed.
+          rc=0
+          cargo nextest run -p shamir-engine-table --features loom --lib -E 'test(loom_model)' --nocapture --no-tests=fail || rc=1
+          cargo nextest run -p shamir-metrics --features loom --lib -E 'test(loom_model)' --nocapture --no-tests=fail || rc=1
+          cargo nextest run -p shamir-index-core --features loom --lib -E 'test(loom_model)' --no-tests=fail || rc=1
+          cargo nextest run -p shamir-tx --features loom --lib -E 'test(loom_model)' --no-tests=fail || rc=1
+          cargo nextest run -p shamir-server-security --features loom --lib -E 'test(loom_model)' --no-tests=fail || rc=1
+          exit $rc
 
   # rust-guard source-integrity gates (CI-03a). Runs the workspace-excluded
   # `tools/rust-guard` binary against the whole repo: `modules` (every
