@@ -2,6 +2,7 @@
 //! restart reload, ALTER merge/live swap, validation failures, ACLs, legacy
 //! records, backend behavior, and unprotected-path negative controls.
 
+use crate::wait_released::wait_released;
 use core::num::NonZeroU64;
 
 use shamir_collections::TMap;
@@ -102,24 +103,12 @@ fn expect_effective(
     assert_eq!(durability.replication_serve, Some(Some(serve)));
 }
 
-/// Re-open a durable ShamirDb on the same system-store path, retrying
-/// briefly while the dropped instance's store still holds the fjall file lock
-/// (the lock is released lazily after the drop).
+/// Reopens once the dropped instance has released its stores.
 async fn reopen_durable(system_path: std::path::PathBuf) -> ShamirDb {
-    for _ in 0..100 {
-        match ShamirDb::init(SystemStoreConfig::Fjall(system_path.clone())).await {
-            Ok(db) => return db,
-            Err(e) => {
-                let message = e.to_string();
-                assert!(
-                    message.contains("Locked"),
-                    "unexpected reopen error: {message}",
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-        }
-    }
-    panic!("fjall lock was not released within the retry window");
+    wait_released(&system_path).await;
+    ShamirDb::init(SystemStoreConfig::Fjall(system_path))
+        .await
+        .expect("reopen the system store")
 }
 
 fn synced_override() -> DurabilityOverride {

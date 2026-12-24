@@ -6,6 +6,8 @@ mod enforcement_dml_e2e;
 mod indexes;
 mod query_admin;
 mod query_buffer_config;
+#[path = "../../src/wait_released.rs"]
+mod wait_released;
 
 #[path = "changefeeds/support/row_util.rs"]
 mod row_util;

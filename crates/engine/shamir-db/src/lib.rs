@@ -25,6 +25,8 @@ pub use shamir_storage::error::{DbError, DbResult};
 pub mod repl_binding;
 pub mod replication_wait;
 pub mod shamir_db;
+#[cfg(test)]
+mod wait_released;
 
 // Top-level convenience re-exports — `shamir_db::ShamirDb` etc. resolve
 // without forcing callers to type the full `shamir_db::*` path.
