@@ -397,7 +397,9 @@ async fn a_later_snapshot_page_starts_after_the_previous_one() {
         let got: Vec<RecordId> = page.records.iter().filter_map(row_id).collect();
         assert_eq!(got, ids[skipped..skipped + 10], "{n} rows");
         let fetched = fetched.0.load(Ordering::Relaxed);
-        assert!(fetched <= FULL_SCAN_BATCH as u64, "{n} rows: {fetched}");
+        // The last row of a batch is complete only when the next batch is read,
+        // so the stream hands out just under two of them at once.
+        assert!(fetched < 2 * FULL_SCAN_BATCH as u64, "{n} rows: {fetched}");
     }
 }
 
