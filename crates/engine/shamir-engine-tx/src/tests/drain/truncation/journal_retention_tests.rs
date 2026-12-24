@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::changefeed::version_key;
-use shamir_tx::{ChangelogStore as _, IsolationLevel};
+use shamir_tx::IsolationLevel;
 use shamir_types::types::value::InnerValue;
 
 use crate::repo::{BoxRepo, DurabilityPolicy, RepoInstance, SeedHold};

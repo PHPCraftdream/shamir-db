@@ -15,8 +15,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 use smallvec::smallvec;
 
-use super::super::super::support::FkTestResolver;
-use super::super::support::{intern_field_ids, make_scope, read_all_field};
+use super::super::support::{intern_field_ids, make_scope, read_all_field, FkTestResolver};
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::tests::executor::common::default_repo_scope;
 use crate::query::batch::{

@@ -33,8 +33,6 @@ use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoConfig;
 use crate::table::{TableConfig, TableManager};
 use shamir_storage::error::{DbError, DbResult};
-use shamir_tx::IsolationLevel;
-use shamir_tx::{TxContext, TxId};
 
 // ── Test resolver ───────────────────────────────────────────────────────────
 

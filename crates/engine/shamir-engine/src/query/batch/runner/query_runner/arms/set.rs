@@ -172,7 +172,7 @@ impl<'a> QueryRunner<'a> {
                         .await
                         .map_err(|e| (e, None))?;
                     #[cfg(test)]
-                    super::super::super::fk_isolation::fire_set_after_begin_hook().await;
+                    super::super::fk_isolation::fire_set_after_begin_hook().await;
                     // F-28 Step 5 (S3-C): child-side hook, implicit path.
                     require_footprint_if_fk_child(
                         self.resolver,
