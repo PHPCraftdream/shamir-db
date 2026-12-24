@@ -386,8 +386,7 @@ fn sid_to_string(sid: PSID) -> io::Result<String> {
 }
 
 /// Opens the current process token, reads its `TOKEN_USER` and runs
-/// `use_it` on it. The token handle is
-/// closed on every exit path;
+/// `use_it` on it. The token handle is closed on every exit path.
 fn with_process_token_user<T>(use_it: impl FnOnce(&TOKEN_USER) -> io::Result<T>) -> io::Result<T> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: `GetCurrentProcess()` returns a pseudo-handle that needs no
