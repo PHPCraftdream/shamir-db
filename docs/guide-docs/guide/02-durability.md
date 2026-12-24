@@ -164,7 +164,7 @@ commit-time классификации: `tx_conflict`, `unique_violation`,
 
 Тело `for_each` с собственным `transactional: true` разбирает исход коммита
 явно по `status`
-(`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms_read.rs`):
+(`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms/read.rs`):
 
 * `aborted` на первой итерации — итерация падает с кодом из `abort_code`
   (или `transaction_aborted`, если кода нет): коммита не было, поэтому пустой
@@ -173,20 +173,20 @@ commit-time классификации: `tx_conflict`, `unique_violation`,
   `transaction_aborted`: код причины остаётся в тексте
   (`abort code tx_conflict`) вместе с числом закоммиченных итераций, потому что
   повтор внешнего батча повторил бы закоммиченный префикс
-  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms_read.rs`);
+  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms/read.rs`);
 * `indeterminate` — итерация падает с кодом `wal_requires_reopen`: коммит МОГ
   пройти (WAL-кадр, возможно, записан), поэтому цикл останавливается — иначе
   результирующий список имел бы неизвестный префикс. Если известна
   предпринятая версия коммита, ошибка типизирована (`WalOutcomeUnknown`, версия
   в тексте); без версии текст берётся из `reason`/`error`. Клиент обязан сначала
   согласовать исход (reopen и WAL replay), а не повторять слепо
-  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms_read.rs`);
+  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms/read.rs`);
 * `committed` — результаты итерации добавляются в список; если же обязательный
   синхронный flush после коммита не удался, цикл останавливается с кодом
   `wal_durability` (коммит состоялся, код не похож на отмену)
-  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms_read.rs`);
+  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms/read.rs`);
 * любой другой статус — отказ с фиксированным кодом `internal`
-  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms_read.rs`).
+  (`crates/engine/shamir-engine/src/query/batch/runner/query_runner/arms/read.rs`).
 
 Уже закоммиченный префикс при этом НЕ откатывается: каждая итерация коммитит
 свою собственную транзакцию, поэтому ошибка на поздней итерации означает
