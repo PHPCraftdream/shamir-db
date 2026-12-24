@@ -770,7 +770,7 @@ impl TableManager {
         let attach_version = !numeric || ctx.resolve_interner_id("_version").is_some();
         let attach_ts = !numeric || ctx.resolve_interner_id("_ts").is_some();
         for (id, version, ts, value_bytes) in rows {
-            if !out_records.is_empty() && out_records.len() % FULL_SCAN_BATCH == 0 {
+            if !out_records.is_empty() && out_records.len().is_multiple_of(FULL_SCAN_BATCH) {
                 tokio::task::yield_now().await;
             }
             // Project directly from the version's storage bytes via the

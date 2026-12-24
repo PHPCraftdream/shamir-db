@@ -217,7 +217,7 @@ impl<'a, 'c> AggregateScan<'a, 'c> {
         let mut result: Vec<QueryValue> = Vec::with_capacity(groups.len());
         for (_, group) in groups {
             result.push(group.finish(interner)?);
-            if result.len() % YIELD_GROUPS == 0 {
+            if result.len().is_multiple_of(YIELD_GROUPS) {
                 tokio::task::yield_now().await;
             }
         }

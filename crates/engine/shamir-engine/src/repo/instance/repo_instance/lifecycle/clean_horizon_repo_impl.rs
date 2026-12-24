@@ -33,13 +33,13 @@ impl RepoInstance {
         let drainer = self.core.horizon().drainer_cell().get().map(Arc::downgrade);
         drop(self);
         if let Some(drainer) = drainer {
-            tokio::time::timeout(Duration::from_secs(30), async {
+            let left = tokio::time::timeout(Duration::from_secs(30), async {
                 while drainer.upgrade().is_some() {
                     tokio::task::yield_now().await;
                 }
             })
-            .await
-            .expect("the drain task leaves with its repository");
+            .await;
+            assert!(left.is_ok(), "the drain task leaves with its repository");
         }
     }
 
