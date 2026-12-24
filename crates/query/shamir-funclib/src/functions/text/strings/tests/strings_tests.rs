@@ -420,3 +420,54 @@ fn rv_funclib_64320f3c_regex_cache_entries_survive_churn() {
         "cached patterns must not be bulk-evicted when the cache fills"
     );
 }
+
+/// Short arguments can name a result of terabytes: it is refused by its size,
+/// before it is built.
+#[test]
+fn a_text_too_long_to_build_is_refused() {
+    let r = reg();
+    let long = "a".repeat(4 << 20);
+    let refused = |name: &str, args: &[QueryValue]| {
+        assert_eq!(
+            r.call(name, args).unwrap_err().code,
+            "out_of_range",
+            "{name}"
+        );
+    };
+    refused("replace", &[s(&long), s("a"), s(&long)]);
+    refused("replace", &[s(&long), s(""), s("0123456789")]);
+    refused("reg_replace", &[s(&long), s("a"), s(&long)]);
+    refused(
+        "reg_replace",
+        &[s(&long), s("a+"), s(&"$0".repeat(1 << 20))],
+    );
+    let many: Vec<_> = (0..5).map(|_| s(&long)).collect();
+    refused("concat", &many);
+}
+
+#[test]
+fn bounded_replacements_keep_their_results() {
+    let r = reg();
+    let call = |name: &str, args: &[&str]| {
+        let args: Vec<_> = args.iter().map(|a| s(a)).collect();
+        r.call(name, &args).unwrap()
+    };
+    assert_eq!(call("replace", &["ab", "", "-"]), s("-a-b-"));
+    assert_eq!(call("replace", &["aXbX", "X", "yy"]), s("ayybyy"));
+    for (text, pattern, replacement) in [
+        ("2026-12-24", r"(\d+)-(\d+)-(\d+)", "$3.$2.$1"),
+        ("a1b22c", r"(?P<n>\d+)", "<${n}>$$"),
+        ("abc", "", "-"),
+        ("none", "x", "y"),
+        ("aaa", "a", ""),
+    ] {
+        let expected = regex::Regex::new(pattern)
+            .unwrap()
+            .replace_all(text, replacement)
+            .into_owned();
+        assert_eq!(
+            call("reg_replace", &[text, pattern, replacement]),
+            s(&expected)
+        );
+    }
+}

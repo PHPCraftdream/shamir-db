@@ -10,6 +10,8 @@ use shamir_engine_query::query::filter::{filter_value_to_inner, FilterValue};
 use shamir_engine_query::query::read::{exec, ReadQuery};
 use shamir_index::backend::{FtsMode, IndexQuery};
 use shamir_index::base_index::index_definition::PlannedIndex;
+use shamir_index::expr::IndexExpr;
+use shamir_index::kind::IndexKind;
 use shamir_index::vector::SearchOpts;
 use shamir_query_types::read::{FieldTarget, NullsOrder, OrderByItem, OrderDirection};
 use shamir_query_types::write::DVal;
@@ -27,6 +29,23 @@ fn target_source_ids(field: &FieldTarget) -> Option<Vec<u64>> {
         FieldTarget::Source(path) => Some(path.segments().iter().map(|id| id.get()).collect()),
         _ => None,
     }
+}
+
+/// Whether a functional index of `kind` holds the results of `expr_op` applied
+/// to the field at `path`.
+fn computes(kind: &IndexKind, expr_op: &str, path: &[u64]) -> bool {
+    let IndexKind::Functional(config) = kind else {
+        return false;
+    };
+    let (name, inner) = match &config.expr {
+        IndexExpr::Lower(inner) => ("lower", inner),
+        IndexExpr::Upper(inner) => ("upper", inner),
+        IndexExpr::Trim(inner) => ("trim", inner),
+        IndexExpr::Length(inner) => ("length", inner),
+        IndexExpr::Scalar { name, inner } => (name.as_str(), inner),
+        _ => return false,
+    };
+    name == expr_op && matches!(&**inner, IndexExpr::Field(field) if field.as_slice() == path)
 }
 
 /// The integer above `i64::MAX` a string literal also stands for: a filter
@@ -160,15 +179,21 @@ impl TableManager {
                 Ok(Some(result.into()))
             }
             Filter::Computed {
-                field, cmp, value, ..
-            } if cmp == "eq" => {
+                expr_op,
+                field,
+                cmp,
+                value,
+                expr_args,
+            } if cmp == "eq" && expr_args.as_ref().is_none_or(|args| args.is_empty()) => {
                 let Some(interned) = target_source_ids(field) else {
                     return Ok(None);
                 };
                 // P0-3a (#1038): if the functional backend is being dropped, fall back to None
                 // (caller will try other index types or full scan).
                 let lease = match registry
-                    .lease_by_field_and_kind(&interned, "functional")
+                    .lease_matching(&interned, "functional", |kind| {
+                        computes(kind, expr_op, &interned)
+                    })
                     .await
                 {
                     Err(DbError::IndexDrainInProgress(_)) => return Ok(None),
@@ -180,6 +205,10 @@ impl TableManager {
                 let Some(resolved) = filter_value_to_inner(value) else {
                     return Ok(None);
                 };
+                // The index stores a missing field as null; a scan does not match it.
+                if matches!(resolved, InnerValue::Null) {
+                    return Ok(None);
+                }
                 let canonical =
                     shamir_index::functional_backend::FunctionalBackend::hash_value(&resolved);
                 let result = backend

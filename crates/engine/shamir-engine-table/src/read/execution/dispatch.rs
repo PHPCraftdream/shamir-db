@@ -649,7 +649,6 @@ impl TableManager {
                         interner,
                         idx_name,
                         &lookup_sets,
-                        residual.as_ref(),
                         contract,
                         start,
                     )

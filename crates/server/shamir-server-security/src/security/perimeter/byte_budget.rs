@@ -54,6 +54,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use shamir_tx::{CancelHandle, WaitState};
 use tokio::sync::Notify;
@@ -61,6 +62,10 @@ use tokio::sync::Notify;
 #[cfg(test)]
 #[path = "tests/byte_budget_tests.rs"]
 mod tests;
+
+/// How long a request waits for the shared budget before it is refused with
+/// nothing executed.
+pub const RESPONSE_BUDGET_WAIT: Duration = Duration::from_secs(30);
 
 /// Shared state behind [`ByteBudget`]'s `Arc`. Split out so [`ByteBudget`]
 /// itself can be a cheap `Clone` (just bumps the `Arc` refcount).
@@ -192,6 +197,14 @@ impl ByteBudget {
             // wake, so we re-check rather than assume we now have room.
             notified.await;
         }
+    }
+
+    /// Reserve bytes as in [`Self::acquire`], or return `None` when `wait` ends
+    /// first.
+    ///
+    /// cancel-safe: yes, as [`Self::acquire`].
+    pub async fn acquire_within(&self, bytes: usize, wait: Duration) -> Option<ByteBudgetGuard> {
+        tokio::time::timeout(wait, self.acquire(bytes)).await.ok()
     }
 
     /// Reserve bytes as in [`Self::acquire`], or return `None` if cancelled.

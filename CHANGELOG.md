@@ -16,6 +16,52 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Requests that could exhaust the server
+- Fixed (security): writing a reply has a time limit, 30 s plus the time the reply
+  takes at 128 KiB/s; then the connection is closed and its share of the response
+  budget is free again. A request waits for the budget 30 s at most: then it is
+  refused with `server_busy`, with nothing executed.
+- Fixed: one transaction whose journal entry was longer than 64 MiB (an `UPDATE` of
+  a large table) closed the repository for writes until the process was restarted.
+  It is refused alone with `tx_too_large`, and nothing of it is written.
+- Fixed (security): operands nested in operands are refused before they are
+  decoded, and an operand is held to the nesting limit of a frame.
+- Fixed (security): `strings/concat`, `strings/replace`, `strings/reg_replace` and
+  `arrays/join` refuse a result above 16 MiB with `out_of_range` before building
+  it. `text/levenshtein` and `text/jaro_winkler` refuse texts whose lengths
+  multiply to more than 16,777,216.
+
+### Writes that changed the wrong rows or fields
+- Fixed (data loss): an `upsert` of an existing row reset every field that has a
+  schema `default` and was not given. A default now fills a field on insert only.
+- Fixed (data loss): a null key of a parent row matched every child with a null
+  reference. `CASCADE` deleted or re-keyed such children, `SET NULL` touched them
+  and `RESTRICT` refused. A null references nothing.
+- Fixed: inside a transaction `UPDATE` and `DELETE` picked rows by their values
+  from before it, so a row the transaction had already changed was still found by
+  its old value. Rows are now judged as the transaction sees them, and
+  `DELETE … RETURNING` answers with those values.
+- Fixed (data loss): a row found through an index is checked against the whole
+  condition before it is returned, updated or deleted. After concurrent writes of
+  one row an index entry can outlive its value, and `DELETE WHERE status = 'a'`
+  could remove a row with another status.
+- Fixed (data loss): two transactions that wrote one row at about the same time
+  could leave index entries for a value the row no longer has, or none for the
+  value it has. It took one update of an indexed field between the write and the
+  commit of another transaction. Commits of one row now follow each other, and
+  entries of every kind of index are planned from the value the row has then.
+- Fixed: a row deleted by one transaction and updated by another comes back, as
+  documented, but only the updated fields were indexed: it was not found by the
+  others, and a unique value it held could be given to a second row.
+- Fixed: an index created between a write and its commit kept the old value.
+- Fixed: an `UPDATE` that removed a vector from a row left it in the vector index.
+- Entries left by the older version stay: drop and create the regular, unique and
+  sorted indexes of a table that parallel transactions wrote.
+- Fixed: a journal that ends in zeros, as a power loss can leave it, kept the
+  repository from opening. The zeros are cut like any torn tail.
+- Fixed: a functional index answered for any function of its field: with an index
+  on `lower(name)` a search for `upper(name)` found nothing.
+
 ### Text search next to other conditions
 - Fixed: an `fts` condition joined with others by `and` ignored its index. The
   table was scanned, words were compared literally and nothing was ranked: with a

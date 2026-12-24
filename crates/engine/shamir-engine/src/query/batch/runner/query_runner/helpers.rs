@@ -583,6 +583,7 @@ fn db_error_abort_reason(error: &shamir_storage::error::DbError) -> Option<Trans
         }
         DbError::AtomicBatchUnsupported(_) => Some(TransactionAbortReason::UnsupportedOperation),
         DbError::NestingTooDeep { .. } => Some(TransactionAbortReason::NestingTooDeep),
+        DbError::TransactionTooLarge { .. } => Some(TransactionAbortReason::TxTooLarge),
         _ => None,
     }
 }

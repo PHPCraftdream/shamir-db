@@ -182,6 +182,12 @@ pub(super) async fn collect_parent_values(
     Ok(result)
 }
 
+/// The key children may reference in a parent row. A null references nothing,
+/// so no child belongs to the row by it.
+fn referenced_key(leaf: &InnerValue) -> Option<QueryValue> {
+    inner_value_scalar_to_qv(leaf).filter(|key| !matches!(key, QueryValue::Null))
+}
+
 /// Decode a row's bytes (`RecordView`, falling back to `InnerValue` for
 /// non-map records — same two-step decode `record_field_matches_by_id`
 /// uses) and extract the scalar at `path` as an owned `QueryValue`.
@@ -209,12 +215,12 @@ fn extract_ref_field_value(
             .map_err(|error| shamir_storage::error::DbError::Codec(error.to_string()))?;
         return Ok(view
             .materialize_at(path)
-            .and_then(|leaf| inner_value_scalar_to_qv(&leaf)));
+            .and_then(|leaf| referenced_key(&leaf)));
     }
     match InnerValue::from_bytes(bytes.clone()) {
         Ok(tree) => Ok(tree
             .materialize_at(path)
-            .and_then(|leaf| inner_value_scalar_to_qv(&leaf))),
+            .and_then(|leaf| referenced_key(&leaf))),
         Err(e) => Err(shamir_storage::error::DbError::Codec(format!(
             "fk_on_update: parent row decode failed (RecordView and InnerValue \
              both failed): {e}"

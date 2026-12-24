@@ -25,6 +25,7 @@ use crate::db_handler::cursor_support::{authorize_cursor_read, resolve_repo};
 use crate::db_handler::handler::{error_code, session_actor, DbResponse, ShamirDbHandler};
 use crate::db_handler::operator_state::table_unavailable_response;
 use crate::db_handler::scope_fence::{dictionary_is, dictionary_mismatch};
+use crate::engine::db_handler::activity::server_busy_response;
 use crate::engine::db_handler::repo_audit::enqueue_refused_read_audit;
 use crate::engine::subscriptions::core::payload::dval_from_query_value;
 
@@ -564,7 +565,9 @@ impl ShamirDbHandler {
         // residency. `None` when there's no natural upfront estimate
         // (unbounded budget or inactive per-page cap); `enforce_page_budget`
         // falls back to its post-hoc-only acquire in that case.
-        let budget_guard = reserve_page_budget_upfront(self).await;
+        let Ok(budget_guard) = reserve_page_budget_upfront(self).await else {
+            return server_busy_response();
+        };
 
         let (
             page,

@@ -305,6 +305,17 @@ impl<'a> QueryRunner<'a> {
                     tx,
                 )
                 .await?;
+                // The rows are picked before the fan-out: in a self-referencing
+                // table it stages rows of this very command.
+                let rows = table
+                    .select_rows_for_write(op.where_clause.as_ref(), &ctx, tx)
+                    .await
+                    .map_err(|e| {
+                        if crate::query::batch::exec_scope::is_request_cancelled(&e) {
+                            return BatchError::Cancelled;
+                        }
+                        write_error(alias, &e)
+                    })?;
                 // Apply child fan-out (cascade/setnull) inside the
                 // explicit tx, BEFORE the parent update. Child rows
                 // reference parent *values* (not row identity), so
@@ -312,7 +323,7 @@ impl<'a> QueryRunner<'a> {
                 crate::query::batch::fk_on_update::apply_fk_update_plan(fk_update_plan, tx, alias)
                     .await?;
                 table
-                    .execute_update_tx(op, &ctx, tx, Some(self.resolver), &self.actor, repo_scope)
+                    .update_rows_tx(op, rows, tx, Some(self.resolver), &self.actor, repo_scope)
                     .await
                     .map_err(|e| {
                         if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -391,6 +402,16 @@ impl<'a> QueryRunner<'a> {
                         &tx,
                     )
                     .await?;
+                    // Picked before the fan-out, as in the explicit arm.
+                    let rows = table
+                        .select_rows_for_write(op.where_clause.as_ref(), &ctx, &tx)
+                        .await
+                        .map_err(|e| {
+                            if crate::query::batch::exec_scope::is_request_cancelled(&e) {
+                                return BatchError::Cancelled;
+                            }
+                            write_error(alias, &e)
+                        })?;
                     // Apply child fan-out inside the implicit tx
                     // BEFORE the parent update. The plan carries
                     // pre-resolved child handles (no resolver needed
@@ -402,9 +423,9 @@ impl<'a> QueryRunner<'a> {
                     )
                     .await?;
                     let wr = table
-                        .execute_update_tx(
+                        .update_rows_tx(
                             op,
-                            &ctx,
+                            rows,
                             &mut tx,
                             Some(self.resolver),
                             &self.actor,
@@ -509,6 +530,17 @@ impl<'a> QueryRunner<'a> {
                     tx,
                 )
                 .await?;
+                // The rows are picked before the actions: in a self-referencing
+                // table SET NULL stages rows of this very command.
+                let rows = table
+                    .select_rows_for_write(Some(&op.where_clause), &ctx, tx)
+                    .await
+                    .map_err(|e| {
+                        if crate::query::batch::exec_scope::is_request_cancelled(&e) {
+                            return BatchError::Cancelled;
+                        }
+                        write_error(alias, &e)
+                    })?;
                 // Apply cascade/setnull inside the explicit tx BEFORE
                 // the parent delete (child rows reference parent values,
                 // not parent row existence at mutation time; ordering
@@ -516,7 +548,7 @@ impl<'a> QueryRunner<'a> {
                 crate::query::batch::fk_actions::apply_cascade_plan(cascade_plan, tx, alias)
                     .await?;
                 table
-                    .execute_delete_tx(op, &ctx, tx, Some(self.resolver), &self.actor, repo_scope)
+                    .delete_rows_tx(op, rows, tx, Some(self.resolver), &self.actor, repo_scope)
                     .await
                     .map_err(|e| {
                         if crate::query::batch::exec_scope::is_request_cancelled(&e) {
@@ -592,6 +624,16 @@ impl<'a> QueryRunner<'a> {
                         &tx,
                     )
                     .await?;
+                    // Picked before the actions, as in the explicit arm.
+                    let rows = table
+                        .select_rows_for_write(Some(&op.where_clause), &ctx, &tx)
+                        .await
+                        .map_err(|e| {
+                            if crate::query::batch::exec_scope::is_request_cancelled(&e) {
+                                return BatchError::Cancelled;
+                            }
+                            write_error(alias, &e)
+                        })?;
                     // Apply cascade/setnull inside the implicit tx
                     // BEFORE the parent delete. The plan carries
                     // pre-resolved child handles (no resolver needed
@@ -603,9 +645,9 @@ impl<'a> QueryRunner<'a> {
                     )
                     .await?;
                     let wr = table
-                        .execute_delete_tx(
+                        .delete_rows_tx(
                             op,
-                            &ctx,
+                            rows,
                             &mut tx,
                             Some(self.resolver),
                             &self.actor,

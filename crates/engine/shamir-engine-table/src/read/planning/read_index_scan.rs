@@ -266,8 +266,12 @@ impl TableManager {
             .lookup_range(index_name, lower_encoded, upper_encoded)
             .await?;
 
-        // 2. Compile residual filter if present.
-        let residual_cb: Option<FilterNode> = residual.map(|f| compile_filter_with_context(f, ctx));
+        // 2. The whole condition, not only what the index leaves open: the rows
+        //    are read after the lookup, and one may have changed in between.
+        let filter_cb: Option<FilterNode> = query
+            .r#where
+            .as_ref()
+            .map(|f| compile_filter_with_context(f, ctx));
 
         let has_group_by = query.group_by.is_some();
         let has_agg = exec::has_aggregates(&query.select);
@@ -284,7 +288,7 @@ impl TableManager {
             let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(id_vec.len());
             for (id, opt) in id_vec.iter().zip(raw) {
                 if let Some(bytes) = opt {
-                    let passes = match &residual_cb {
+                    let passes = match &filter_cb {
                         Some(cb) => {
                             match shamir_types::record_view::RecordView::new(&bytes) {
                                 Ok(view) => cb.matches(&view, ctx),
@@ -370,7 +374,7 @@ impl TableManager {
             let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(id_vec.len());
             for (id, opt) in id_vec.iter().zip(raw) {
                 if let Some(bytes) = opt {
-                    let passes = match &residual_cb {
+                    let passes = match &filter_cb {
                         Some(cb) => {
                             match shamir_types::record_view::RecordView::new(&bytes) {
                                 Ok(view) => cb.matches(&view, ctx),
@@ -466,7 +470,7 @@ impl TableManager {
         }
     }
 
-    /// Index scan path: fetch records by index, apply residual filter + pipeline.
+    /// Index scan path: fetch records by index, apply the whole filter + pipeline.
     ///
     /// `lookup_sets` contains one or more value sets to look up.
     /// For Eq — one set. For In — one set per value. Results are unioned.
@@ -478,7 +482,6 @@ impl TableManager {
         interner: &Interner,
         index: PlannedIndex,
         lookup_sets: &[Vec<InnerValue>],
-        residual: Option<&Filter>,
         contract: RowContract,
         start: Instant,
     ) -> DbResult<Option<QueryResult>> {
@@ -511,8 +514,11 @@ impl TableManager {
             record_ids.extend(ids.iter().copied());
         }
 
-        // 2. Compile residual filter if present
-        let residual_cb: Option<FilterNode> = residual.map(|f| compile_filter_with_context(f, ctx));
+        // 2. The whole condition, as in the sorted scan above.
+        let filter_cb: Option<FilterNode> = query
+            .r#where
+            .as_ref()
+            .map(|f| compile_filter_with_context(f, ctx));
 
         let id_vec: Vec<RecordId> = record_ids.iter().copied().collect();
 
@@ -539,7 +545,7 @@ impl TableManager {
             let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(id_vec.len());
             for (id, opt) in id_vec.iter().zip(raw) {
                 if let Some(bytes) = opt {
-                    let passes = match &residual_cb {
+                    let passes = match &filter_cb {
                         Some(cb) => {
                             match shamir_types::record_view::RecordView::new(&bytes) {
                                 Ok(view) => cb.matches(&view, ctx),
@@ -630,7 +636,7 @@ impl TableManager {
             let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(id_vec.len());
             for (id, opt) in id_vec.iter().zip(raw) {
                 if let Some(bytes) = opt {
-                    let passes = match &residual_cb {
+                    let passes = match &filter_cb {
                         Some(cb) => {
                             match shamir_types::record_view::RecordView::new(&bytes) {
                                 Ok(view) => cb.matches(&view, ctx),

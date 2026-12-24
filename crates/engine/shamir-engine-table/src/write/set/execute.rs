@@ -99,12 +99,13 @@ impl TableManager {
         // apply AFTER the key lookup: the MERGE-vs-INSERT decision (`found`)
         // drives the transform `is_insert` gate (AutoNowAdd/ComputedDefault
         // are INSERT-only — running them on a MERGE would stamp a fresh
-        // created_at into the merge overlay). Defaults keep their original
-        // unconditional stamping on the SET value. Stamped on the name-keyed
+        // created_at into the merge overlay). Defaults are INSERT-only for the
+        // same reason. Stamped on the name-keyed
         // adapter view by registered spellings (ids resolved, never minted).
         {
+            // A merge keeps what the row holds in the fields it was not given.
             let defaults = self.schema_defaults();
-            if !defaults.is_empty() {
+            if found.is_none() && !defaults.is_empty() {
                 crate::write::write_helpers::apply_defaults(
                     resolved_value.to_mut(),
                     interner,
