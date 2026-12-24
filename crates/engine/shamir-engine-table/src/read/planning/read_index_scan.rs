@@ -323,7 +323,7 @@ impl TableManager {
                 .await?;
 
             if query.select.distinct {
-                result_qv = exec::apply_distinct_qv(result_qv);
+                result_qv = exec::apply_distinct_qv_yielding(result_qv).await?;
             }
             if let Some(ref order_by) = query.order_by {
                 shamir_engine_query::query::read::order::apply_order_by_qv_yielding(
@@ -524,7 +524,7 @@ impl TableManager {
                 .await?;
 
             if query.select.distinct {
-                result_qv = exec::apply_distinct_qv(result_qv);
+                result_qv = exec::apply_distinct_qv_yielding(result_qv).await?;
             }
             if let Some(ref order_by) = query.order_by {
                 shamir_engine_query::query::read::order::apply_order_by_qv_yielding(

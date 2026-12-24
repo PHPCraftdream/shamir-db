@@ -424,7 +424,7 @@ impl TableManager {
             // Rows sort before DISTINCT collapses them: ids stay with rows.
             let sort_by_id = query.order_by.is_some() && !needs_raw;
             if query.select.distinct && !sort_by_id {
-                qv_result = exec::apply_distinct_qv(qv_result);
+                qv_result = exec::apply_distinct_qv_yielding(qv_result).await?;
             }
             if let Some(ref order_by) = query.order_by {
                 let slot_keys = crate::read::dispatch::explain::order_slot_keys(
@@ -444,7 +444,7 @@ impl TableManager {
                 .await?;
             }
             if query.select.distinct && sort_by_id {
-                qv_result = exec::apply_distinct_qv(qv_result);
+                qv_result = exec::apply_distinct_qv_yielding(qv_result).await?;
             }
             if keep_ids {
                 // Zip records+ids so a single `apply_pagination` slices BOTH

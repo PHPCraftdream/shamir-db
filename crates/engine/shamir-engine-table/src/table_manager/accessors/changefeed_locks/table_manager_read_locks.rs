@@ -15,6 +15,8 @@ use shamir_types::types::value::InnerValue;
 use crate::read::execution::page_bound::page_bound;
 use crate::read::vector::filtered_vector::snapshot_vector_query;
 use crate::record_cow::RecordCow;
+#[cfg(test)]
+use crate::support::test_seams::read_lock_pause::pause_before_lock;
 use crate::table_manager::TableManager;
 
 const LOCK_BATCH: usize = 1000;
@@ -132,6 +134,8 @@ impl TableManager {
         locks: &mut PageLocks<'_, '_>,
         tx: &TxContext,
     ) -> DbResult<()> {
+        #[cfg(test)]
+        pause_before_lock(id).await;
         self.acquire_pessimistic_read_lock(RecordKey::from_slice(id.as_bytes()), tx)
             .await?;
         if locks.enough.is_none() {

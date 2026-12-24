@@ -2,13 +2,13 @@
 //! the rows fetched stay the same at 100 and at 10 000 rows.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::read_budget::ReadByteMeter;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::FieldId;
 use shamir_query_types::read::{At, Pagination, QueryRecord, QueryResult, ReadQuery, Temporal};
+use shamir_query_types::read::{FieldId, OrderBy, OutputSlot, Select, SelectItem};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -17,7 +17,9 @@ use shamir_tx::{IsolationLevel, MvccStore, RepoTxGate, TxContext, TxId};
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
+use tokio::sync::Barrier;
 
+use crate::support::test_seams::read_lock_pause::{ReadLockPause, READ_LOCK_PAUSE};
 use crate::support::test_seams::test_support::filter_field_target::field_target;
 use crate::validator_bound::validator_db::{self_full_scans, ValidatorDb};
 use crate::TableManager;
@@ -256,6 +258,108 @@ async fn a_pessimistic_page_locks_the_rows_of_the_page() {
         #[expect(clippy::disallowed_methods)] // O(N) ack: a test counts the locks
         let locked = tx.locked_keys.len();
         assert_eq!(locked, 2, "{n} rows");
+    }
+}
+
+// Red without the check after the lock: the row changed while the read waited
+// for it would count towards the page, and the row that fills it stays unlocked.
+#[tokio::test]
+async fn a_row_changed_before_its_lock_does_not_count_towards_the_page() {
+    let (tbl, _) = mvcc_table(10).await;
+    let interner = tbl.interner().get().await.unwrap();
+    let k = interner.touch_ind("k").unwrap().into_key();
+    let name = interner.touch_ind("name").unwrap().into_key();
+    let mut page = on(&tbl, |f| Filter::Gte {
+        field: f("k"),
+        value: FilterValue::Int(0),
+    })
+    .await;
+    page.pagination = Pagination::LimitOffset {
+        limit: Some(1),
+        offset: 0,
+    };
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+    let tx = TxContext::new(TxId::new(1), 0, u64::MAX, IsolationLevel::Pessimistic);
+    let pause = Arc::new(ReadLockPause {
+        barrier: Barrier::new(2),
+        row: OnceLock::new(),
+    });
+
+    let writer = async {
+        pause.barrier.wait().await;
+        let id = *pause.row.get().unwrap();
+        let mut row = new_map();
+        row.insert(k.clone(), InnerValue::Int(-1));
+        row.insert(name.clone(), InnerValue::Str("moved".into()));
+        tbl.set(id, &InnerValue::Map(row)).await.unwrap();
+        pause.barrier.wait().await;
+    };
+    let (result, ()) = tokio::join!(
+        READ_LOCK_PAUSE.scope(Arc::clone(&pause), tbl.read_tx(&page, &ctx, Some(&tx))),
+        writer
+    );
+
+    assert_eq!(result.unwrap().records.len(), 1);
+    // The changed row, the page and the row that tells there is a next one.
+    #[expect(clippy::disallowed_methods)] // O(N) ack: a test counts the locks
+    let locked = tx.locked_keys.len();
+    assert_eq!(locked, 3);
+}
+
+// The reply made straight from the stored rows has to be the one the ordinary
+// projection makes. An ORDER BY on a value all rows share keeps the row order
+// and takes the ordinary path.
+#[tokio::test]
+async fn an_indexed_read_replies_with_the_bytes_of_the_ordinary_path() {
+    let tbl = table(100, Index::Hash).await;
+    let interner = tbl.interner().get().await.unwrap();
+    let refs = new_map();
+    let ctx = FilterContext::new(interner, &refs);
+    let fields = Select {
+        items: ["k", "group"]
+            .into_iter()
+            .zip(0..)
+            .map(|(name, slot)| SelectItem::Field {
+                path: field_target(interner, name),
+                alias: OutputSlot(slot),
+            })
+            .collect(),
+        distinct: false,
+    };
+    let page = Pagination::LimitOffset {
+        limit: Some(10),
+        offset: 5,
+    };
+    for select in [ReadQuery::new("t").select, fields] {
+        for pagination in [ReadQuery::new("t").pagination, page.clone()] {
+            let mut direct = on(&tbl, |f| Filter::Eq {
+                field: f("group"),
+                value: FilterValue::String("a".into()),
+            })
+            .await;
+            direct.select = select.clone();
+            direct.pagination = pagination;
+            let mut ordinary = direct.clone();
+            ordinary.order_by = Some(OrderBy::asc(field_target(interner, "group")));
+
+            let direct = tbl
+                .read_with_encoding(&direct, &ctx, Default::default())
+                .await
+                .unwrap();
+            let ordinary = tbl
+                .read_with_encoding(&ordinary, &ctx, Default::default())
+                .await
+                .unwrap();
+            assert!(direct.stats.unwrap().index_used.is_some());
+            assert!(ordinary.stats.unwrap().index_used.is_some());
+            assert!(!direct.records.is_empty());
+            assert_eq!(
+                rmp_serde::to_vec_named(&direct.records).unwrap(),
+                rmp_serde::to_vec_named(&ordinary.records).unwrap(),
+                "{select:?}"
+            );
+        }
     }
 }
 
