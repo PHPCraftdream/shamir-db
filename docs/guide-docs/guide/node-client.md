@@ -8,9 +8,36 @@
 
 Схемные миграции приложения из Node идут через типизированный API `@shamir/client` (`ApplicationMigrationClient`, `ApplicationMigrationSet`) поверх этого же биндинга как транспорта — см. [`SCHEMA_MIGRATIONS.md`](../../../crates/client/shamir-client-ts/docs/SCHEMA_MIGRATIONS.md).
 
+<!-- js-declare password: string -->
+<!-- js-declare oldPassword: string -->
+<!-- js-declare newPassword: string -->
+<!-- js-declare host: string -->
+<!-- js-declare port: number -->
+<!-- js-declare serverName: string -->
+<!-- js-declare username: string -->
+<!-- js-declare kid: string -->
+<!-- js-declare privateKey: Buffer -->
+<!-- js-declare publicKey: Uint8Array -->
+<!-- js-declare trustedPin: Buffer -->
+<!-- js-declare keyService: { sign(message: Buffer): Promise<Uint8Array> } -->
+<!-- js-declare confirmWithUser: (pin: string) => Promise<void> -->
+<!-- js-declare admin: ShamirClient -->
+<!-- js-declare sessionHandle: bigint -->
+<!-- js-declare batch: object -->
+<!-- js-declare resp: any -->
+<!-- js-declare reread: () => Promise<void> -->
+<!-- js-declare opId: string -->
+<!-- js-declare requestExecId: bigint -->
+<!-- js-declare txHandle: bigint -->
+<!-- js-declare cursorId: bigint -->
+<!-- js-declare source: string -->
+<!-- js-declare caPem: string -->
+
 ```js
 const { Batch, ddl, write, Query, filter } = require('@shamir/client');
 ```
+
+`@shamir/client` — ES-модуль: `require` берёт его с Node 20.19 и 22.12, на более старых версиях используйте `await import('@shamir/client')`.
 
 ## `execute`: имена полей и `@shamir/client`
 
@@ -51,6 +78,7 @@ await client.execute('shop', Batch.create('t')
 await client.execute('shop', Batch.create('w')
   .add('w', write.upsert('items', { id: 'a' }, { id: 'a', qty: 1 }))
   .build());
+/** @type {any} */ // в типах ответ объявлен как object
 const resp = await client.execute('shop', Batch.create('r')
   .add('r', Query.from('items').where(filter.eq('id', 'a')))
   .build());
@@ -61,11 +89,13 @@ await client.close();
 
 ## WebSocket, plain loopback, IPC
 
-Параметры похожи на `connect` (`host`, `port`, `username`, `password`, `acceptNewHost`, таймауты), но не одинаковы: у `connectPlain` нет `serverName` (TLS нет), а `connectLocal` вместо `host`/`port` принимает `addr`. Точные имена опций — в `js/wrapper.d.ts`.
+Параметры похожи на `connect` (`host`, `port`, `username`, `password`, `acceptNewHost`, таймауты), но не одинаковы: у `connectPlain` нет `serverName` (TLS нет), а `connectLocal` вместо `host`/`port` принимает `addr`. Точные имена опций — в `js/facade/options.d.ts`.
 
 Таймауты те же, что в Rust и TypeScript: `0` — без ограничения. Без опции `connectTimeoutMs` — 10 000 мс, `handshakeTimeoutMs` — 30 000 мс, `requestTimeoutMs` — 35 000 мс; у [долгой операции](./client-matrix.md#дедлайны-и-исход-commit) (построение индекса, миграция, очистка истории) без заданного `requestTimeoutMs` дедлайна нет. Долгому ожиданию `mode: 'strict'` задайте `requestTimeoutMs` больше или `0`; REST-сессия берёт дедлайн соединения.
 
 ```js
+const fs = require('fs');
+
 // Сессия по WebSocket (слушатель ws, profile: tls_exporter).
 const ws = await ShamirClient.connectWs({
   host: '127.0.0.1', port: 7333, serverName: 'localhost',
@@ -206,7 +236,8 @@ await client.txExecute('shop', tx.tx_handle, Batch.create('t')
   .add('w', write.upsert('items', { id: 'b' }, { id: 'b', qty: 2 }))
   .build());
 const receipt = await client.txCommit('shop', tx.tx_handle, { mode: 'strict' }); // или txRollback
-await client.waitForVisibility('shop', 'main', receipt.commit_version, { mode: 'strict' });
+const version = /** @type {bigint | number} */ (receipt.commit_version);
+await client.waitForVisibility('shop', 'main', version, { mode: 'strict' });
 ```
 
 Отклонённый `txExecute`, успевший что-то накопить, оставляет транзакции только откат: следующие `txExecute` и `txCommit` отвечают `tx_rollback_only` (не повторяемо, действие `rollback_and_restart`) — вызовите `txRollback` и начните заново. `db.tx` откатывает сам.
@@ -250,6 +281,8 @@ controller.abort(); // pending отклоняется с ShamirAbortError (name:
 ## Квитанции
 
 ```js
+const { reconcileReceipts } = require('shamir-client');
+
 const { receipts } = await client.executeWithReceipts('shop', batch); // нетранзакционный батч
 const seen = await reconcileReceipts(receipts, (repo, version) =>
   client.waitForVisibility('shop', repo, version, { mode: 'strict' }));
@@ -334,7 +367,7 @@ const transcript = client.authKeyEnrollmentTranscript(publicKey, challenge);
 const { kid } = await client.addAuthKey(challenge.challenge_id, publicKey, key.sign(transcript));
 
 await client.listAuthKeys();
-await client.revokeAuthKey(kid);
+await client.revokeAuthKey(/** @type {string} */ (kid));
 ```
 
 `{ forUser }` у каждого вызова — чужая учётная запись (superuser).
@@ -386,7 +419,7 @@ const generation = client.generation();                     // растёт пр
 ```js
 const rest = await client.openRestSession('db.example.com:7443', { caPem, requestTimeoutMs: 10000 });
 await rest.ping();
-const reply = await rest.execute('my_app', batch.build()); // тот же объект, что и для client.execute
+const reply = await rest.execute('my_app', batch);         // тот же объект, что и для client.execute
 const listed = await rest.request({ op: 'ping' });          // любой запрос без состояния, ответ по именам
 ```
 

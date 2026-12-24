@@ -216,6 +216,7 @@ jobs:
         run: |
           python3 -I -m unittest discover -s scripts/ci/tests
           python3 -I -m unittest discover -s scripts/ci/tests/matrix
+          python3 -I -m unittest discover -s .github/actions/docs/examples
       - name: Run fixture collector tests
         run: python3 -I -m unittest discover -s packaging/licenses -p test_collect.py
       - name: Run client package provenance tests
@@ -256,6 +257,9 @@ jobs:
           set -euo pipefail
           read -r -a packages <<< "$CHECK_ARGS"
           cargo clippy --locked --all-targets "${packages[@]}" -- -D warnings
+      - name: Rust examples of the client guide
+        if: needs.affected.outputs.run_check == 'true'
+        uses: ./.github/actions/docs/rust-examples
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
         if: needs.affected.outputs.run_lib == 'true'
         with:
@@ -310,6 +314,7 @@ jobs:
         run: |
           python3 -I -m unittest discover -s scripts/ci/tests
           python3 -I -m unittest discover -s scripts/ci/tests/matrix
+          python3 -I -m unittest discover -s .github/actions/docs/examples
       - name: Run fixture collector tests
         run: python3 -I -m unittest discover -s packaging/licenses -p test_collect.py
       - name: Run client package provenance tests
@@ -364,6 +369,9 @@ jobs:
           set -euo pipefail
           read -r -a packages <<< "$CHECK_ARGS"
           cargo clippy --locked --all-targets "${packages[@]}" -- -D warnings
+      - name: Rust examples of the client guide
+        if: matrix.os == 'ubuntu-latest' && needs.affected.outputs.run_check == 'true'
+        uses: ./.github/actions/docs/rust-examples
 
   # Compile both SDK feature shapes for the guest target; the affected-scope
   # guard keeps unrelated full-tier changes from paying for this check.
@@ -1644,6 +1652,17 @@ jobs:
           cp tests/e2e/packaging/consumer.ts tests/e2e/packaging/tsconfig.json "$RUNNER_TEMP/consumer/pkg/"
           cd "$RUNNER_TEMP/consumer"
           npx tsc --noEmit -p pkg/tsconfig.json
+      # The ```js blocks of the guide, typed against the installed tarballs.
+      - name: JavaScript examples of the Node guide
+        if: needs.affected.outputs.run_node == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/consumer/guide"
+          python3 -I .github/actions/docs/examples/extract.py "$RUNNER_TEMP/consumer/guide/examples.mjs" docs/guide-docs/guide/node-client.md
+          cp .github/actions/docs/examples/tsconfig.guide.json "$RUNNER_TEMP/consumer/guide/tsconfig.json"
+          cd "$RUNNER_TEMP/consumer"
+          npx tsc -p guide/tsconfig.json
       - name: node scope notice
         if: needs.affected.outputs.run_node != 'true'
         shell: bash
@@ -1771,6 +1790,7 @@ jobs:
           cargo metadata --locked --no-deps --format-version 1 > cargo-metadata.json
           python3 -I -m unittest discover -s scripts/ci/tests
           python3 -I -m unittest discover -s scripts/ci/tests/matrix
+          python3 -I -m unittest discover -s .github/actions/docs/examples
           python3 -I scripts/ci/matrix/test_matrix.py --check --metadata cargo-metadata.json
           # Every Rust test runs in some job, also when only its file changed.
           python3 -I scripts/ci/gates/compiled/coverage_check.py --metadata cargo-metadata.json
