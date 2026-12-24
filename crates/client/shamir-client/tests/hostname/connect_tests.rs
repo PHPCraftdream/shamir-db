@@ -119,7 +119,9 @@ async fn rv_client_node_8fb7d9bf_connect_host_reaches_local_listener() {
         accept_new_host: true,
         trusted_pin: None,
         connect_timeout: Some(Duration::from_secs(2)),
-        handshake_timeout: Some(Duration::from_secs(2)),
+        // Covers all addresses: Windows needs about 2 s to report that `::1`
+        // refused, and only then is 127.0.0.1 dialled.
+        handshake_timeout: Some(Duration::from_secs(8)),
         request_timeout: None,
     };
     let raced = tokio::time::timeout(
