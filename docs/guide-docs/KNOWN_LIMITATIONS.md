@@ -384,6 +384,9 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   is a write outage, not a pause. The sorted build took 20.6 s at 1,000,000
   rows; the other kinds have no current measurement at that size (§11). The
   regular (hash) kind builds online: see the next bullet.
+  Other tables of the repository stay readable, including those not opened yet
+  (they are opened one at a time during the build); writes that need the
+  repository itself, such as another DDL, wait for the build.
   - **The unique family additionally materializes the whole table into memory
     (O(table) peak memory).** The regular family streams; the unique family
     materializes the whole table (`Vec`) before one `set_many` — duplicate

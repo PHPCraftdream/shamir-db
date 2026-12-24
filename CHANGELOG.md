@@ -69,6 +69,26 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed (security): a function named `folder/name` needs `create` on the folder;
   `db_execute` from a function is held to the depth and alias limits of a frame.
 
+### Waits without an end
+- Fixed: while an index was built, no table of the repository that was not yet
+  open could be read, and after a restart tables opened one behind another. Other
+  tables are now opened while one is being built, and a schema change that waits
+  for a busy repository no longer holds changes in other databases back.
+- Fixed: `CreateCursor`, temporal reads and `PurgeHistory` could run for ever
+  under a stream of writes. They wait only for the writes made before them. A
+  connection dropped meanwhile no longer stops that work half way.
+- Fixed: a WASM function that only computes held a runtime worker until it ended.
+  It now yields every 100 ms.
+- Changed: the server takes one worker thread per CPU core, at least four,
+  instead of four. `SHAMIR_WORKER_THREADS` sets the number.
+- Fixed: `/healthz` and the other observability routes answer while every worker
+  is busy.
+- Fixed: after a panic the background writer of committed data never ran again
+  until a restart.
+- Fixed: removing dropped data kept a backup from starting while an index was
+  built in the same repository; a table rename waiting for writes could wait for
+  itself until its 30 s limit.
+
 ### Requests that could exhaust the server
 - Fixed (security): writing a reply has a time limit, 30 s plus the time the reply
   takes at 128 KiB/s; then the connection is closed and its share of the response

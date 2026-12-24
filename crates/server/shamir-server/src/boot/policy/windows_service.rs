@@ -159,7 +159,7 @@ fn service_main_inner() -> anyhow::Result<()> {
 
     // Build the tokio runtime.
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+        .worker_threads(crate::boot::config::worker_threads()?)
         .enable_all()
         .build()
         .map_err(|e| anyhow::anyhow!("failed to build tokio runtime: {e}"))?;

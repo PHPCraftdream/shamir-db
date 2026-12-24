@@ -199,9 +199,11 @@ P2 feature — see `../roadmap/PRODUCTION_HARDENING_ROADMAP.md`.
   default (100 MB / 30 days); leave it on.
 * **Slow queries serialise on Tokio workers** (because `block_in_place`
   doesn't release the worker for synchronous DB calls — it just lets
-  the runtime schedule other I/O on a *different* worker). With
-  `worker_threads: 4` (default) and 5 simultaneous slow queries, the
-  fifth waits. Either bump worker count or shorten queries.
+  the runtime schedule other I/O on a *different* worker). The server
+  runs one worker per CPU core, at least four; a sort or grouping of a
+  large result does not yield, so as many of them as there are workers
+  delay everything else. `SHAMIR_WORKER_THREADS` (1..=1024) sets the
+  number; shorter queries help more.
 * **`wire_tables.json` is single-writer.** Schema changes during heavy
   load may serialise on the registry mutex. Negligible at most rates,
   worth knowing if you create thousands of tables/sec.

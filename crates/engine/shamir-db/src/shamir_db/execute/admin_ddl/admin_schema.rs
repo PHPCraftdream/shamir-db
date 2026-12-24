@@ -379,7 +379,7 @@ impl ShamirAdminExecutor {
         let table = &op.set_table_schema;
         let repo = &op.repo;
         let db = &self.db_name;
-        let _namespace_guard = self.shamir.lock_replication_control().await;
+        let _namespace_guard = self.shamir.lock_replication_control_for(db, repo).await;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
@@ -603,7 +603,7 @@ impl ShamirAdminExecutor {
         let table = &op.add_schema_rule;
         let repo = &op.repo;
         let db = &self.db_name;
-        let _namespace_guard = self.shamir.lock_replication_control().await;
+        let _namespace_guard = self.shamir.lock_replication_control_for(db, repo).await;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;
@@ -807,7 +807,7 @@ impl ShamirAdminExecutor {
         let table = &op.remove_schema_rule;
         let repo = &op.repo;
         let db = &self.db_name;
-        let _namespace_guard = self.shamir.lock_replication_control().await;
+        let _namespace_guard = self.shamir.lock_replication_control_for(db, repo).await;
         self.pinned
             .require_live(self.shamir.get_db(db).as_ref(), repo)?;
         let permit = schema_repo_permit(&self.shamir, db, repo).await?;

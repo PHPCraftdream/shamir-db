@@ -98,6 +98,10 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+/// Yields a drain makes before it starts to sleep between checks.
+const DRAIN_SPINS: u32 = 64;
+const DRAIN_NAP: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// Shared reader-vs-DROP exclusion gate. Cheap to clone — every clone
 /// shares the same counters (mirrors `IndexManager`'s own
 /// `generation: Arc<AtomicU64>` sharing pattern).
@@ -228,12 +232,20 @@ impl DropDrainGuard {
         let drain_started = std::time::Instant::now();
         let mut last_report = drain_started;
         let mut counted_wait = false;
+        let mut spins = 0u32;
         while self.gate.in_flight.load(Ordering::SeqCst) != 0 {
             if !counted_wait {
                 self.gate.drain_waits.fetch_add(1, Ordering::Relaxed);
                 counted_wait = true;
             }
-            tokio::task::yield_now().await;
+            // A slow reader must not cost a whole worker.
+            // The loom model has no timer.
+            if cfg!(loom) || spins < DRAIN_SPINS {
+                spins = spins.saturating_add(1);
+                tokio::task::yield_now().await;
+            } else {
+                tokio::time::sleep(DRAIN_NAP).await;
+            }
             if last_report.elapsed() >= std::time::Duration::from_secs(1) {
                 log::warn!(
                     "ReaderDrainGate::wait_for_drain: still waiting after {:?}, \
