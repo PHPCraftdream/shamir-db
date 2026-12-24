@@ -16,6 +16,22 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### TypeScript client types
+- Fixed: `DdlOpState` and `DdlOpKind` declared `{ kind: 'succeeded', ... }`,
+  while the client returns `{ succeeded: { completed_at } }` and a plain string
+  (`'in_progress'`, `'other'`) where there are no fields. Code that read
+  `state.kind` never matched. A failed operation carries `fault`, not `detail`.
+  No run-time change.
+- Fixed: integers of replies declared as `number` can be `bigint`: query
+  statistics, pagination counters, `estimated_rows`, `execution_time_us`, and
+  the `tx_id` and `abort_code` of a transaction (these two are a `bigint` also
+  when small). `abort_code` was declared a `string`.
+- Fixed: `batch.execute(client, db)` and `ApplicationMigrationClient` did not
+  type-check with the client of the Node package. `execute` now returns the
+  reply type of the client it is given.
+- Breaking (TypeScript types only): code that used these replies as `number`,
+  or read `.kind` of a DDL state or kind, no longer compiles.
+
 ### Node client types
 - Fixed: the published TypeScript declarations of the Node client typed most
   results as `object`, `any` or an untyped record, so `execute`, `txCommit`,

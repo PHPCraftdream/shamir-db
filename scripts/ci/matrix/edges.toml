@@ -96,6 +96,7 @@ reason = "the TypeScript fault-code test pins the shared WireFaultCode table aga
 paths = [
   "crates/client/shamir-client-node/js/wrapper.d.ts",
   "crates/client/shamir-client-node/js/facade/options.d.ts",
+  "crates/client/shamir-client-node/js/facade/replies.d.ts",
 ]
 crates = []
 propagate = "tests"
