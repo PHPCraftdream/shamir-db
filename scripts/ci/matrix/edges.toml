@@ -22,6 +22,12 @@ flags = ["ts", "live"]
 reason = "Rust query-types tests and TypeScript wire-dictionary tests read the shared protocol dictionary; the Node binding's error_wire target pins the same wire bytes, so a dictionary change must run it too; it is the wire itself, so the live client lanes run as well"
 
 [[edge]]
+paths = ["deploy/shamir-db.service"]
+crates = ["shamir-server-security"]
+propagate = "tests"
+reason = "a server-security test compares the generated unit with the packaged one"
+
+[[edge]]
 paths = ["docs/guide-docs/reference/ERRORS.md"]
 crates = ["shamir-query-types"]
 propagate = "tests"
