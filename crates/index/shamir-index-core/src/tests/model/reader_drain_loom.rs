@@ -1,4 +1,5 @@
 use crate::model::runtime::reader_drain_gate::ReaderDrainGate;
+use futures::FutureExt;
 use loom::sync::atomic::{AtomicBool, Ordering};
 use loom::sync::Arc;
 use loom::thread;
@@ -23,7 +24,10 @@ fn loom_model_drain_returns_only_after_admitted_reader() {
         });
 
         let dropper = gate.begin_drop();
-        loom::future::block_on(dropper.wait_for_drain());
+        dropper
+            .wait_for_drain()
+            .now_or_never()
+            .expect("the loom wait spins and never pends");
         let at_return = read.load(Ordering::Relaxed);
         let admitted = reader.join().unwrap();
 

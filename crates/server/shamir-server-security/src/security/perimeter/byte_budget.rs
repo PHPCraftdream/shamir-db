@@ -66,7 +66,7 @@ use tokio::sync::Notify;
 #[path = "tests/byte_budget_tests.rs"]
 mod tests;
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 #[path = "tests/byte_budget_loom.rs"]
 mod loom_model;
 
