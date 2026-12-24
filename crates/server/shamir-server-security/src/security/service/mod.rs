@@ -63,7 +63,15 @@ After=network.target
 ExecStart="{exe_display}" --config "{config_display}" run
 KillSignal=SIGTERM
 Restart=on-failure
+RestartSec=5
 Type=notify
+# Recovery of a large data directory may take longer than the default 90 s.
+TimeoutStartSec=infinity
+LimitNOFILE=65536
+# A memory image would hold the private keys of the server.
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
 {user_line}[Install]
 WantedBy=multi-user.target
 "#
@@ -130,7 +138,7 @@ name="shamir_server"
 rcvar="shamir_server_enable"
 pidfile="/var/run/${{name}}.pid"
 command="/usr/sbin/daemon"
-command_args="-r -p ${{pidfile}} -f \"{exe_display}\" --config \"{config_display}\" run"
+command_args="-r -P ${{pidfile}} -f \"{exe_display}\" --config \"{config_display}\" run"
 
 load_rc_config $name
 run_rc_command "$1"
@@ -279,6 +287,9 @@ pub fn status() -> anyhow::Result<()> {
 fn install_systemd(exe: &Path, config: &Path, user: Option<&str>) -> anyhow::Result<()> {
     use std::io::Write;
 
+    if user.is_none() {
+        println!("WARNING: without --user the service runs as root");
+    }
     let unit = systemd_unit(exe, config, user);
     let unit_path = format!("/etc/systemd/system/{SERVICE_NAME}.service");
 
@@ -301,9 +312,8 @@ fn install_systemd(exe: &Path, config: &Path, user: Option<&str>) -> anyhow::Res
     println!("  systemctl enable  {SERVICE_NAME}");
     println!("  systemctl start   {SERVICE_NAME}");
     println!();
-    println!("NOTE: set `logging.file` to an ABSOLUTE path in your config so the");
-    println!("service can write logs (systemd captures stdout to journald, but a");
-    println!("dedicated log file is easier to tail and rotate).");
+    println!("NOTE: stdout goes to journald. With `logging.file` set, rotate the file");
+    println!("and then reload the service's log with `kill -HUP`.");
 
     Ok(())
 }
@@ -556,8 +566,8 @@ fn install_windows(exe: &Path, config: &Path) -> anyhow::Result<()> {
             println!("Next steps:");
             println!("  sc start {}", SERVICE_NAME);
             println!();
-            println!("NOTE: set `logging.file` to an ABSOLUTE path in your config so");
-            println!("the service can write logs (Windows services have no console).");
+            println!("NOTE: without `logging.file` the service logs to shamir-server.log");
+            println!("next to the config file; a start failure is written next to it too.");
         }
         Ok(s) => {
             anyhow::bail!(

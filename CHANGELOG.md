@@ -215,6 +215,30 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   value, `listTables` of another database) and the procedure builder example.
   CI now type-checks the guide pages and the examples in `examples/`.
 
+### Settings, metrics, service and log
+- Breaking: a misspelt key inside any block of the server settings is refused,
+  naming the key and the block. It used to be ignored.
+- Breaking: KDF parameters above what clients accept, a zero login timeout or
+  transaction budget, and a public metrics address without
+  `allow_public_metrics` are refused when the settings are checked.
+- New: `shamir-server --config <file> check` checks the settings without
+  starting the server.
+- Fixed: the transaction and history-cleaning metrics were always zero. They
+  are now read from each open repository and carry `db` and `repo` labels.
+- New: refusals at the per-address connection limit are counted
+  (`shamir_connections_rejected_per_ip_total`) and logged.
+- Fixed: the slow-query line is written for failed batches too and names the
+  user and the outcome; `timeout`, `unique_violation` and `result_too_large`
+  have their own error codes in the metrics.
+- Fixed: `/healthz` answers while the server is still recovering.
+- Fixed: at `info` other libraries log from `warn`; the log file has no color
+  codes and is reopened on `SIGHUP`.
+- New: the start reports a one-time token that is unused and whose file is gone.
+- Fixed: `doctor` goes on past a table it cannot open and reports it.
+- Fixed: the generated service unit sets the file and start limits; the Windows
+  service leaves a log and names why it could not start.
+- Fixed: `declare_gap` no longer claims at start that it is not implemented.
+
 ### A damaged vector index file is an error
 - Fixed: a damaged HNSW snapshot could end the server process, take memory for
   a number it only declared, or be read past the end of a buffer. Such a

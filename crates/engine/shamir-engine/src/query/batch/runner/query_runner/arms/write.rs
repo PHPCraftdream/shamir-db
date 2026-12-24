@@ -647,7 +647,6 @@ impl<'a> QueryRunner<'a> {
                 .await;
             }
         };
-        self.scope.limit_set_reply(op, interner, &mut wr)?;
         write_result_to_query_result_with_encoding(wr, interner)
     }
 }

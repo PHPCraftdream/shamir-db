@@ -259,6 +259,21 @@ pub(super) async fn open(
         }
     }
 
+    // The token file can be gone while its token is still unused (a cleared
+    // runtime directory); say so instead of leaving no way in unexplained.
+    if meta.bootstrap_token_active()
+        && meta
+            .bootstrap_token_path()
+            .is_some_and(|path| !path.exists())
+    {
+        let user = meta.bootstrap_username().unwrap_or_default();
+        tracing::warn!(
+            %user,
+            "bootstrap: the one-time token is unused and its file is gone; unless you kept \
+             the token, stop the server and run `recover-superuser --user <that user>`"
+        );
+    }
+
     // 2. Bootstrap (idempotent).
     match bootstrap {
         BootstrapMode::Password { username, password } => {

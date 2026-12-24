@@ -24,6 +24,9 @@ fn systemd_unit_contains_execstart_and_sigterm() {
     assert!(unit.contains("Type=notify"));
     assert!(unit.contains("Restart=on-failure"));
 
+    assert!(unit.contains("LimitNOFILE=65536"));
+    assert!(unit.contains("TimeoutStartSec=infinity"));
+
     // Without a user, no User= line should appear.
     assert!(!unit.contains("User="));
 }
@@ -119,7 +122,7 @@ fn rcd_script_contains_rcsubr_and_paths() {
     assert!(script.contains("command_args="));
     // daemon(8) `-r` flag: restart the child if it exits.
     assert!(
-        script.contains("-r -p"),
+        script.contains("-r -P"),
         "expected daemon -r flag for restart-on-failure, got:\n{script}"
     );
     assert!(script.contains("/opt/shamir/shamir-server"));

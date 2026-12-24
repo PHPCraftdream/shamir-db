@@ -14,7 +14,7 @@ Use `ALTER REPO` to patch a repository's durability override. Each successfully 
 структурированные логи, rate-limit, audit trail. Этот этаж — о том, как
 ShamirDB живёт в проде.
 
-Server configuration is strict: unknown top-level sections are rejected, and `logging.level` is validated against supported levels. Correct section/key names and log-level values before startup; these mistakes are not silently ignored. See [PR1c migration](./PR1C-MIGRATION.md).
+Server configuration is strict: an unknown key at any level is rejected and the error names the key and its section; `logging.level` and `observability.addr` are validated, and KDF parameters above what clients accept (`memory_kb` 262144, `time` 8, `parallelism` 8) are refused. `shamir-server --config <file> check` runs these checks and prints the effective values without starting; it can run beside a working server. See [PR1c migration](./PR1C-MIGRATION.md).
 
 ## Границы первого релиза
 
@@ -104,17 +104,19 @@ offline export существующей базы с её точным зарез
 ### systemd (Linux)
 
 ```bash
-# Установить сервис (генерирует .service + включает):
-shamir-server service install --user shamir
+# Сгенерировать юнит shamir-server.service:
+shamir-server --config /etc/shamir/server.ktav service install --user shamir
 
-# После установки:
-systemctl start shamir-db
-systemctl status shamir-db
-systemctl stop shamir-db
+# Включить и запустить:
+systemctl enable shamir-server
+systemctl start shamir-server
+systemctl status shamir-server
+systemctl stop shamir-server
 ```
 
-`service install` генерирует юнит с абсолютными путями и вызывает
-`systemctl enable`. Тип юнита — `Type=notify`: сервер вызывает
+`service install` генерирует юнит с абсолютными путями и печатает следующие
+шаги; `systemctl enable` выполняет оператор. Без `--user` служба работает от
+root. Тип юнита — `Type=notify`: сервер вызывает
 `sd_notify(READY=1)` после bind listener'ов — systemd знает, что сервис
 готов.
 
@@ -125,11 +127,13 @@ hardening, `RuntimeDirectory=shamir` + `--bootstrap-token-path` для
 ### Windows Service
 
 ```powershell
-shamir-server service install
+shamir-server --config C:\ProgramData\shamir\server.ktav service install
 ```
 
 Регистрирует сервис в Windows SCM. Остановка — через `sc stop` или
-`Services MMC`. Recovery policy настраивается через SCM.
+`Services MMC`. Recovery policy настраивается через SCM. Консоли у службы нет:
+без `logging.file` журнал пишется в `shamir-server.log` рядом с файлом настроек,
+а причина отказа запуска — в `<имя настроек>.startup-error.log` там же.
 
 ### macOS / BSD
 
@@ -714,8 +718,8 @@ Boot проверяет enum/неизвестные вложенные ключ�
 `SHAMIR_WAL_SEGMENT_MAX_BYTES`, до init базы. Верхнеуровневый детектор
 похожих на durability опечаток не добавлен. `resolve` принимает и
 `completed_reseed` (см. ниже).
-Retention budget и overflow action **только parsed/validated до PR2**:
-не считайте 1 GiB enforced лимитом диска, `declare_gap` пока только warns.
+Retention budget проверяется на каждом проходе drainer: `refuse_writes`
+отклоняет новые записи, `declare_gap` записывает durable GAP.
 
 Durable Pull ограничен `min(confirmed, W, R)`, где R — непрерывный префикс
 recoverability (не max fsynced version). Pull запрашивает coalesced sync
@@ -936,6 +940,9 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 `200 OK` — после того, как все listener'ы привязаны (accept loop
 запущен). `503 Service Unavailable` — до готовности. K8s readinessProbe.
 
+`/healthz` (200) и `/readyz` (503) отвечают уже во время загрузки и
+восстановления, так что долгое восстановление не выглядит как падение.
+
 ### `/metrics`
 
 `/metrics` требует рабочего Prometheus recorder; процессный recorder общий для одного процесса и устанавливается один раз. Если второй observability-enabled сервер в том же процессе не смог установить собственный recorder, он всё равно запускает listener с fallback без handle: его `/metrics` отвечает `503 Service Unavailable`, а не выдаёт метрики первого сервера.
@@ -976,6 +983,8 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 
 #### Транзакции и GC
 
+Серии с метками `db`, `repo` читаются при каждом scrape из открытых репозиториев.
+
 | Серия | Тип | Метки | Что измеряет | Норма | Отклонение и первая проверка |
 |---|---|---|---|---|---|
 | `shamir_tx_started_total` | gauge-снимок | нет | Начатые транзакции | по нагрузке | Сопоставить с завершениями |
@@ -989,7 +998,7 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | `shamir_tx_post_wal_orphans_total` | counter | нет | Операции orphan после WAL | 0 | Проверить recovery и логи |
 | `shamir_gc_runs_total` | gauge-снимок | нет | Запуски GC | растёт по расписанию | Проверить запуск GC |
 | `shamir_gc_entries_deleted_total` | gauge-снимок | нет | Удалённые GC записи | зависит от churn | Проверить старые версии и GC |
-| `shamir_degraded_indexes_total` | gauge-снимок | нет | Деградированные индексы | 0 | Проверить ремонт индекса и журнал |
+| `shamir_degraded_indexes_total` | gauge-снимок | нет | Индексы не в состоянии Ready, в том числе строящиеся сейчас | 0 вне построения | Сначала по журналу убедиться, что индекс не строится; ремонт (`doctor`) требует остановки |
 
 #### Видимость и шлюз репозитория
 
@@ -1083,13 +1092,14 @@ curl http://127.0.0.1:9090/info       # → msgpack: uptime, bound_addrs, ready
 | `shamir_query_duration_seconds_bucket{db,repo,op,le}` | gauge, кумулятивный bucket | `op=read\|write\|batch\|tx\|function`, плюс `db,repo,le` | Длительности операций, секунды | обычно 1 мс–1 с | Проверить p95 и тип операции |
 | `shamir_query_duration_seconds_count{db,repo,op}` | counter | `db,repo,op` | Число операций | соразмерно запросам | Сверить поток запросов |
 | `shamir_query_duration_seconds_sum{db,repo,op}` | gauge | `db,repo,op` | Сумма длительностей, секунды | пропорционально count | Проверить среднее/p95 |
-| `shamir_query_errors_total{db,repo,code}` | counter | `db,repo`; `code=write_committed_visibility_pending\|visibility_future_version\|visibility_wait_invalid\|as_of_visibility_timeout\|repo_requires_reopen\|as_of_future_version\|as_of_reopen_required\|table_migrating\|version_conflict\|tx_conflict\|index_drain_in_progress\|resync_required\|subscription_catalogue_invalid\|replication_destination_bound\|replication_destination_quarantined\|interner_quota_exceeded\|other` | Ошибки запросов из закрытого словаря code | около 0 | Разбить по code и проверить логи |
+| `shamir_query_errors_total{db,repo,code}` | counter | `db,repo`; `code=write_committed_visibility_pending\|visibility_future_version\|visibility_wait_invalid\|as_of_visibility_timeout\|repo_requires_reopen\|as_of_future_version\|as_of_reopen_required\|table_migrating\|version_conflict\|tx_conflict\|index_drain_in_progress\|resync_required\|subscription_catalogue_invalid\|replication_destination_bound\|replication_destination_quarantined\|interner_quota_exceeded\|timeout\|unique_violation\|result_too_large\|other` | Ошибки запросов из закрытого словаря code | около 0 | Разбить по code и проверить логи |
 | `shamir_query_rows_viewed_total{db,repo}` | counter | `db,repo` | Просмотренные движком строки | соответствует сканированию | Сопоставить с returned и запросами |
 | `shamir_query_rows_returned_total{db,repo}` | counter | `db,repo` | Возвращённые строки | соответствует страницам | Сверить с клиентскими запросами |
 | `shamir_shapes_tracked{db,repo}` | gauge | `db,repo` | Отслеживаемые формы, максимум 256 | ниже 256 | Рост — разнообразие форм запросов |
 | `shamir_connections_active` | gauge | нет | Соединения с ConnLimiter guard | в пределах limit | Проверить активные клиенты |
 | `shamir_connections_limit` | gauge | нет | Глобальный лимит соединений; 0 без ограничения | конфигурация | Проверить лимит |
 | `shamir_connections_rejected_total` | counter | нет | Отказы на глобальном лимите | прирост 0 | Проверить активность и limit |
+| `shamir_connections_rejected_per_ip_total` | counter | нет | Отказы на лимите одного адреса | прирост 0 | Клиенты за прокси, балансировщиком, NAT или мостом Docker приходят с одного адреса: поднять `max_active_connections_per_ip` или поставить 0 |
 | `shamir_inflight_response_bytes_used` | gauge | нет | Зарезервированные байты бюджета ответов, не RSS | не выше cap | Проверить ожидания и резервы batch |
 | `shamir_inflight_response_bytes_cap` | gauge | нет | Предел бюджета; −1 без ограничения | конфигурация | Проверить конфигурацию |
 | `shamir_response_budget_waiters` | gauge | нет | Ожидающие резервирование байтов | 0 | Проверить used/cap и result caps |
@@ -1439,19 +1449,29 @@ logging: {
 ```
 
 Батч, выполняющийся дольше `slow_query_threshold_ms`, логируется на
-уровне WARN с деталями (batch id, execution_time_us, num_queries).
+уровне WARN при любом исходе: `elapsed_us`, `db`, `user`, `queries`,
+`request_exec_id`, `client_rid`, `outcome` (`ok` или код ошибки). Запросы
+внутри интерактивной транзакции (`TxExecute`) и страницы курсоров в этот
+журнал не попадают.
 
 ### Namespace masks (lock-free)
 
 13 неймспейсов с индивидуальными уровнями: `shomer`, `wal`, `tx`,
 `storage`, `engine`, `query`, `vector`, `fts`, `fn`, `auth`, `wire`,
 `server`, `migration`. Hot-path `enabled()` — одно atomic load +
-longest-prefix match. Нет mutex/RwLock.
+longest-prefix match. Нет mutex/RwLock. В настройках задаётся только общий
+`logging.level`; при `info` сторонние библиотеки (wasmtime, cranelift,
+fjall, rustls, hyper и другие) пишут от `warn`.
 
 ### Live reload (SIGHUP)
 
-На unix: `kill -HUP <pid>` → сервер перечитывает конфиг → lock-free mask
-swap. Без рестарта. Windows: restart required.
+На unix: `kill -HUP <pid>` → сервер перечитывает конфиг, применяет
+`logging.level` и заново открывает `logging.file` (для `logrotate`:
+`postrotate` посылает `HUP`). Все остальные ключи, включая TLS-сертификат,
+требуют перезапуска: сертификат читается один раз при старте, поэтому после
+его продления перезапустите сервер. Windows: restart required.
+
+В файл и не в терминал журнал пишется без цветовых кодов.
 
 ## 5. Rate limiting
 
@@ -3160,6 +3180,45 @@ scrape_configs:
 Ни одно правило файла не читает timestamp-серию напрямую, а `BackupStale` в `shamir-backup.rules.yml` защищает нулевой случай.
 
 `shamir.rules.yml` содержит WAL, replica, query, visibility, auth и saturation alerts; конкретные выражения и runbook annotations находятся в самом файле. Backup freshness/failure/retention rules определены только в `shamir-backup.rules.yml`.
+
+## Replica settings
+
+Настройки реплики лежат в блоке `replication` того же файла:
+
+```ktav
+replication: {
+    replicator_user: replica
+    replicator_password: change-me
+    ## Имя из сертификата лидера.
+    server_name: leader.example.com
+    ## SHA-256 открытого ключа лидера, по числовому адресу.
+    upstream_pins: {
+        192.0.2.10:7331: [
+            0000000000000000000000000000000000000000000000000000000000000000
+        ]
+    }
+}
+```
+
+- Без `replicator_user` и `replicator_password` подписка не подключается и
+  отвечает «no replicator credentials configured».
+- Адрес лидера в подписке и в `upstream_pins` только числовой; имя хоста не
+  принимается.
+- Без пина ключ лидера принимается при первой встрече и запоминается только
+  до перезапуска.
+- Пароль лежит в файле открытым текстом: ограничьте права на файл.
+
+## Настройки вне файла и постоянные значения
+
+- `security.tx.max_tx_bytes` — предел данных одной интерактивной транзакции,
+  по умолчанию 64 МиБ.
+- `listeners[].kdf_override` — параметры KDF одного listener'а вместо
+  `kdf_defaults`.
+- Переменные окружения: `SHAMIR_PASSWORD` (пароль `access-tree --connect`),
+  `SHAMIR_WASM_NO_POOL=1` (без пула памяти WASM),
+  `SHAMIR_VECTOR_SNAPSHOT_DELTA_THRESHOLD` (порог снимка векторного индекса,
+  по умолчанию 10000).
+- Не настраивается: простой интерактивной транзакции 30 секунд.
 
 ## Что важно знать уже сейчас (дозированно)
 

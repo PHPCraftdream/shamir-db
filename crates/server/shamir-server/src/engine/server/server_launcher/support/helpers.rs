@@ -35,6 +35,7 @@ use crate::sync::durability::backup::provision_snapshot_lease;
 use crate::user_directory::FjallUserDirectory;
 
 use crate::bootstrap::BootstrapOutcome;
+use crate::observability::BootProbe;
 
 /// Bridge the production snapshot reader onto the shamir-sync-owned
 /// `DictionaryProvider` seam (delivery §5) — the inherent
@@ -339,4 +340,21 @@ pub(super) async fn ensure_default_database(
     shamir
         .get_db("default")
         .ok_or_else(|| BootError::ShamirDbInit("default db missing after ensure".into()))
+}
+
+/// Answer `/healthz` while the stores recover. Best effort: a taken address
+/// is reported by the real bind at the end of the boot.
+pub(super) async fn start_boot_probe(addr: &str) -> Option<BootProbe> {
+    let addr: std::net::SocketAddr = addr.parse().ok()?;
+    // An ephemeral port is one nobody can ask.
+    if addr.port() == 0 {
+        return None;
+    }
+    match BootProbe::spawn(addr).await {
+        Ok(probe) => Some(probe),
+        Err(e) => {
+            tracing::warn!(error = %e, "boot probe could not bind");
+            None
+        }
+    }
 }
