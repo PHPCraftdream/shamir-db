@@ -530,6 +530,14 @@ async fn ended_session_waits_for_its_client_to_close() {
     assert!(expect_close(&mut peer).await.is_empty());
 }
 
+/// A frame of `len` bytes in all, its length prefix included.
+fn framed(len: usize) -> Vec<u8> {
+    let mut frame = vec![0; len];
+    let payload = u32::try_from(len - 4).expect("a test frame fits");
+    frame[..4].copy_from_slice(&payload.to_be_bytes());
+    frame
+}
+
 /// Frames the in-memory peer holds unread before a write parks.
 const PEER_CAPACITY: usize = 16;
 
@@ -542,11 +550,11 @@ async fn write_to_a_parked_peer(len: usize, reads_after: Option<Duration>) -> (D
     let budget = ByteBudget::new(Some(len));
     let (tx, mut rx) = tokio::sync::mpsc::channel(PEER_CAPACITY + 1);
     for _ in 0..PEER_CAPACITY {
-        assert!(tx.try_send(WriterMsg::Push(vec![0; 8])).is_ok());
+        assert!(tx.try_send(WriterMsg::Push(framed(8))).is_ok());
     }
     let guard = budget.acquire(len).await;
     assert!(tx
-        .try_send(WriterMsg::Reply(vec![0; len], Some(guard)))
+        .try_send(WriterMsg::Reply(framed(len), Some(guard)))
         .is_ok());
     let reader = tokio::spawn(async move {
         let Some(delay) = reads_after else {

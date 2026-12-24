@@ -296,7 +296,8 @@ impl TableManager {
                                     // Bare-scalar fallback: decode to InnerValue.
                                     match InnerValue::from_bytes(bytes.as_ref()) {
                                         Ok(iv) => cb.matches(&iv, ctx),
-                                        Err(_) => false,
+                                        // The projection reports it as corrupt.
+                                        Err(_) => true,
                                     }
                                 }
                             }
@@ -382,7 +383,8 @@ impl TableManager {
                                     // Bare-scalar fallback: decode to InnerValue.
                                     match InnerValue::from_bytes(bytes.as_ref()) {
                                         Ok(iv) => cb.matches(&iv, ctx),
-                                        Err(_) => false,
+                                        // The projection reports it as corrupt.
+                                        Err(_) => true,
                                     }
                                 }
                             }
@@ -553,7 +555,8 @@ impl TableManager {
                                     // Bare-scalar fallback: decode to InnerValue.
                                     match InnerValue::from_bytes(bytes.as_ref()) {
                                         Ok(iv) => cb.matches(&iv, ctx),
-                                        Err(_) => false,
+                                        // The projection reports it as corrupt.
+                                        Err(_) => true,
                                     }
                                 }
                             }
@@ -644,7 +647,8 @@ impl TableManager {
                                     // Bare-scalar fallback: decode to InnerValue.
                                     match InnerValue::from_bytes(bytes.as_ref()) {
                                         Ok(iv) => cb.matches(&iv, ctx),
-                                        Err(_) => false,
+                                        // The projection reports it as corrupt.
+                                        Err(_) => true,
                                     }
                                 }
                             }
