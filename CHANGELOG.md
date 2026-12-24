@@ -16,6 +16,22 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Protocol and client API before 0.1.0
+- Fixed: an error reply of a newer server, with a fault code or a fault member
+  unknown to the client, failed to decode. The clients now report the refusal;
+  an unknown code reads `unknown_fault(N)`, is not retryable and leaves the
+  outcome of a write unknown.
+- Fixed: a request of an unsupported query language whose shape the server could
+  not decode was answered `invalid_request`. It is `unsupported_query_version`,
+  with the lowest supported version in fault member 8 and the highest in member 9.
+- Breaking (Rust client): `ConnectOptions`, the other `*Options` structs and the
+  public error and resolution enums are `#[non_exhaustive]`. Build options with
+  `new(...)` and assign the optional fields.
+- Breaking (TypeScript): `BatchRequest` no longer declares `interner_epochs` and
+  `result_encoding`; the server refused both.
+- The numbers of `wire-dictionary.json` are written where they differ from the
+  declaration order, and CI refuses a removed or reused one.
+
 ### Requests that could exhaust the server
 - Fixed (security): writing a reply has a time limit, 30 s plus the time the reply
   takes at 128 KiB/s; then the connection is closed and its share of the response

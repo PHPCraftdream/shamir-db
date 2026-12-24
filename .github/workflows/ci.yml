@@ -1242,6 +1242,8 @@ jobs:
         # longer has. MERGE_BASE is set above (PRs only); master pushes fall
         # back to origin/master (HEAD == master, empty diff, passes).
         run: python3 -I scripts/ci/check_baseline_monotonic.py --base "${MERGE_BASE:-origin/master}" --head HEAD
+      - name: wire dictionary numbers are append-only
+        run: python3 -I scripts/ci/gates/compiled/wire_numbers_check.py --base "${MERGE_BASE:-origin/master}"
       - name: layout check
         run: python3 -I scripts/ci/check_layout.py
       # The tool is workspace-excluded: the main fmt/clippy jobs never see

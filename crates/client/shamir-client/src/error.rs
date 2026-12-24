@@ -544,6 +544,7 @@ pub struct PendingRotation {
 
 /// What failed about the server's identity, with the names every SDK reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IdentityFailure {
     /// The server's key is not the pinned one.
     PinMismatch,
@@ -580,6 +581,7 @@ pub struct ServerIdentityChange {
 
 /// All errors surfaced by the SDK.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ClientError {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
@@ -632,9 +634,8 @@ pub enum ClientError {
     #[error("server error [{code}]")]
     Server { code: String, outcome: LostOutcome },
 
-    /// Server returned a typed `DbResponse::Error`. `fault` is kept when it
-    /// says more than the code; [`ClientError::field_faults`] reads it.
-    /// `outcome` is what the refused request can have applied.
+    /// Server returned a typed `DbResponse::Error`; `fault` is kept when it says
+    /// more than the code. `outcome` is what the refused request can have applied.
     #[error("db error [{code}]: {message}")]
     Db {
         code: String,

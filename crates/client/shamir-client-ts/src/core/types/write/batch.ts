@@ -174,23 +174,6 @@ export interface BatchRequest {
   return_all?: false;
   return_only?: string[];
   limits?: BatchLimits;
-  /**
-   * Per-repo interner epochs the client has cached (Stage 5-wire, Part A).
-   *
-   * Keyed by repo name; value is the client's current gap-free high-water
-   * epoch for that repo's interner. The server attaches a per-repo
-   * `WireInternerDelta` to the response for every entry here.
-   *
-   * Omitted when the registry has no warm entries (epoch = 0 for all repos).
-   * Backward-compatible: absent → server sends no delta.
-   */
-  interner_epochs?: Record<string, number | bigint>;
-
-  /**
-   * Desired result encoding. `"id"` requests id-keyed result rows from the
-   * server (v2+); the client de-interns them transparently.
-   */
-  result_encoding?: 'id' | 'name';
 }
 
 // ── Response types ──────────────────────────────────────────────────

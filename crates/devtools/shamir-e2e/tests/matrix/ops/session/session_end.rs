@@ -33,10 +33,11 @@ const PASSWORD: &str = "a long operator pass phrase";
 
 /// A session of `username` over plain TCP, so that it can also reconnect.
 async fn session(matrix: &Matrix, username: &str) -> Client {
-    Client::connect_plain(ConnectOptions {
-        username: username.into(),
-        password: Zeroizing::new(PASSWORD.as_bytes().to_vec()),
-        ..options(matrix.plain)
+    Client::connect_plain({
+        let mut new_options = options(matrix.plain);
+        new_options.username = username.into();
+        new_options.password = Zeroizing::new(PASSWORD.as_bytes().to_vec());
+        new_options
     })
     .await
     .expect("login")

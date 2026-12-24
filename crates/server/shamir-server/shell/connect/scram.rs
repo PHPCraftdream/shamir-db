@@ -223,22 +223,17 @@ impl Connection {
                     "host resolved to no addresses",
                 ))
             })?;
-        let opts = ConnectOptions {
-            addr,
-            server_name: self.sni,
-            username: self.username,
-            password,
-            // Verified-pin only; enrollment is a profile step (§6).
-            accept_new_host: false,
-            trusted_pin: self.pin,
-            // Never zero: zero would be no deadline.
-            connect_timeout: Some(
+        let opts = {
+            let mut new_options = ConnectOptions::new(addr, self.sni, self.username, password);
+            new_options.trusted_pin = self.pin;
+            new_options.connect_timeout = Some(
                 dial_deadline
                     .saturating_duration_since(tokio::time::Instant::now())
                     .max(Duration::from_nanos(1)),
-            ),
-            handshake_timeout: Some(CONNECT_TOTAL),
-            request_timeout: Some(NO_SDK_DEADLINE),
+            );
+            new_options.handshake_timeout = Some(CONNECT_TOTAL);
+            new_options.request_timeout = Some(NO_SDK_DEADLINE);
+            new_options
         };
         // Absolute 30 s backstop around the whole auth; the SDK's own
         // `HandshakeTimeout` (same budget, started at handshake begin) is
@@ -258,15 +253,13 @@ impl Connection {
     /// deadline inside the absolute 30 s auth budget. One dial, no retry.
     async fn connect_ipc(self, password: Zeroizing<Vec<u8>>) -> Result<Client, ClientError> {
         let auth_deadline = tokio::time::Instant::now() + CONNECT_TOTAL;
-        let opts = ConnectLocalOptions {
-            addr: self.endpoint,
-            username: self.username,
-            password,
-            accept_new_host: false,
-            trusted_pin: self.pin,
-            connect_timeout: Some(DIAL_TIMEOUT),
-            handshake_timeout: Some(CONNECT_TOTAL),
-            request_timeout: Some(NO_SDK_DEADLINE),
+        let opts = {
+            let mut new_options = ConnectLocalOptions::new(self.endpoint, self.username, password);
+            new_options.trusted_pin = self.pin;
+            new_options.connect_timeout = Some(DIAL_TIMEOUT);
+            new_options.handshake_timeout = Some(CONNECT_TOTAL);
+            new_options.request_timeout = Some(NO_SDK_DEADLINE);
+            new_options
         };
         tokio::time::timeout_at(auth_deadline, on_heap(|| Client::connect_local(opts)))
             .await
@@ -346,23 +339,24 @@ impl KeyConnection {
                     "host resolved to no addresses",
                 ))
             })?;
-        let opts = KeyConnectOptions {
-            addr,
-            server_name: self.inner.sni,
-            username: self.inner.username,
-            kid: self.kid,
-            credential,
-            trusted_pin: self.pin,
-            canonical_authority: self.inner.authority,
-            origin: None,
-            // Never zero: zero would be no deadline.
-            connect_timeout: Some(
+        let opts = {
+            let mut new_options = KeyConnectOptions::new(
+                addr,
+                self.inner.sni,
+                self.inner.username,
+                self.kid,
+                credential,
+                self.pin,
+                self.inner.authority,
+            );
+            new_options.connect_timeout = Some(
                 dial_deadline
                     .saturating_duration_since(tokio::time::Instant::now())
                     .max(Duration::from_nanos(1)),
-            ),
-            handshake_timeout: Some(CONNECT_TOTAL),
-            request_timeout: Some(NO_SDK_DEADLINE),
+            );
+            new_options.handshake_timeout = Some(CONNECT_TOTAL);
+            new_options.request_timeout = Some(NO_SDK_DEADLINE);
+            new_options
         };
         tokio::time::timeout_at(auth_deadline, async {
             if native_wss {
@@ -378,17 +372,19 @@ impl KeyConnection {
     /// IPC key login; mirrors `Connection::connect_ipc`.
     async fn connect_key_ipc(self, credential: CredentialKey) -> Result<Client, ClientError> {
         let auth_deadline = tokio::time::Instant::now() + CONNECT_TOTAL;
-        let opts = KeyLocalOptions {
-            addr: self.inner.endpoint,
-            username: self.inner.username,
-            kid: self.kid,
-            credential,
-            trusted_pin: self.pin,
-            canonical_authority: self.inner.authority,
-            origin: None,
-            connect_timeout: Some(DIAL_TIMEOUT),
-            handshake_timeout: Some(CONNECT_TOTAL),
-            request_timeout: Some(NO_SDK_DEADLINE),
+        let opts = {
+            let mut new_options = KeyLocalOptions::new(
+                self.inner.endpoint,
+                self.inner.username,
+                self.kid,
+                credential,
+                self.pin,
+                self.inner.authority,
+            );
+            new_options.connect_timeout = Some(DIAL_TIMEOUT);
+            new_options.handshake_timeout = Some(CONNECT_TOTAL);
+            new_options.request_timeout = Some(NO_SDK_DEADLINE);
+            new_options
         };
         tokio::time::timeout_at(auth_deadline, on_heap(|| Client::connect_key_local(opts)))
             .await

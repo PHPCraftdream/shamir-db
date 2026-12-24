@@ -27,10 +27,11 @@ const OPERATOR: &str = "operator";
 const OPERATOR_PASSWORD: &str = "a long operator pass phrase";
 
 async fn operator(fixture: &Fixture) -> Client {
-    Client::connect(ConnectOptions {
-        username: OPERATOR.into(),
-        password: Zeroizing::new(OPERATOR_PASSWORD.as_bytes().to_vec()),
-        ..options(fixture.tcp)
+    Client::connect({
+        let mut new_options = options(fixture.tcp);
+        new_options.username = OPERATOR.into();
+        new_options.password = Zeroizing::new(OPERATOR_PASSWORD.as_bytes().to_vec());
+        new_options
     })
     .await
     .expect("operator login")

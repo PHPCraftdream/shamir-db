@@ -10,17 +10,13 @@
 use shamir_client::{Client, ConnectOptions};
 use zeroize::Zeroizing;
 
-let options = ConnectOptions {
-    addr: "127.0.0.1:7331".parse()?,
-    server_name: "localhost".into(),
-    username: "alice".into(),
-    password: Zeroizing::new(password),
-    accept_new_host: false,
-    trusted_pin: Some(pin), // SHA256(server_pub_key)
-    connect_timeout: None,
-    handshake_timeout: None,
-    request_timeout: None,
-};
+let mut options = ConnectOptions::new(
+    "127.0.0.1:7331".parse()?,
+    "localhost".into(),
+    "alice".into(),
+    Zeroizing::new(password),
+);
+options.trusted_pin = Some(pin);
 let client = Client::connect(options).await?;
 client.ping().await?;
 ```
@@ -37,9 +33,10 @@ client.ping().await?;
 let client = match Client::connect(options.clone()).await {
     Err(ClientError::UnknownServer { presented_pin }) => {
         confirm_with_user(presented_pin)?; // ваша проверка
-        Client::connect(ConnectOptions {
-            trusted_pin: Some(presented_pin),
-            ..options
+        Client::connect({
+            let mut retry = options;
+            retry.trusted_pin = Some(presented_pin);
+            retry
         })
         .await?
     }
@@ -135,17 +132,14 @@ use shamir_client::builder::ddl;
 use shamir_client::{Client, ConnectOptions};
 use zeroize::Zeroizing;
 
-let client = Client::connect(ConnectOptions {
-    addr: "127.0.0.1:3742".parse()?,
-    server_name: "localhost".into(),
-    username: "admin".into(),
-    password: Zeroizing::new(b"secret".to_vec()),
-    accept_new_host: true, // TOFU; дальше передавайте trusted_pin
-    trusted_pin: None,
-    connect_timeout: None,
-    handshake_timeout: None,
-    request_timeout: None,
-})
+let mut options = ConnectOptions::new(
+    "127.0.0.1:3742".parse()?,
+    "localhost".into(),
+    "admin".into(),
+    Zeroizing::new(b"secret".to_vec()),
+);
+options.accept_new_host = true; // TOFU; дальше передавайте trusted_pin
+let client = Client::connect(options)
 .await?;
 
 let mut db = Batch::new();
@@ -414,20 +408,19 @@ client.set_replicator("follower", true).await?;
 ```rust
 use shamir_client::{Client, CredentialKey, KeyConnectOptions, WssTrust};
 
+let mut options = KeyConnectOptions::new(
+    addr,
+    "db.example.com".into(),
+    "app".into(),
+    kid,
+    CredentialKey::from_hex(&seed_hex)?,
+    trusted_pin,
+    String::new(),
+);
+options.origin = Some("https://app.example.com".into()); // из allowlist слушателя
+
 let client = Client::connect_key_ws_browser(
-    KeyConnectOptions {
-        addr,
-        server_name: "db.example.com".into(),
-        username: "app".into(),
-        kid,
-        credential: CredentialKey::from_hex(&seed_hex)?,
-        trusted_pin,
-        canonical_authority: String::new(),
-        origin: Some("https://app.example.com".into()), // из allowlist слушателя
-        connect_timeout: None,
-        handshake_timeout: None,
-        request_timeout: None,
-    },
+    options,
     WssTrust::webpki_roots(),
 )
 .await?;

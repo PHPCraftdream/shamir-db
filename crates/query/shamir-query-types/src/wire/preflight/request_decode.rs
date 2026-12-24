@@ -2,7 +2,12 @@
 //! root admission, the bounded raw walk, the alias caps, then the strict
 //! typed decode. There is no other decoder and no retry.
 
+use std::collections::BTreeMap;
+use std::fmt;
+
 use rmp_serde::decode::Error as RmpDecodeError;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::read::filter::MAX_FILTER_DEPTH;
 use crate::wire::codec::{wire_decode, StrictIdsError};
@@ -121,4 +126,44 @@ pub fn decode_db_request(body: &[u8]) -> Result<DbRequest, RequestDecodeError> {
         }
     }
     numeric_decode(body)
+}
+
+/// Request variants whose member 0 is `query_version`.
+const VERSIONED_REQUESTS: [u64; 6] = [1, 2, 4, 5, 6, 17];
+
+/// The `query_version` of a request body, whatever else the body holds, so
+/// that a version this build does not know is named before the strict decode.
+pub fn peek_query_version(body: &[u8]) -> Option<u32> {
+    walk_raw_body(body).ok()?;
+    let root: BTreeMap<u64, VersionMember> = rmp_serde::from_slice(body).ok()?;
+    match (root.len(), root.into_iter().next()?) {
+        (1, (id, member)) if VERSIONED_REQUESTS.contains(&id) => member.0,
+        _ => None,
+    }
+}
+
+struct VersionMember(Option<u32>);
+
+impl<'de> Deserialize<'de> for VersionMember {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = VersionMember;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a request member map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<VersionMember, A::Error> {
+                let mut version = None;
+                while let Some(key) = m.next_key::<u64>()? {
+                    if key == 0 {
+                        version = Some(m.next_value::<u32>()?);
+                    } else {
+                        m.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(VersionMember(version))
+            }
+        }
+        d.deserialize_map(V)
+    }
 }
