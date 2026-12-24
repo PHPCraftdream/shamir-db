@@ -12,7 +12,7 @@ use shamir_client::builder::{FilterValue, SchemaMigration};
 use shamir_client::schema_migration::{
     ApplicationMigrationSet, MigrationError, SchemaMigrationTarget,
 };
-use shamir_client::{Client, ClientError, ConnectOptions, QueryValue};
+use shamir_client::{Client, ClientError, QueryValue};
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationBody;
 use shamir_query_types::batch::BatchOp;
 use shamir_types::access::{principal64, OWNER_SYSTEM};

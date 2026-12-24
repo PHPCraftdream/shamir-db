@@ -1,6 +1,6 @@
 //! `Client::set_superuser` against a live server.
 
-use shamir_client::{Client, ClientError, ConnectOptions};
+use shamir_client::{Client, ClientError};
 use zeroize::Zeroizing;
 
 use crate::common::{boot, options, Matrix, USERNAME};
