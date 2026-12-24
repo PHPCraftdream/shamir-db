@@ -3,7 +3,7 @@
 //! Recovery can take long; a supervisor that gets "connection refused" for
 //! that time restarts the server and recovery begins again.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener as StdListener};
 
 use axum::http::{header, StatusCode};
 use axum::routing::get;
@@ -15,12 +15,16 @@ use tokio::task::JoinHandle;
 pub struct BootProbe {
     bound_addr: SocketAddr,
     task: Option<JoinHandle<()>>,
+    /// A second handle to the listening socket, for the server that follows.
+    listener: StdListener,
 }
 
 impl BootProbe {
     pub async fn spawn(addr: SocketAddr) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(addr).await?;
+        let listener = TcpListener::bind(addr).await?.into_std()?;
         let bound_addr = listener.local_addr()?;
+        let kept = listener.try_clone()?;
+        let listener = TcpListener::from_std(listener)?;
         // `close`: no connection may outlive the probe and keep saying 503.
         let not_ready = || async {
             (
@@ -44,6 +48,7 @@ impl BootProbe {
         Ok(Self {
             bound_addr,
             task: Some(task),
+            listener: kept,
         })
     }
 
@@ -51,12 +56,15 @@ impl BootProbe {
         self.bound_addr
     }
 
-    /// Returns once the port is free again.
-    pub async fn stop(mut self) {
+    /// Stops answering and hands over the socket, still listening: a request
+    /// made from now on waits for whoever serves it next. Dropping the
+    /// returned listener frees the port.
+    pub async fn stop(mut self) -> std::io::Result<StdListener> {
         if let Some(task) = self.task.take() {
             task.abort();
             let _ = task.await;
         }
+        self.listener.try_clone()
     }
 }
 

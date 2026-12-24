@@ -1,5 +1,8 @@
 use crate::config::LoggingConfig;
-use crate::logging::{batched_file_writer, current_mask, reload, reopen, set_mask, LogMask};
+use crate::logging::{
+    batched_file_writer, current_mask, lost_log_lines, reload, reopen, set_mask, BatchedSender,
+    LogMask,
+};
 use serial_test::serial;
 use std::io::Write;
 use tracing::level_filters::LevelFilter;
@@ -74,4 +77,16 @@ fn reopen_writes_to_the_configured_path_again() {
     drop(guard);
     let text = std::fs::read_to_string(&path).expect("reopened file");
     assert!(text.contains("after rotation"), "{text:?}");
+}
+
+#[test]
+fn a_line_the_full_sink_drops_is_counted() {
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let mut sender = BatchedSender { tx };
+    let before = lost_log_lines();
+
+    sender.write_all(b"kept").expect("queued");
+    sender.write_all(b"dropped").expect("never blocks");
+
+    assert!(lost_log_lines() > before);
 }

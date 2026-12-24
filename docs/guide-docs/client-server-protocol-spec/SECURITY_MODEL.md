@@ -64,7 +64,7 @@ retain their own meanings.
 | DoS — admin lockout | A10 | Lockout per (subnet, user), истекает сам. Потерянный пароль администратора: IMPLEMENTATION_GUIDE §5.6 |
 | Restart-replay window | A2 | Warmup rate limit `/4` первые 60s |
 | Audit log truncation | A3 | Periodic `last_audit_hmac` checkpoint в server_meta + startup verify |
-| **Browser TLS MITM → session hijack** | A2, A12 | TLS exporter недоступен в browser → relay attack возможен. SCRAM защищает password, но `session_id` может быть hijacked. См. §4.9 + recommend native client для admin operations. |
+| **Browser TLS MITM** | A2, A12 | Без TLS exporter сервер не отличает соединение через посредника от прямого: посредник читает и может искажать ответы. Подмена самого браузерного клиента отдаёт ему всё, что есть у пользователя, включая пароль. См. §4.9; для административных операций — native client. |
 
 ---
 
@@ -157,13 +157,11 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 - System-actor convenience-обёртки (`create_db`/`add_repo`/`rename_table`, task #606, `#[doc(hidden)]`, не `pub(crate)`) — корректны для embedded-вызывающих; опасны ТОЛЬКО если случайно попадут в код, обрабатывающий сетевые запросы (см. их SAFETY doc-комментарии).
 - Отсутствие `PrincipalResolver` в embedded-режиме (task #561) намеренно допускает невалидированные owner/member id — это принятый default для этого режима, а не пробел. Для wire-facing развёртывания резолвер обязателен и подключается `shamir-server`'ом при старте; это уже покрыто и протестировано.
 
-**Practical attack vectors при TLS MITM в browser path** (corporate proxy с installed CA, DNS hijack + rogue Let's Encrypt cert):
-- Атакующий перехватывает загрузку bundle браузерного клиента (`main.<hash>.js`)
-- Подменяет embedded Ed25519 server pin на свой
-- Браузер юзера загружает modified bundle, доверяет attacker pin
-- Атакующий проксирует SCRAM messages — relay attack
-- **Password не утекает** (SCRAM делает свою работу — proof не reusable)
-- НО **session_id может быть hijacked**: атакующий получает auth_ok с валидным session_id для своей connection
+**TLS MITM в browser path** (прокси с доверенным CA, подменённый сертификат):
+
+- `session_id` сам по себе ничего не разрешает: по сети запросы и переподключение подтверждаются держательским ключом (§4.3), а не идентификатором.
+- Посредник без этого ключа не составит запрос от имени пользователя, но видит трафик и может менять ответы (§4.2).
+- Посредник, подменивший загружаемый браузерный клиент, выполняет свой код на месте клиента: пароль, pin и держательский ключ следует считать раскрытыми.
 
 **Mitigation для admin operations: использовать native client с out-of-band Ed25519 pin.** Browser-клиент приемлем для read-only / low-stakes operations.
 

@@ -1,19 +1,19 @@
 #[cfg(test)]
 use crate::engine::function::NetGateway;
 use crate::engine::function::{DbGateway, DbGatewayError};
-use crate::engine::query::batch::{BatchError, BatchLimits, BatchOp, BatchRequest};
+use crate::engine::query::batch::{BatchError, BatchLimits, BatchOp, BatchRequest, BatchResponse};
 use crate::engine::query::read::ReadQuery;
 use crate::engine::query::write::InsertOp;
 use crate::engine::query::{Filter, FilterValue, TableRef};
 use crate::types::value::QueryValue;
-use crate::{access::Actor, shamir_db::shamir_db::ShamirDb};
+use crate::{access::Actor, shamir_db::execute::CALLER_POLICY, shamir_db::shamir_db::ShamirDb};
 use async_trait::async_trait;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write::dict::{
     named_row, named_scalar_row, DictionarySnapshot, FieldNames, SlotLabels,
 };
 use shamir_query_builder::write::DictError;
-use shamir_query_types::batch::BatchTreeVisitor;
+use shamir_query_types::batch::{BatchTreeVisitor, ExecPolicy};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, ScopeTable};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::check_batch_request_body;
@@ -68,6 +68,17 @@ impl FacadeDbGateway {
             QueryValue::Dec(_) => Err(format!("unsupported key value Dec for field {field}")),
             QueryValue::Big(_) => Err(format!("unsupported key value Big for field {field}")),
         }
+    }
+
+    /// Execute as the function's actor under the policy of the calling
+    /// request; a direct embedded invocation has no server policy.
+    async fn run(&self, request: &BatchRequest) -> Result<BatchResponse, BatchError> {
+        let policy = CALLER_POLICY
+            .try_with(ExecPolicy::clone)
+            .unwrap_or(ExecPolicy::EMBEDDED);
+        self.shamir
+            .execute_with_policy(self.actor.clone(), &self.db_name, request, policy)
+            .await
     }
 
     /// Resolve the [`RepoInstance`] the gateway targets, or a refusal.
@@ -679,11 +690,7 @@ impl DbGateway for FacadeDbGateway {
             .request(repo, "r", BatchOp::Read(query))
             .await
             .map_err(DbGatewayError::Execution)?;
-        let response = self
-            .shamir
-            .execute_as(self.actor.clone(), &self.db_name, &request)
-            .await
-            .map_err(classify_batch_error)?;
+        let response = self.run(&request).await.map_err(classify_batch_error)?;
         let names = self.reply_names(repo).await?;
         Ok(response
             .results
@@ -737,11 +744,7 @@ impl DbGateway for FacadeDbGateway {
             .request(repo, "i", BatchOp::Insert(insert))
             .await
             .map_err(DbGatewayError::Execution)?;
-        let response = self
-            .shamir
-            .execute_as(self.actor.clone(), &self.db_name, &request)
-            .await
-            .map_err(classify_batch_error)?;
+        let response = self.run(&request).await.map_err(classify_batch_error)?;
         let result = match response.results.get(&OpSlot(0)) {
             Some(r) => r,
             None => {
@@ -787,11 +790,7 @@ impl DbGateway for FacadeDbGateway {
             .request(repo, "q", BatchOp::Read(query))
             .await
             .map_err(DbGatewayError::Execution)?;
-        let response = self
-            .shamir
-            .execute_as(self.actor.clone(), &self.db_name, &request)
-            .await
-            .map_err(classify_batch_error)?;
+        let response = self.run(&request).await.map_err(classify_batch_error)?;
         let names = self.reply_names(repo).await?;
         Ok(response
             .results
@@ -863,11 +862,7 @@ impl DbGateway for FacadeDbGateway {
             );
         }
         req.scopes = scopes;
-        let response = self
-            .shamir
-            .execute_as(self.actor.clone(), &self.db_name, &req)
-            .await
-            .map_err(classify_batch_error)?;
+        let response = self.run(&req).await.map_err(classify_batch_error)?;
         wire_encode(&response).map_err(|e| DbGatewayError::ExecutionSource {
             message: format!("execute: response encode error: {e}"),
             code: None,

@@ -16,6 +16,25 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Functions, operation and alerts
+- Fixed: a `db_execute` or other database request of a function ran under the
+  limits of an embedded caller. It is now held to the server's limits on the
+  request that called the function; a result over the size limit is refused.
+- Fixed: a corrupt `schema_validator_id` was silently replaced by a schema
+  change. The change is now refused with an error that names the table.
+- Fixed: slow `TxExecute` requests, cursor openings and cursor fetches were
+  missing from the slow-query log.
+- Fixed: a hung online backup kept the server from stopping for minutes. After
+  the shutdown deadline it now gets 5 seconds; the unfinished copy has no
+  manifest.
+- Fixed: `/healthz` did not answer for a moment between boot and the start of
+  the main observability port.
+- Changed: the start warns when the previous stop was not clean.
+- Added: `shamir_log_lines_lost_total`, and alert rules for lost audit events
+  and for connections refused at the limit of one address.
+- Changed: `service install` writes a systemd unit with the protections of the
+  packaged one (`ProtectSystem=full`, since the data directory is not known).
+
 ### Commits, the response byte budget and idle repositories
 - Fixed: every commit stored two recovery markers under one lock of its
   repository before it answered. They are now stored once per background pass.
