@@ -114,7 +114,8 @@ impl RepoTxGate {
         self.commit_mutex.try_lock().ok()
     }
 
-    /// Allocate the next MVCC version. Called under `commit_lock`.
+    /// Allocate the next MVCC version. Atomic: the lock-free commit path calls
+    /// it without `commit_lock`.
     ///
     /// `AcqRel` (not `Relaxed`, #1110 round 2): `version_allocation_high_water_mark`'s
     /// `Acquire` load must synchronize-with this RMW's store half for the

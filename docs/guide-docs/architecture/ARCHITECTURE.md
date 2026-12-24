@@ -1,5 +1,10 @@
 # S.H.A.M.I.R. Architecture Knowledge Base
 
+> **Historical notes, partly outdated.** Parts of this file describe an earlier
+> design. What the server does and does not do today is in the
+> [guide](../guide/README.md) and [Known Limitations](../KNOWN_LIMITATIONS.md);
+> where this file differs, they are right.
+
 ## arch-001-overview
 
 S.H.A.M.I.R. Database Architecture Overview
@@ -72,9 +77,8 @@ Interning System - String to u64 Compression
 **Interner Structure:**
 - map_user_to_interned: DashMap<UserKey, InternedKey>
 - map_interned_to_user: DashMap<InternedKey, UserKey>
-- current_id: Mutex<u64>
-- key_size: Mutex<u8> (1, 2, 4, or 8)
-- migration_lock: Mutex<()> (prevents concurrent migrations)
+- next id: atomic counter
+- reverse_write_lock: Mutex<()> (first-time field names only)
 
 **Dynamic Key Sizing:**
 - 0-255 keys: 1 byte (u8)
@@ -227,7 +231,7 @@ Concurrency Patterns
 - Applied to: storage operations, serialization, deserialization
 
 **Mutex Usage:**
-- Interner: current_id, key_size, migration_lock
+- Interner: reverse_write_lock (writes of new field names only)
 - Minimal locking around critical sections
 - Lock held for short durations only
 

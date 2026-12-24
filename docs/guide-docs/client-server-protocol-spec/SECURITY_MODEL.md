@@ -20,7 +20,7 @@ retain their own meanings.
 | A3 | Offline DB snapshot (`__system__/*`) | Yes |
 | A4 | Live host RAM read | Partial — defence-in-depth |
 | A5 | Malicious admin | Out of scope |
-| A6 | Compromised client device | Partial — known_hosts MAC, no client priv |
+| A6 | Compromised client device | Partial — no client priv; хранение pin на стороне приложения не защищается |
 | A7 | Supply chain | Out of scope |
 | A8 | Cache-timing / Spectre | Out of scope (acknowledged) |
 | A9 | Hardware tampering / cold boot | Out of scope |
@@ -50,7 +50,7 @@ retain their own meanings.
 | Bootstrap token leak via logs | A6 | TTY-only OR file mode; no logging; configurable TTL |
 | Bootstrap CAS race | A2, A10 | Mutex + CAS. Invariant `bootstrap_token_hash NULL ⇔ superuser_ever_existed` |
 | Silent re-bootstrap при corrupted backup | A6 | `superuser_ever_existed` flag персистентен |
-| TOFU bypass via known_hosts deletion | A6 | known_hosts integrity tag (см. IMPLEMENTATION_GUIDE) |
+| Подмена или удаление сохранённого pin | A6 | Не защищается: pin хранит приложение |
 | Session theft via file read | A6 | Session не persist'ится; держательский ключ только в memory |
 | Reconnect downgrade | A2, A6 | `binding_mode` и Origin сессии неизменны |
 | Replay запроса или переподключения | A2, A6 | Подпись держательским ключом, строгий sequence, одноразовое поколение |
@@ -117,16 +117,16 @@ Detailed runbooks — IMPLEMENTATION_GUIDE.md §5.
 
 | Утечка | Что атакующий получает | Высокоуровневое действие |
 |---|---|---|
-| `server_secret` | Possible enumeration precompute | Rotate с overlap 7 дней |
-| `lockout_secret` | Может вычислять lockout state keys offline (tracking attempts not modifying) | Rotate с migration state |
-| `server_ed25519_priv` | Server impersonation | Kill switch → `rotateServerIdentity` → re-pin клиентам |
-| `audit_chain_key` | Может forge log entries | Rotate с overlap 30 дней; compromised entries marked stale |
+| `server_secret` | Possible enumeration precompute | Команды смены нет: IMPL §5.3 |
+| `lockout_secret` | Может вычислять lockout state keys offline (tracking attempts not modifying) | Команды смены нет: IMPL §5.3 |
+| `server_ed25519_priv` | Server impersonation | Команды смены нет: новый каталог данных и новый pin клиентам (IMPL §5.3) |
+| `audit_chain_key` | Может forge log entries | Команды смены нет: IMPL §5.3; записи с этим ключом считать недостоверными |
 | Audit log truncation (offline tampering) | Скрыть последние events | `last_audit_*` checkpoint в server_meta detects при startup verify |
 | DB users snapshot | Offline brute (Argon2id-bound) | Force password rotation всем |
 | Полный SystemStore | Всё выше + ticket_key + audit_chain_key | Полный teardown + re-bootstrap + audit forensics |
 | Client password | User access | User меняет пароль |
-| Client `known_hosts` | TOFU bypass attempt | Integrity MAC спасает; иначе re-pin |
-| Bootstrap token (в TTL) | Создание admin (если ещё не использован) | TTL спасает; alert на bootstrap_used event |
+| Сохранённый на клиенте pin | TOFU bypass attempt | Проверить pin вне протокола и задать заново |
+| Bootstrap token (в TTL) | Создание admin (если ещё не использован) | Войти им первым или выпустить новый (`recover-superuser`) |
 | Состояние браузерной сессии (XSS) | Запросы от имени пользователя до отзыва | Смена пароля или отзыв ключа (AUTH_PROTOCOL.md §12.4) |
 
 ---
@@ -137,9 +137,9 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 
 4.1. **Forward secrecy против host RAM compromise.** TLS 1.3 даёт против network observer.
 
-4.2. **Per-request integrity внутри сессии** на уровне application protocol. TLS / channel binding покрывают transport.
+4.2. **Целостность ответов и конфиденциальность** — за TLS. Запросы сессии подписываются держательским ключом (SESSION_RESUMPTION.md §4), но это не шифрование: на plain TCP тело запроса и ответа видно и ответ не защищён этой подписью.
 
-4.3. **Session non-transferability.** session_id — bearer. RAM read на клиенте → имперсонация до idle TTL.
+4.3. **Защита от чтения памяти клиента.** Одного handle или session_id мало: каждый запрос подтверждается держательским ключом. Кто прочитал память клиента вместе с этим ключом, действует от имени пользователя до конца сессии.
 
 4.4. **Защита от malicious admin.** Superuser имеет полный доступ. Audit log с HMAC chain (IMPL §3.3) даёт forensics, но не prevention. **Важно (состояние реализации):** на сегодня в durable audit-лог попадают только события аутентификации; admin/DDL/ACL-операции (`CreateScramUser`, `SetSuperuser`, purge, drop и т.п.) durable-следа сейчас не оставляют — только эфемерный `log`/`tracing`. Таким образом forensic-ценность audit-лога против malicious admin сегодня ограничена auth-событиями; расширение durable-покрытия на admin/DDL/ACL — planned improvement (P1).
 
@@ -169,7 +169,7 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 
 Браузерную сессию нельзя перевести в native: `binding_mode` при переподключении не меняется.
 
-4.10. **Password length confidentiality.** SCRAM does not transmit or store the password length.
+4.16. **Password length confidentiality.** SCRAM does not transmit or store the password length.
 
 4.11. **Сессии только в памяти.** Перезапуск и восстановление из backup завершают все сессии; откатываемых счётчиков возобновления нет.
 
@@ -183,7 +183,7 @@ ShamirDB Auth Protocol v2 НЕ гарантирует:
 
 **Это не уязвимость**, это design choice для simplicity v1. Документируется явно чтобы deployment expectations были realistic.
 
-4.14. **Clock dependency.** Auth flow зависит от server clock (timestamps в tickets, expires_at, tickets_invalid_before_ns). Server MUST использовать synchronized clock (NTP/PTP). При clock jumps > 5s — recommended manual `revokeAllTickets`. Audit event `clock_anomaly_detected` если abs(now - last_observed) > 5s.
+4.14. **Clock dependency.** Auth flow зависит от server clock (timestamps в tickets, expires_at, tickets_invalid_before_ns). Server MUST использовать synchronized clock (NTP/PTP). Скачки часов сервер не отслеживает и событий о них не пишет.
 
 4.15. **Session-only authentication.** Only sessions exist: SCRAM-PIN v2 over native TCP (plain/TLS-exporter), native WSS, local IPC and the browser WSS session endpoint `/shamir/v1/browser`. No bearer REST or bearer WebSocket endpoint exists. The optional HTTPS REST listener accepts only a REST session opened over an authenticated connection, with a holder proof and a one-use nonce per request ([TRANSPORT_HTTP.md](TRANSPORT_HTTP.md)).
 

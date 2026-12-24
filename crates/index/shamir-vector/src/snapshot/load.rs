@@ -265,7 +265,7 @@ pub(crate) async fn load_snapshot_with_intent(
     let vectors_u8_pairs = sidecar.vectors_u8;
 
     // Verify the dump came from a compatible `hnsw_rs` BEFORE we hand it to
-    // the loader — `load_hnsw_with_dist` will panic on an unknown format.
+    // the loader — an unknown dump format is not a case for `load_hnsw_with_dist`.
     // `hnsw_rs` does not export its version as a const, so we compare the
     // sidecar-stamped version against our build-time pin.
     if hnsw_rs_version != HNSW_RS_VERSION {

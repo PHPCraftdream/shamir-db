@@ -1,6 +1,5 @@
 //! ShamirDB — top-level facade over the typed value model
-//! (`shamir-types`), the storage / engine / query layers, and the
-//! convenience public API.
+//! (`shamir-types`) and the storage / engine / query layers.
 //!
 //! After the per-layer split (engine/query → `shamir-engine`,
 //! storage → `shamir-storage`) the in-tree `db/` wrapper became a
@@ -23,7 +22,6 @@ pub use shamir_engine::query;
 pub use shamir_storage as storage;
 pub use shamir_storage::error::{DbError, DbResult};
 
-pub mod api;
 pub mod repl_binding;
 pub mod replication_wait;
 pub mod shamir_db;
