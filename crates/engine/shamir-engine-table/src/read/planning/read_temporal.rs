@@ -10,8 +10,8 @@ use futures::StreamExt;
 use super::read_planner::encode_dval_for_sort;
 use crate::read::dispatch::scan::KeysetSource;
 use bytes::Bytes;
+use shamir_engine_query::query::filter::eval::FilterNode;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_engine_query::query::filter::{compile_filter_with_context, eval::FilterNode};
 use shamir_engine_query::query::read::order::{stored_order_items, stored_order_keys_from_bytes};
 use shamir_engine_query::query::read::{
     exec, At, OrderDirection, QueryRecord, QueryResult, QueryStats, ReadQuery,
@@ -252,10 +252,8 @@ impl TableManager {
         }
 
         // ── 2. Compile the WHERE filter (will be applied to AS-OF values). ──
-        let filter_cb: Option<FilterNode> = query
-            .r#where
-            .as_ref()
-            .map(|f| compile_filter_with_context(f, ctx));
+        let filter_cb: Option<FilterNode> =
+            self.compile_row_filter_opt(query.r#where.as_ref()).await?;
 
         // ── 3. Enumerate every record id via a tombstone-INCLUSIVE variant of
         //       the same full-scan streaming that the normal no-index read
@@ -602,10 +600,8 @@ impl TableManager {
         //     deleted record contributes only historical rows, which
         //     is the documented semantics; we still ask history_of
         //     for them).
-        let filter_cb: Option<FilterNode> = query
-            .r#where
-            .as_ref()
-            .map(|f| compile_filter_with_context(f, ctx));
+        let filter_cb: Option<FilterNode> =
+            self.compile_row_filter_opt(query.r#where.as_ref()).await?;
 
         let stream = self.list_stream(FULL_SCAN_BATCH);
         futures::pin_mut!(stream);

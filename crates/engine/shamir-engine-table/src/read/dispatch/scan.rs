@@ -7,8 +7,8 @@ use bytes::Bytes;
 use futures::StreamExt;
 
 use crate::table_manager::TableManager;
+use shamir_engine_query::query::filter::eval::FilterNode;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_engine_query::query::filter::{compile_filter_with_context, eval::FilterNode};
 use shamir_engine_query::query::read::{
     exec, CorruptRecordRef, PaginationInfo, QueryRecord, QueryResult, QueryStats, ReadQuery,
 };
@@ -58,10 +58,10 @@ impl TableManager {
         let has_order = query.order_by.is_some();
         let has_distinct = query.select.distinct;
 
-        let filter_cb: Option<Arc<FilterNode>> = query
-            .r#where
-            .as_ref()
-            .map(|f| Arc::new(compile_filter_with_context(f, ctx)));
+        let filter_cb: Option<Arc<FilterNode>> = self
+            .compile_row_filter_opt(query.r#where.as_ref())
+            .await?
+            .map(Arc::new);
 
         let needs_full_collect = has_group_by || has_agg || has_order || has_distinct;
 
@@ -249,10 +249,7 @@ impl TableManager {
                 a.cmp(b)
             }
         };
-        let filter = query
-            .r#where
-            .as_ref()
-            .map(|f| compile_filter_with_context(f, ctx));
+        let filter = self.compile_row_filter_opt(query.r#where.as_ref()).await?;
         let mut rows: Vec<(Vec<Vec<u8>>, RecordId, Bytes)> = Vec::new();
         let mut scanned = 0;
         // Rows `count_total` counts: every match, on either side of the key.

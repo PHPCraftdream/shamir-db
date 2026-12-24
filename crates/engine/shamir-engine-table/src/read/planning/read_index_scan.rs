@@ -9,7 +9,7 @@ use bytes::Bytes;
 
 use shamir_engine_query::query::filter::eval::FilterNode;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_engine_query::query::filter::{compile_filter_with_context, Filter};
+use shamir_engine_query::query::filter::Filter;
 use shamir_engine_query::query::read::{
     exec, QueryRecord, QueryResult, QueryStats, ReadQuery, SelectItem,
 };
@@ -268,10 +268,8 @@ impl TableManager {
 
         // 2. The whole condition, not only what the index leaves open: the rows
         //    are read after the lookup, and one may have changed in between.
-        let filter_cb: Option<FilterNode> = query
-            .r#where
-            .as_ref()
-            .map(|f| compile_filter_with_context(f, ctx));
+        let filter_cb: Option<FilterNode> =
+            self.compile_row_filter_opt(query.r#where.as_ref()).await?;
 
         let has_group_by = query.group_by.is_some();
         let has_agg = exec::has_aggregates(&query.select);
@@ -517,10 +515,8 @@ impl TableManager {
         }
 
         // 2. The whole condition, as in the sorted scan above.
-        let filter_cb: Option<FilterNode> = query
-            .r#where
-            .as_ref()
-            .map(|f| compile_filter_with_context(f, ctx));
+        let filter_cb: Option<FilterNode> =
+            self.compile_row_filter_opt(query.r#where.as_ref()).await?;
 
         let id_vec: Vec<RecordId> = record_ids.iter().copied().collect();
 

@@ -16,6 +16,27 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### One condition, one answer
+- Fixed: `ORDER BY` over a column holding values of different kinds could fail the
+  request and ordered them by chance. Kinds now order as in a sorted index:
+  boolean, number, text, bytes (then lists and objects); a `NaN` is the greatest
+  number. Breaking: a float and a decimal are compared exactly (`0.1` as a float
+  is above the decimal `0.1`), and bytes are ordered by content.
+- Fixed: `fts` under `or` or `not`, in a transaction, in the `where` of an update
+  or delete and beside a vector condition compared words literally, so a delete
+  could take other rows than the same select showed. It now compares them as the
+  field's `fts` index does.
+- Fixed: a functional index stored a missing field as `null`, so
+  `computed(...) = null` answered differently with it. Drop and create such an
+  index to remove the entries an earlier build wrote.
+- Fixed: a vector inserted and deleted in one transaction stayed in the vector
+  index.
+- Fixed: `GROUP BY` and `DISTINCT` told objects apart by the order of their keys.
+  Breaking: `DISTINCT` no longer merges bytes with a list of the same numbers.
+- Fixed: a large integer written as text could match a row by a scan and not
+  through an index, and a stored `float32` compared with a large integer was
+  rounded.
+
 ### Requests that could exhaust the server
 - Fixed (security): writing a reply has a time limit, 30 s plus the time the reply
   takes at 128 KiB/s; then the connection is closed and its share of the response

@@ -4,3 +4,4 @@
 
 pub(crate) mod candidate_set;
 pub(crate) mod dispatch;
+mod row_filter;

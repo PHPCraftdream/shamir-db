@@ -5,7 +5,6 @@
 //! index-backed lookup helpers used by execute_update / execute_delete.
 
 use crate::table_manager::TableManager;
-use shamir_engine_query::query::filter::eval::compile_filter;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::{Filter, FilterValue};
 use shamir_engine_validator::validator::{TransformSpec, ValidatorFailure};
@@ -396,7 +395,7 @@ impl TableManager {
 
         // The whole filter, not only what the index leaves open: the rows are
         // read after the lookup and are about to be changed or deleted.
-        let callback = compile_filter(filter, interner);
+        let callback = self.compile_row_filter(filter).await?;
 
         // NOTE (audit 3c-C2): stale index entries (id present in index but
         // absent from data_store) are silently skipped via `let … else {

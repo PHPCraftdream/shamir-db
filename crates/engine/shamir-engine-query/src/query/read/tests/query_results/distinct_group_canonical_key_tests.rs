@@ -284,3 +284,24 @@ fn rv_funclib_5fa455f7_distinct_nested_nan_per_occurrence() {
     let out = apply_distinct_qv(vec![mk(1.0), mk(1.0)]);
     assert_eq!(out.len(), 1);
 }
+
+#[test]
+fn group_key_ignores_map_key_order_and_keeps_bytes_apart() {
+    let interner = Interner::default();
+    let a = intern(&interner, "a");
+    let b = intern(&interner, "b");
+    let key = |value: InnerValue| group_key_item_complex(&value, &interner, None);
+    let map = |entries: [(u64, i64); 2]| {
+        let mut map = new_map();
+        for (k, v) in entries {
+            map.insert(InternerKey::new(k), InnerValue::Int(v));
+        }
+        InnerValue::Map(map)
+    };
+    assert_eq!(key(map([(a, 1), (b, 2)])), key(map([(b, 2), (a, 1)])));
+
+    let list = InnerValue::List(vec![InnerValue::Int(1), InnerValue::Int(2)]);
+    let bytes = InnerValue::Bin(vec![1, 2]);
+    let nested = InnerValue::List(vec![bytes]);
+    assert_ne!(key(nested), key(InnerValue::List(vec![list])));
+}

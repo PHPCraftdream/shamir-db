@@ -36,7 +36,9 @@ impl TableManager {
             // The probe may offer more rows than match.
             for (id, bytes) in staged.probe_field(&lead.field, &scalar(&lead.value)) {
                 if let Some(id) = RecordId::try_from_bytes(id.as_ref()) {
-                    if holds_all(&InnerValue::from_bytes(bytes.clone())?, &key) {
+                    let row = InnerValue::from_bytes(bytes.clone())
+                        .map_err(|e| DbError::Codec(e.to_string()))?;
+                    if holds_all(&row, &key) {
                         return Ok(Some((id, bytes)));
                     }
                 }

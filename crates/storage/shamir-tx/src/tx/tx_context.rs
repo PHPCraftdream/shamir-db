@@ -847,6 +847,14 @@ impl TxContext {
     /// so no ghost appears. Mirrors [`stage_vector`](Self::stage_vector)
     /// for the delete side of the contract.
     pub fn stage_vector_delete(&mut self, table_token: u64, rid: RecordId) {
+        // Deletes are applied before inserts at commit: a vector this tx
+        // staged for the row would survive its delete.
+        if let Some(staged) = self.staged_vectors.get_mut(&table_token) {
+            staged.retain(|(id, _)| *id != rid);
+            if staged.is_empty() {
+                self.staged_vectors.remove(&table_token);
+            }
+        }
         self.staged_vector_deletes
             .entry(table_token)
             .or_default()

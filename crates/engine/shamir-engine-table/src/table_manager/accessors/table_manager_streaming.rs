@@ -19,7 +19,7 @@ use crate::support::test_seams::tx_scan_overlay::{
     merge_filtered_stream_with_tx_overlay, merge_stream_with_tx_overlay, overlay_rows_for_tx,
 };
 use crate::table_manager::TableManager;
-use shamir_engine_query::query::filter::eval::{compile_filter, predicate_to_index_range_in_ctx};
+use shamir_engine_query::query::filter::eval::predicate_to_index_range_in_ctx;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::Filter;
 
@@ -286,8 +286,7 @@ impl TableManager {
         ctx: &'a FilterContext<'a>,
     ) -> DbResult<impl futures::Stream<Item = DbResult<Vec<(RecordId, RecordCow)>>> + 'a> {
         self.ensure_repo_readable()?;
-        let interner = self.interner.get().await?;
-        let callback = compile_filter(filter, interner);
+        let callback = self.compile_row_filter(filter).await?;
         let table_stream = self.list_stream(batch_size);
 
         Ok(async_stream::stream! {
@@ -443,8 +442,7 @@ impl TableManager {
         if let Some(tx) = tx {
             self.record_filter_reads(Some(filter), ctx, tx);
         }
-        let interner = self.interner().get().await?;
-        let callback = compile_filter(filter, interner);
+        let callback = self.compile_row_filter(filter).await?;
         let source = self.committed_stream_tx(tx, batch_size);
         let inner = async_stream::stream! {
             futures::pin_mut!(source);
@@ -489,8 +487,7 @@ impl TableManager {
                     Box<dyn futures::Stream<Item = DbResult<Vec<(RecordId, RecordCow)>>> + 'a>,
                 >);
         }
-        let interner = self.interner().get().await?;
-        let callback = compile_filter(filter, interner);
+        let callback = self.compile_row_filter(filter).await?;
         let keep = move |_id: &RecordId, bytes: &Bytes| match RecordView::new(bytes) {
             Ok(view) => callback.matches(&view, ctx),
             Err(_) => match InnerValue::from_bytes(bytes.clone()) {
@@ -886,7 +883,7 @@ impl TableManager {
             return;
         }
         let table_token = self.table_token();
-        let ranges = filter.map_or_else(Vec::new, |filter| {
+        let ranges = filter.map_or_else(Default::default, |filter| {
             predicate_to_index_range_in_ctx(filter, self.sorted_indexes(), ctx, table_token)
         });
         if ranges.is_empty() {

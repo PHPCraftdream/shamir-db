@@ -6,7 +6,6 @@ use shamir_tx::TxContext;
 use shamir_types::core::interner::InternerKey;
 use shamir_types::record_view::{scalar_ref_numeric_eq, RecordRef};
 use shamir_types::types::numeric_key::numeric_eq_values;
-use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::tx::commit::core::RepoCore;
