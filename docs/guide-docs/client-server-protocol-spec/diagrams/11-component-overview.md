@@ -146,7 +146,7 @@ flowchart LR
 | A3 Offline DB snapshot | Argon2id memory-hard | — |
 | A4 Live RAM read | `LimitCORE=0` в systemd-юните; `mlock` не используется | Partial |
 | A5 Malicious admin | Audit log HMAC chain (forensics, not prevention) — **today durable-coverage is auth-only; admin/DDL/ACL durable audit is planned (P1)** | Out of scope |
-| A6 Compromised client | known_hosts MAC | Partial |
+| A6 Compromised client | pin хранит приложение | Partial |
 | A7 Supply chain | — | Out of scope |
 | A8 Spectre/cache | — | Out of scope (acknowledged) |
 | A9 Hardware tamper | — | Out of scope |

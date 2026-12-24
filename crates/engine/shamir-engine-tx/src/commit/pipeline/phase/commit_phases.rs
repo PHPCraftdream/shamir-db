@@ -120,17 +120,6 @@ pub static FAIL_VECTOR_PROMOTE_ONCE_REMAINING: std::sync::atomic::AtomicU32 =
 pub static FAIL_VECTOR_DELTA_TX_ID: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// F-74 (#901) test-only ordering toggle for `apply_index_batch`. When
-/// `true`, Phase 5c temporarily reverts to the OLD, buggy apply-then-bump
-/// order (postings land, THEN the per-index epoch is bumped) instead of the
-/// fixed bump-then-apply order, so a test can reconstruct the exact TOCTOU
-/// window this task closes and prove it RED, then flip this back to `false`
-/// (the default) and prove the identical scenario GREEN. `nextest` runs each
-/// test in its own process, so this global cannot leak across test files.
-#[cfg(any(test, feature = "test-util"))]
-pub static TEST_LEGACY_APPLY_THEN_BUMP_ORDER: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// F-74 (#901) test-only pause/resume handshake for
 /// `apply_index_batch`'s bump-vs-apply seam. Shape mirrors
 /// `read_asof_seek.rs`'s `SeekLoopPreIterHook` / `TEST_SEEK_LOOP_PRE_ITER_HOOK`
@@ -155,10 +144,7 @@ pub static TEST_INDEX_BATCH_BUMP_APPLY_HOOK: std::sync::OnceLock<
 
 /// Parks on `TEST_INDEX_BATCH_BUMP_APPLY_HOOK` if a test installed one; a
 /// true no-op otherwise. Fires strictly between the bump and apply calls in
-/// `apply_index_batch`, regardless of which of the two orderings
-/// (`TEST_LEGACY_APPLY_THEN_BUMP_ORDER`) is active — i.e. always at the exact
-/// program point between "epoch bump" and "posting apply", whichever one ran
-/// first.
+/// `apply_index_batch`.
 async fn fire_index_batch_bump_apply_test_hook() {
     #[cfg(any(test, feature = "test-util"))]
     if let Some(hook) = TEST_INDEX_BATCH_BUMP_APPLY_HOOK.get() {
@@ -660,64 +646,35 @@ pub(crate) async fn apply_index_batch(
     if let Some(tbl) = repo.table_by_token(token).await? {
         let backends = tbl.index2_registry().all_backends().await;
 
-        // F-74 (#901) test-only ordering toggle: normally always `false`
-        // (the fixed bump-then-apply order below). A test can set
-        // `TEST_LEGACY_APPLY_THEN_BUMP_ORDER` to temporarily resurrect the
-        // OLD, buggy apply-then-bump order so the TOCTOU window it left open
-        // can be proven RED (and, once cleared, proven GREEN again) against
-        // the exact same pause seam (`fire_index_batch_bump_apply_test_hook`)
-        // placed strictly between the two calls in both orderings.
-        #[cfg(any(test, feature = "test-util"))]
-        let legacy_apply_then_bump =
-            TEST_LEGACY_APPLY_THEN_BUMP_ORDER.load(std::sync::atomic::Ordering::SeqCst);
-        #[cfg(not(any(test, feature = "test-util")))]
-        let legacy_apply_then_bump = false;
+        // F-74 (#901) FIX: bump the per-index mutation high-water for
+        // exactly the sorted index(es) `ops` touched BEFORE the postings
+        // land, mirroring the non-tx direct path's order. See the
+        // function doc for the full TOCTOU-closing rationale. An `ops`
+        // batch with no sorted-index entries (or ops touching only OTHER
+        // index families) bumps nothing here — a decode miss on a key
+        // that actually IS a sorted-index posting is a real correctness
+        // risk (it leaves that index's gate open on postings that are
+        // about to change), not a harmless degrade-to-full-scan; see
+        // `bump_touched_indexes`'s own doc.
+        tbl.sorted_indexes()
+            .bump_touched_indexes(ops, commit_version);
 
-        if legacy_apply_then_bump {
-            // OLD (buggy) order, test-only: apply the postings FIRST...
-            crate::index2::write_ops::apply_index_ops_at_commit(ops, tbl.info_store(), &backends)
-                .await
-                .map_err(DbError::from)?;
-            tbl.index_manager_ref()
-                .invalidate_posting_cache_for_ops(ops);
-            // ...pause strictly between apply and bump — the exact TOCTOU
-            // window F-74 closes: postings already mutated, epoch not yet
-            // raised.
-            fire_index_batch_bump_apply_test_hook().await;
-            // ...bump SECOND.
-            tbl.sorted_indexes()
-                .bump_touched_indexes(ops, commit_version);
-        } else {
-            // F-74 (#901) FIX: bump the per-index mutation high-water for
-            // exactly the sorted index(es) `ops` touched BEFORE the postings
-            // land, mirroring the non-tx direct path's order. See the
-            // function doc for the full TOCTOU-closing rationale. An `ops`
-            // batch with no sorted-index entries (or ops touching only OTHER
-            // index families) bumps nothing here — a decode miss on a key
-            // that actually IS a sorted-index posting is a real correctness
-            // risk (it leaves that index's gate open on postings that are
-            // about to change), not a harmless degrade-to-full-scan; see
-            // `bump_touched_indexes`'s own doc.
-            tbl.sorted_indexes()
-                .bump_touched_indexes(ops, commit_version);
+        // F-74 (#901) test-only pause seam: park strictly between the
+        // bump above and the posting apply below — proves that with the
+        // FIXED order, a concurrent AsOf read cannot observe an
+        // unbumped-but-applied state (there IS no such state: the bump
+        // already happened before any posting can change).
+        fire_index_batch_bump_apply_test_hook().await;
 
-            // F-74 (#901) test-only pause seam: park strictly between the
-            // bump above and the posting apply below — proves that with the
-            // FIXED order, a concurrent AsOf read cannot observe an
-            // unbumped-but-applied state (there IS no such state: the bump
-            // already happened before any posting can change).
-            fire_index_batch_bump_apply_test_hook().await;
-
-            crate::index2::write_ops::apply_index_ops_at_commit(ops, tbl.info_store(), &backends)
-                .await
-                .map_err(DbError::from)?;
-            // Invalidate the base_index IndexManager's posting cache for every
-            // SetPosting / RemovePosting that was just durably applied, so
-            // the next lookup_by_index re-fetches from the store instead of
-            // returning a stale cached result.
-            tbl.index_manager_ref()
-                .invalidate_posting_cache_for_ops(ops);
-        }
+        crate::index2::write_ops::apply_index_ops_at_commit(ops, tbl.info_store(), &backends)
+            .await
+            .map_err(DbError::from)?;
+        // Invalidate the base_index IndexManager's posting cache for every
+        // SetPosting / RemovePosting that was just durably applied, so
+        // the next lookup_by_index re-fetches from the store instead of
+        // returning a stale cached result.
+        tbl.index_manager_ref()
+            .invalidate_posting_cache_for_ops(ops);
         // The postings are applied and visible: tell the drainer not to replay
         // this entry's index ops for the table (see `Drainer::index_applied`).
         repo.drainer().mark_index_applied(commit_version, token);

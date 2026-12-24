@@ -71,10 +71,9 @@ pub static TEST_PRE_MATERIALIZE_REPO: std::sync::OnceLock<String> = std::sync::O
 
 /// Phases 5a–6 of the commit pipeline, run OUTSIDE `commit_lock` (P2b).
 ///
-/// Gated by per-table `uwl_guards` (unique_write_lock) already held since
-/// pre_commit_prelock. Disjoint-table commits materialize in parallel;
-/// overlapping-table commits serialize on the uwl_guard, not on the global
-/// commit_mutex.
+/// Tables under a write barrier are serialised by the per-table `uwl_guards`,
+/// staged rows by the row locks of pre-commit; the global commit_mutex is not
+/// held.
 ///
 /// The WAL entry is already accepted (Phase 4 succeeded), so no projection
 /// may abort the transaction. Dropping the PostWal guard transfers unfinished

@@ -226,7 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p stage
-          git archive --format=tar HEAD -- Cargo.toml Cargo.lock rust-toolchain.toml crates vendor | tar -x -C stage
+          git archive --format=tar HEAD -- Cargo.toml Cargo.lock rust-toolchain.toml LICENSE-MIT LICENSE-APACHE crates vendor | tar -x -C stage
           python3 -I packaging/clients/client_packages.py manifest --tag '${{ env.PACKAGE_TAG }}' --revision "$(git rev-parse HEAD)" --output stage/RELEASE-MANIFEST
       - name: Package and checksum the bundle
         shell: bash
@@ -311,6 +311,7 @@ jobs:
         run: |
           set -euo pipefail
           cd crates/client/shamir-client-ts
+          cp ../../../LICENSE-MIT ../../../LICENSE-APACHE .
           npm pack --pack-destination "$GITHUB_WORKSPACE"
           cd "$GITHUB_WORKSPACE"
           mv shamir-client-*.tgz 'shamir-client-ts-${{ env.PACKAGE_TAG }}.tgz'

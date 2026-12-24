@@ -264,7 +264,7 @@ export function faultCodeClientAction(code: string): FaultClientAction | undefin
  * `read_only_replica`). This is the single canonical classification consumed by
  * both the ws-client and (mirrored in Rust) the node binding.
  *
- * - `timeout` / `lock_timeout` — the op exceeded its time / lock budget.
+ * - `lock_timeout` — the op exceeded its lock budget.
  * - `tx_conflict` — MVCC/SSI write-conflict; retry the transaction.
  * - `read_only_replica` — the write hit a read-only node; retry against the
  *   leader (a redirect, semantically retryable).

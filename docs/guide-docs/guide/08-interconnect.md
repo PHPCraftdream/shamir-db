@@ -29,9 +29,9 @@
 * `ChangelogEvent` = `{ repo, commit_version, tx_id, actor, timestamp_ns,
   changes: Vec<RecordChange> }`.
 * `read_from(version, limit)` — resumable pull API.
-* `commit_version` identifies the MVCC version, but journal
-  publication is not guaranteed to follow version order under concurrent
-  writes. A follower can advance past a late event and silently miss it.
+* A pull returns events in `commit_version` order, only up to the point below
+  which every commit has settled. A version the journal lost is reported as
+  `gap_at` ([Known Limitations §5](../KNOWN_LIMITATIONS.md#5-replication)).
 * **Retention.** The journal is cut from the oldest end: events older than 7
   days, and the oldest ones past 1 GiB per repository
   (`durability.changelog_retention_max_age_secs` / `_max_bytes`, in `CREATE
@@ -74,8 +74,9 @@
 requests changelog events for one repo from `from_version`, optionally
 using long-poll (`wait_ms`). `ReplResponse::Pull` carries `leader_epoch`
 (VR-style fencing), msgpack-encoded `events`, optional `gap_at` for a
-reported journal gap, and `current_version` for lag calculation. A missing
-`gap_at` does not prove a complete journal; no snapshot/reseed is available.
+reported journal gap, and `current_version` for lag calculation. There is no
+automatic snapshot/reseed; a follower behind a gap gets a new replica from a
+seed ([guide 09](./09-seed-recovery.md)).
 Dispatcher: `crates/server/shamir-server/src/engine/db_handler/handlers/repl_handler.rs`.
 
 ### PR1: локальный WAL и replication lag
@@ -92,8 +93,9 @@ bookmark по одному лишь `current_version` вместо реальн�
 на файловом backend; process crash ≠ power loss. Номинальные 250 мс
 background fsync не hard maximum (storage errors и задержки могут растянуть
 окно). `synced` ждёт coalesced fsync, но не follower. Mem/hybrid не persistent,
-tier игнорируется с одним warn при open. Retention budget/action parsed only
-до PR2; `declare_gap` не включает эвикцию. `replication_serve` принимает `durable` (default) и `completed_reseed`: с PR8
+tier игнорируется с одним warn при open. Ограничение удерживаемого WAL и действие при превышении
+(`refuse_writes` / `declare_gap`) действуют; `declare_gap` записывает GAP, но не
+удаляет WAL, данные которого не подтверждены. `replication_serve` принимает `durable` (default) и `completed_reseed`: с PR8
 `completed_reseed` поддерживается — safe convergence, reseed после unclean
 restart (см. [07-operations](./07-operations.md)).
 
@@ -277,10 +279,8 @@ RESPONSE ← ReplResponse::Pull { leader_epoch, events: <msgpack Vec<ChangelogEv
 applied version and requests subsequent events after reconnecting;
 `wait_ms` enables a deadline-bounded long-poll: the leader arms a shared
 per-repository visibility wake before its final journal read, with a coarse
-fallback for completion-watermark lag. This is not a guarantee of complete replay:
-late or missing journal events can be skipped without `gap_at`. A reported
-gap stops replication; recovery is manual, not a snapshot/reseed API
-(see Step 3).
+fallback for completion-watermark lag. A reported gap stops replication;
+recovery is manual (see Step 3).
 
 ### Шаг 2: Live subscriptions (server-push) — реализовано
 
@@ -337,8 +337,8 @@ VR-style epoch fencing protects against events from a stale leader, but
   at `warn` with a ready-to-paste enrollment line, then enforced for the rest
   of that process. Learned pins are not persisted and are re-learned after
   every restart. The leader logs its identity pin at `info` on boot for
-  out-of-band comparison. During key rotation, add the new pin alongside the
-  old one during the 7-day overlap. A key that does not match never receives
+  out-of-band comparison. There is no command that rotates the
+  leader's identity key. A key that does not match never receives
   the password proof and does not end the subscription: it is retried with
   back-off and shown at once in `status_message` (`leader key mismatch: ...`,
   with the presented key). If the leader's key really changed, confirm the new
@@ -370,7 +370,7 @@ VR-style epoch fencing protects against events from a stale leader, but
   new table, and the subscription takes the state `table_replaced` (not
   quarantined: reads stay available, `status_message` says which table). To go
   on: drop and re-create that table on the follower, then
-  `ALTER SUBSCRIPTION ... RESUME`. If the source renamed a table into the name,
+  the shell command `replication subscription-resume NAME`. If the source renamed a table into the name,
   the rows it already had are not in the journal: rename the follower's table the
   same way instead, or reseed ([guide 09](./09-seed-recovery.md)). Events from an
   older source, and journal entries written before this, carry no incarnation and
@@ -393,24 +393,14 @@ VR-style epoch fencing protects against events from a stale leader, but
   the status says it again after a restart, until you re-create the table on the
   follower or seed the replica anew. If the source did re-create one, drop and
   re-create it on the follower and reseed ([guide 09](./09-seed-recovery.md)).
-* **Journal holes can be silent.** Events are queued after version
-  publication, outside the commit lock. Concurrent leader writes can journal
-  11 before 10; once a follower applies 11, it never asks for 10. Persistence
-  failures are only logged, corrupt journal records are silently skipped,
-  the in-memory gap marker is forgotten on leader restart, and a crash can
-  lose the unflushed journal tail. Gap detection does not catch all of these;
-  a follower can silently miss an event under concurrent leader writes.
-* **Detected gaps stop the loop** with `ReplError::JournalGap` and mark the
-  subscription `resync_required` (visible via
-  `ReplicationStatus`/`ListSubscriptions`). Runtime checkpoints retain WAL only
-  until the settled journal prefix is durably checkpointed; `refuse_writes`
-  blocks new admissions when the cap is exceeded, while `declare_gap` records a
-  durable GAP but never evicts history-unsafe WAL. There is still no automatic
-  snapshot/reseed, and cold reconciliation remains PR4, so crashes can leave
-  genuine gaps. If behind a gap, recreate the follower from
-  scratch with bookmark 0 and full replay, only if the leader's journal has
-  no hole; otherwise restore the follower from a backup. `Resume` only
-  changes subscription state: it does not repair data or fix journal holes.
+* **Gaps stop the loop.** A version the journal could not keep (unreadable
+  entry, lost tail that cannot be rebuilt from the WAL) is reported as `gap_at`;
+  the loop stops with `ReplError::JournalGap` and marks the subscription
+  `resync_required` (visible via `ReplicationStatus`/`ListSubscriptions`).
+  `Resume` does not repair data. There is no automatic snapshot/reseed: drop the
+  subscription and install a new replica from a seed
+  ([guide 09](./09-seed-recovery.md)). Details and remaining limits:
+  [Known Limitations §5](../KNOWN_LIMITATIONS.md#5-replication).
 * **Two subscriptions for the same `(db, repo)` start two loops**, and
   bookmark advancement is not atomic. Bookmarks live in `__tx__` without
   flush ordering against follower data; after a crash a bookmark may be
@@ -470,10 +460,9 @@ logic (CRDT, last-write-wins, merge-функции).
 
 * **Changefeed and network pull are implemented; leader-follower
   replication remains experimental and not for production data.** Version
-  ids, `from_version`/`wait_ms`, `gap_at` and VR-style epoch fencing exist,
-  but journal publication is not reliably ordered and gap detection is
-  incomplete. Reported gaps stop the loop with `resync_required`; there is
-  no snapshot/reseed. Follower reads, indexes, counters and bookmarks have
+  ids, `from_version`/`wait_ms`, `gap_at` and VR-style epoch fencing exist.
+  Reported gaps stop the loop with `resync_required`; there is no automatic
+  snapshot/reseed. Follower reads, indexes, counters and bookmarks have
   the limitations listed in Step 3; no election/quorum/failover/multi-primary/
   sharding is provided. Replication uses `ReplRequest`/`ReplResponse`.
   Live subscriptions (server-push) are implemented and covered by tests,

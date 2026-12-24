@@ -31,6 +31,8 @@ upstream fix yet.
   pulling simdeez and unmaintained `paste` into workspace all-feature resolution
   for features Shamir does not enable (`vendor/hnsw_rs/Cargo.toml:28-34`).
 - `rustfmt.toml`: formatting disabled for this directory.
+- `src/libext.rs` (the exported C/Julia interface) removed: nothing in the
+  project calls it.
 - `src/lib.rs`: `#![allow(warnings, clippy::all)]` (third-party code must not trip the
   workspace `-D warnings` gates) and the `SHAMIR_REVERSE_UPDATE_LOCK_FIX` marker.
 - `src/hnsw.rs`: `reverse_update_neighborhood_simple` snapshots the neighbour list under the read

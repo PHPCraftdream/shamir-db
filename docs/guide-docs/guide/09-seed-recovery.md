@@ -148,8 +148,8 @@ shamir-server --config <follower-config> replication-seed-install \
 #    does the loop start, pulling from V+1.
 ```
 
-Resume is issued as an admin operation (`ALTER SUBSCRIPTION app-main
-RESUME` through the admin/query interface with root `Manage`), the same
+Resume is the shell command `replication subscription-resume app-main` (an
+admin operation with root `Manage`; OQL has no statement for it), the same
 way ordinary subscriptions are managed (see `08-interconnect.md`).
 
 ### 3.1 The identity fence is universal (S5c-X PR7)

@@ -48,6 +48,19 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   functional index is not rebuilt on open, and the capacity guide carries no
   unmeasured figures.
 
+### Documents say what the server does; unused code removed
+- Fixed: the compromise instructions named commands and flags that do not exist.
+  They now list what an operator can do today; there is no command that changes
+  the server identity key or the other server secrets.
+- Fixed: the threat model, the implementation guide, the replication guide and
+  other pages promised protections, metrics and behaviour that are not there.
+  New: one table of error codes (`docs/guide-docs/reference/ERRORS.md`).
+- Fixed: on Windows an access entry of an unknown type on a directory was
+  skipped by the offline commands; it now counts as write access by others.
+- Fixed: the TypeScript and Rust client archives carry the licence files.
+- Breaking: the embedded Rust API lost `shamir_db::api` and the unused
+  role-matrix `SessionPermissions`. Unused dependencies are gone.
+
 ### Indexes and limits do the work they promise
 - Fixed: dropping or repairing an `fts` or a functional index could remove the
   entries of a regular or a unique index of the same table.
