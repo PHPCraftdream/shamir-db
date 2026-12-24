@@ -26,6 +26,28 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: every idle repository woke 20 times a second; it now backs off to once
   in 10 seconds.
 
+### Loading, subscriptions and clients do less repeated work
+- Fixed: a login of a user with rights on single tables read the whole table
+  catalogue once per repository. It is read once per login.
+- Changed: an insert decodes each row once instead of two or three times, and
+  `on_conflict` no longer searches all claimed unique keys for every row.
+- Changed (Rust, TypeScript, Node): a request whose field names are all known is
+  translated once. The closure of `execute_named` then runs once, not twice.
+- Fixed (Rust, TypeScript, Node): a filter on a field nobody wrote made a
+  read-only user ask to register it on every request, and the TypeScript and
+  Node clients downloaded the whole dictionary each time. The refusal is
+  remembered and only the new dictionary entries are fetched, which is how a
+  name registered by someone else is found.
+- Changed: the snapshot of a large vector index is rewritten after 5 % of its
+  live vectors changed (at least 10,000), so bytes written per insert no longer
+  grow with the index. An open after a crash replays up to that much.
+  `SHAMIR_VECTOR_SNAPSHOT_DELTA_THRESHOLD` still sets the number as given.
+- Changed: subscriptions of one repository share the decoded journal page of a
+  commit (bounded to 16 MiB). Rights are still checked per subscription.
+- Docs: the published performance numbers name the build they come from, a
+  functional index is not rebuilt on open, and the capacity guide carries no
+  unmeasured figures.
+
 ### Indexes and limits do the work they promise
 - Fixed: dropping or repairing an `fts` or a functional index could remove the
   entries of a regular or a unique index of the same table.

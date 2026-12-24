@@ -36,10 +36,10 @@ pub use crate::shamir_db::execute::replication_seed::{
 pub use crate::shamir_db::execute::{AdminExecOptions, TxExecOptions};
 pub use crate::shamir_db::OnlineBackupAdminError;
 pub use crate::shamir_db::OnlineBackupAdminPort;
+pub use crate::shamir_db::{DictionaryPass, ShamirDb, SystemStoreConfig};
 pub use crate::shamir_db::{
     PortError, PortErrorKind, PrincipalInfo, PrincipalResolver, RepoAdminObserver, UserAdminPort,
 };
-pub use crate::shamir_db::{ShamirDb, SystemStoreConfig};
 
 pub use crate::shamir_db::shamir_db::{
     database_name_refusal_rule, is_reserved_db_name, RESERVED_DB_NAMES,
