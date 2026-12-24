@@ -29,6 +29,8 @@ fn backing() -> BoxRepo {
 
 async fn repo_with_events(backing: &BoxRepo, count: i64) -> RepoInstance {
     let repo = RepoInstance::new("journal".into(), backing.clone(), Vec::new());
+    // The tests drive the cut themselves; the background one would race them.
+    repo.disable_background_drainer_for_test();
     repo.add_table_for_test(TableConfig::new("t"));
     write(&repo, count).await;
     repo
