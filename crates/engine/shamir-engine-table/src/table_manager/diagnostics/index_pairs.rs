@@ -25,7 +25,6 @@ use shamir_index::model::identity::identity_bytes::encode_unique_posting_value;
 use shamir_index::posting_layout::{type_tag, PostingKeyRef};
 use shamir_index::state::IndexState;
 use shamir_index::vector::vector_backend::VectorBackend;
-use shamir_index::vector::VectorAdapter as _;
 use shamir_index::write_ops::IndexWriteOp;
 
 /// What the rows ask of one index and what the store answered.
