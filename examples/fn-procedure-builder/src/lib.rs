@@ -17,7 +17,7 @@ use shamir_sdk::Error;
 #[shamir_sdk::procedure]
 pub async fn count_big(ctx: Ctx, _params: Params) -> Result<Value> {
     // Field names are lowered to ids through the repo's dictionary.
-    let fields = ctx.db().field_scope("main")?;
+    let fields = ctx.db().table("items").field_scope("main")?;
     let mut b = Batch::new();
     b.id(0);
     b.scopes([fields.scope.clone()]);
