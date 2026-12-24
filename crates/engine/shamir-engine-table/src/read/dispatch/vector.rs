@@ -265,11 +265,7 @@ impl TableManager {
                                     // Unless every set answers, the
                                     // candidates are partial: use none, and
                                     // the vector scan filters the residual.
-                                    match self
-                                        .index_manager_ref()
-                                        .lookup_planned(idx_name, values)
-                                        .await
-                                    {
+                                    match self.lookup_equal(idx_name, values).await {
                                         Ok(Some(ids)) => rids.extend(ids.iter().copied()),
                                         _ => {
                                             whole = false;

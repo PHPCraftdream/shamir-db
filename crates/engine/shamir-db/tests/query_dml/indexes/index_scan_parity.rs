@@ -16,7 +16,7 @@ use shamir_query_builder::batch::{Batch, Handle};
 use shamir_query_builder::write::{delete, doc, insert, update, Doc};
 use shamir_query_builder::{ddl, filter as qf, Query};
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{OpSlot, QueryRecord};
+use shamir_query_types::read::{OpSlot, OrderDirection, QueryRecord, ReadQuery};
 use shamir_query_types::write::DVal;
 
 use crate::row_util::{self, ScopeFieldIds};
@@ -25,6 +25,7 @@ use crate::scope_util::{self, field_scope, RepoScope};
 const SEED: u64 = 0x2518;
 const STEPS: usize = 80;
 const BIG: u64 = 1 << 63;
+const PAGE: u64 = 2;
 
 /// SplitMix64.
 struct Rng(u64);
@@ -67,6 +68,8 @@ fn value(rng: &mut Rng, field: &str) -> Option<DVal> {
             text("x"),
             DVal::Bool(true),
             DVal::Null,
+            DVal::Uint(BIG),
+            text("9223372036854775808"),
         ],
         "name" => vec![
             text("Ann"),
@@ -128,6 +131,36 @@ fn conditions(scope: &RepoScope, k: i64) -> Vec<Filter> {
     ] {
         all.push(qf::computed(s, "lower", "name", "eq", name).unwrap());
     }
+    // `num` has a sorted index only, `k` a unique one only.
+    for num in [
+        FilterValue::Float(5.0),
+        FilterValue::Bool(true),
+        FilterValue::Null,
+        FilterValue::String("x".into()),
+        FilterValue::String("9223372036854775808".into()),
+    ] {
+        all.push(qf::eq(s, "num", num).unwrap());
+    }
+    let either = [FilterValue::Int(0), FilterValue::String("5".into())];
+    all.push(qf::in_(s, "num", either).unwrap());
+    all.push(qf::in_(s, "k", [k, k + 1]).unwrap());
+    // Two bounds, also of types that compare with nothing in common.
+    for (low, high) in [
+        (FilterValue::Int(0), FilterValue::Float(5.5)),
+        (FilterValue::Int(5), FilterValue::Int(0)),
+        (FilterValue::Int(0), FilterValue::String("x".into())),
+    ] {
+        all.push(qf::and([
+            qf::gte(s, "num", low).unwrap(),
+            qf::lt(s, "num", high).unwrap(),
+        ]));
+    }
+    all.push(qf::and([
+        qf::gt(s, "num", -1).unwrap(),
+        qf::gt(s, "num", 0).unwrap(),
+        qf::lte(s, "num", 5).unwrap(),
+        qf::lte(s, "num", 9).unwrap(),
+    ]));
     all.push(qf::eq(s, "k", k).unwrap());
     all.push(qf::and([
         qf::eq(s, "tag", 1).unwrap(),
@@ -173,6 +206,50 @@ async fn rows(
 ) -> BTreeMap<i64, Vec<String>> {
     let mut query = Query::from(table).build().unwrap();
     query.r#where = filter;
+    fetch(shamir, scope, query).await
+}
+
+/// The `k` of the first rows by `num`, in order.
+async fn first_by_num(
+    shamir: &ShamirDb,
+    scope: &RepoScope,
+    table: &str,
+    direction: OrderDirection,
+) -> Vec<i64> {
+    let query = Query::from(table)
+        .with_scope(scope.resolver.clone())
+        .limit(PAGE + 3);
+    let query = match direction {
+        OrderDirection::Asc => query.order_by_asc("num"),
+        OrderDirection::Desc => query.order_by_desc("num"),
+    };
+    let mut b = batch(scope);
+    b.query("q", query.build().unwrap());
+    let response = exec(shamir, b).await;
+    response.results[&OpSlot(0)]
+        .records
+        .iter()
+        .map(|record| row_util::row_get_i64(record, scope.field_id("k")).expect("row without k"))
+        .collect()
+}
+
+/// The first `limit` rows of the indexed table that `filter` picks.
+async fn first_rows(
+    shamir: &ShamirDb,
+    scope: &RepoScope,
+    filter: Filter,
+    limit: u64,
+) -> BTreeMap<i64, Vec<String>> {
+    let mut query = Query::from("ix").limit(limit).build().unwrap();
+    query.r#where = Some(filter);
+    fetch(shamir, scope, query).await
+}
+
+async fn fetch(
+    shamir: &ShamirDb,
+    scope: &RepoScope,
+    query: ReadQuery,
+) -> BTreeMap<i64, Vec<String>> {
     let mut b = batch(scope);
     b.query("q", query);
     let response = exec(shamir, b).await;
@@ -342,6 +419,21 @@ async fn every_condition_answers_alike_with_and_without_an_index() {
             let indexed = rows(&shamir, &scope, "ix", Some(filter.clone())).await;
             let scan = rows(&shamir, &scope, "plain", Some(filter.clone())).await;
             assert_eq!(indexed, scan, "{context}, condition {filter:?}");
+            // A page is a part of the answer, of the size asked for.
+            let page = first_rows(&shamir, &scope, filter.clone(), PAGE).await;
+            assert_eq!(
+                page.len(),
+                scan.len().min(PAGE as usize),
+                "{context}, condition {filter:?}"
+            );
+            for (k, row) in &page {
+                assert_eq!(scan.get(k), Some(row), "{context}, condition {filter:?}");
+            }
+        }
+        for direction in [OrderDirection::Asc, OrderDirection::Desc] {
+            let indexed = first_by_num(&shamir, &scope, "ix", direction).await;
+            let scan = first_by_num(&shamir, &scope, "plain", direction).await;
+            assert_eq!(indexed, scan, "{context}, order by num {direction:?}");
         }
         for filter in text_conditions(&scope) {
             let indexed = rows(&shamir, &scope, "ix", Some(filter.clone())).await;

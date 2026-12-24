@@ -100,7 +100,7 @@ async fn bridge_codec_pair(_fill_numeric_first: bool, deliver: DeliverMode, db_n
         assert!(handle.await.unwrap_err().is_cancelled());
     }
     assert_eq!(registry.count(), 0);
-    deliver_cache_evict_up_to(u64::MAX);
+    deliver_cache_evict_up_to(repo_instance, u64::MAX);
     let registry = Arc::new(SubscriptionRegistry::with_cap(4));
     let (frames, mut observed) = mpsc::channel(8);
     let conn = ConnectionServices {

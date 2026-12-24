@@ -13,7 +13,6 @@ use shamir_engine_query::query::filter::Filter;
 use shamir_engine_query::query::read::{
     exec, QueryRecord, QueryResult, QueryStats, ReadQuery, SelectItem,
 };
-use shamir_index::base_index::index_definition::PlannedIndex;
 use shamir_index::base_index::sorted_index_manager::decode_covering_projection;
 use shamir_query_types::read::FieldTarget;
 use shamir_storage::error::{DbError, DbResult};
@@ -27,8 +26,23 @@ use crate::read::dispatch::explain::{
     try_project_page_only_bytes,
 };
 use crate::read::execution::dispatch::{collect_versions, versions_from_matched};
+use crate::read::execution::eq_index::EqIndex;
+use crate::read::execution::page_bound::page_bound;
 use crate::read::numeric_row::RowContract;
 use crate::table_manager::TableManager;
+
+/// Whether a row found by an index satisfies the whole condition.
+fn row_passes(filter: Option<&FilterNode>, bytes: &Bytes, ctx: &FilterContext<'_>) -> bool {
+    let Some(filter) = filter else { return true };
+    match shamir_types::record_view::RecordView::new(bytes) {
+        Ok(view) => filter.matches(&view, ctx),
+        // Bare scalar; the projection reports an unreadable row as corrupt.
+        Err(_) => match InnerValue::from_bytes(bytes.as_ref()) {
+            Ok(value) => filter.matches(&value, ctx),
+            Err(_) => true,
+        },
+    }
+}
 
 impl TableManager {
     /// Scan a sorted index for a range of record_ids, then apply the
@@ -286,23 +300,7 @@ impl TableManager {
             let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(id_vec.len());
             for (id, opt) in id_vec.iter().zip(raw) {
                 if let Some(bytes) = opt {
-                    let passes = match &filter_cb {
-                        Some(cb) => {
-                            match shamir_types::record_view::RecordView::new(&bytes) {
-                                Ok(view) => cb.matches(&view, ctx),
-                                Err(_) => {
-                                    // Bare-scalar fallback: decode to InnerValue.
-                                    match InnerValue::from_bytes(bytes.as_ref()) {
-                                        Ok(iv) => cb.matches(&iv, ctx),
-                                        // The projection reports it as corrupt.
-                                        Err(_) => true,
-                                    }
-                                }
-                            }
-                        }
-                        None => true,
-                    };
-                    if passes {
+                    if row_passes(filter_cb.as_ref(), &bytes, ctx) {
                         matched.push((*id, bytes));
                     }
                 }
@@ -366,33 +364,17 @@ impl TableManager {
             .with_pagination(pagination))
         } else {
             // ── Plain SELECT branch (S3 — zero-copy RecordView lens) ─────────
-            let raw = self.get_many_bytes(&id_vec).await?;
-            if let Some(meter) = ctx.row_byte_meter {
-                meter.viewed(raw.iter().filter(|row| row.is_some()).count() as u64);
-            }
-            let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(id_vec.len());
-            for (id, opt) in id_vec.iter().zip(raw) {
-                if let Some(bytes) = opt {
-                    let passes = match &filter_cb {
-                        Some(cb) => {
-                            match shamir_types::record_view::RecordView::new(&bytes) {
-                                Ok(view) => cb.matches(&view, ctx),
-                                Err(_) => {
-                                    // Bare-scalar fallback: decode to InnerValue.
-                                    match InnerValue::from_bytes(bytes.as_ref()) {
-                                        Ok(iv) => cb.matches(&iv, ctx),
-                                        // The projection reports it as corrupt.
-                                        Err(_) => true,
-                                    }
-                                }
-                            }
-                        }
-                        None => true,
-                    };
-                    if passes {
-                        matched.push((*id, bytes));
+            let mut matched: Vec<(RecordId, Bytes)> = Vec::new();
+            let read = self
+                .visit_rows(&id_vec, page_bound(query), |id, bytes| {
+                    if row_passes(filter_cb.as_ref(), &bytes, ctx) {
+                        matched.push((id, bytes));
                     }
-                }
+                    matched.len()
+                })
+                .await?;
+            if let Some(meter) = ctx.row_byte_meter {
+                meter.viewed(read);
             }
 
             let records_scanned = matched.len() as u64;
@@ -480,7 +462,7 @@ impl TableManager {
         query: &ReadQuery,
         ctx: &FilterContext<'_>,
         interner: &Interner,
-        index: PlannedIndex,
+        index: EqIndex,
         lookup_sets: &[Vec<InnerValue>],
         contract: RowContract,
         start: Instant,
@@ -500,11 +482,7 @@ impl TableManager {
             // instead of returning a partial (wrong) row set here. Returning an
             // empty set would silently look identical to "the index has no
             // matches", which is strictly worse than the pre-fix status quo.
-            let ids = match self
-                .index_manager_ref()
-                .lookup_planned(index, values)
-                .await?
-            {
+            let ids = match self.lookup_equal(index, values).await? {
                 Some(ids) => ids,
                 None => return Ok(None),
             };
@@ -524,7 +502,7 @@ impl TableManager {
         let has_agg = exec::has_aggregates(&query.select);
         let needs_inner = has_group_by || has_agg;
 
-        let index_name = index.name_interned;
+        let index_name = index.name_interned();
 
         // Resolve index name for stats — needed by both paths below.
         let index_name_str = interner
@@ -543,23 +521,7 @@ impl TableManager {
             let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(id_vec.len());
             for (id, opt) in id_vec.iter().zip(raw) {
                 if let Some(bytes) = opt {
-                    let passes = match &filter_cb {
-                        Some(cb) => {
-                            match shamir_types::record_view::RecordView::new(&bytes) {
-                                Ok(view) => cb.matches(&view, ctx),
-                                Err(_) => {
-                                    // Bare-scalar fallback: decode to InnerValue.
-                                    match InnerValue::from_bytes(bytes.as_ref()) {
-                                        Ok(iv) => cb.matches(&iv, ctx),
-                                        // The projection reports it as corrupt.
-                                        Err(_) => true,
-                                    }
-                                }
-                            }
-                        }
-                        None => true,
-                    };
-                    if passes {
+                    if row_passes(filter_cb.as_ref(), &bytes, ctx) {
                         matched.push((*id, bytes));
                     }
                 }
@@ -628,33 +590,17 @@ impl TableManager {
             ))
         } else {
             // ── Plain SELECT branch (S3 — zero-copy RecordView lens) ─────────
-            let raw = self.get_many_bytes(&id_vec).await?;
-            if let Some(meter) = ctx.row_byte_meter {
-                meter.viewed(raw.iter().filter(|row| row.is_some()).count() as u64);
-            }
-            let mut matched: Vec<(RecordId, Bytes)> = Vec::with_capacity(id_vec.len());
-            for (id, opt) in id_vec.iter().zip(raw) {
-                if let Some(bytes) = opt {
-                    let passes = match &filter_cb {
-                        Some(cb) => {
-                            match shamir_types::record_view::RecordView::new(&bytes) {
-                                Ok(view) => cb.matches(&view, ctx),
-                                Err(_) => {
-                                    // Bare-scalar fallback: decode to InnerValue.
-                                    match InnerValue::from_bytes(bytes.as_ref()) {
-                                        Ok(iv) => cb.matches(&iv, ctx),
-                                        // The projection reports it as corrupt.
-                                        Err(_) => true,
-                                    }
-                                }
-                            }
-                        }
-                        None => true,
-                    };
-                    if passes {
-                        matched.push((*id, bytes));
+            let mut matched: Vec<(RecordId, Bytes)> = Vec::new();
+            let read = self
+                .visit_rows(&id_vec, page_bound(query), |id, bytes| {
+                    if row_passes(filter_cb.as_ref(), &bytes, ctx) {
+                        matched.push((id, bytes));
                     }
-                }
+                    matched.len()
+                })
+                .await?;
+            if let Some(meter) = ctx.row_byte_meter {
+                meter.viewed(read);
             }
 
             let records_scanned = matched.len() as u64;

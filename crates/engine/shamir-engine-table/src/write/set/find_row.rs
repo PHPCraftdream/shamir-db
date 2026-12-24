@@ -11,6 +11,7 @@ use shamir_types::record_view::{scalar_ref_cmp, RecordRef};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
+use crate::read::execution::eq_index::EqIndex;
 use crate::table_manager::TableManager;
 use crate::write::write_helpers::dval_scalar_to_inner;
 
@@ -81,33 +82,41 @@ impl TableManager {
         Ok(row)
     }
 
-    /// The first stored row that holds `key` and passes `eligible`. A key of
-    /// one field uses an index on it.
+    /// An index on the whole key, else on one of its fields, with its values.
+    fn plan_key_lookup(&self, key: &[KeyField]) -> Option<(EqIndex, Vec<InnerValue>)> {
+        let paths: Vec<[u64; 1]> = key.iter().map(|part| [part.field.id()]).collect();
+        let paths: Vec<&[u64]> = paths.iter().map(|path| path.as_slice()).collect();
+        if let Some((index, order)) = self.plan_keyed_index(&paths) {
+            let values = order.iter().map(|&at| key[at].value.clone()).collect();
+            return Some((index, values));
+        }
+        key.iter().zip(paths).find_map(|(part, path)| {
+            let index = self.plan_equality_index(path)?;
+            Some((index, vec![part.value.clone()]))
+        })
+    }
+
+    /// The first stored row that holds `key` and passes `eligible`, found
+    /// through an index when one covers the key.
     async fn stored_row_with_key(
         &self,
         key: &[KeyField],
         eligible: impl Fn(&RecordId) -> bool,
     ) -> DbResult<Option<RecordId>> {
-        if let [only] = key {
-            if let Some(index) = self.plan_single_field_index(&[only.field.id()]) {
-                // `None`: the index is being dropped, only the scan can tell.
-                if let Some(mut ids) = self
-                    .index_manager_ref()
-                    .lookup_planned(index, std::slice::from_ref(&only.value))
-                    .await?
-                    .map(|ids| ids.iter().copied().collect::<Vec<_>>())
-                {
-                    ids.retain(&eligible);
-                    if ids.is_empty() {
-                        return Ok(None);
-                    }
-                    for (&id, record) in ids.iter().zip(self.get_many(&ids).await?) {
-                        if record.is_some_and(|record| holds_all(&record, key)) {
-                            return Ok(Some(id));
-                        }
-                    }
-                    // Every row found has changed since: the scan decides.
+        if let Some((index, values)) = self.plan_key_lookup(key) {
+            // `None`: the index is being dropped, only the scan can tell.
+            if let Some(ids) = self.lookup_equal(index, &values).await? {
+                let ids: Vec<RecordId> = ids.iter().copied().filter(|id| eligible(id)).collect();
+                if ids.is_empty() {
+                    return Ok(None);
                 }
+                for (&id, record) in ids.iter().zip(self.get_many(&ids).await?) {
+                    if record.is_some_and(|record| holds_all(&record, key)) {
+                        return Ok(Some(id));
+                    }
+                }
+                // Every row found has changed since, or the index is on a part
+                // of the key: the scan decides.
             }
         }
 

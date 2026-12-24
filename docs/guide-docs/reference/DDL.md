@@ -202,7 +202,8 @@ Rename with `ddl.renameIndex(table, from, to)`, drop with
 | `vectorSimilarity` | vector. Without it the read is refused |
 | `onConflictSelect` | unique on exactly these fields |
 
-`query.explain()` shows what the planner chose.
+A `limit` without `orderBy` and `countTotal` stops reading rows once the page is
+full. `query.explain()` shows what the planner chose.
 
 ### Limits of indexes
 
@@ -258,9 +259,12 @@ bit), `f64`, `bool`, `bin`, `list`, `map`, `any`.
 | `.unique()` | `unique` | no two records with this value | all |
 | `.foreignKey('users', 'email', { onDelete, onUpdate })` | `foreign_key` | the value exists there | all |
 
-- `unique` needs a unique index on the field first, `foreign_key` an index on the
-  field it points at. A new table has no indexes, so add these rules after creating
-  them.
+- `unique` needs a hash or unique index on the field first, `foreign_key` one on
+  the field it points at. A new table has no indexes, so add these rules after
+  creating them.
+- A `unique` rule asks that index about each new value. If the index is dropped
+  later, the rule still holds, but every insert reads the whole table: keep the
+  index for as long as the rule.
 - `default`, `autoNow` and `autoNowAdd` work on top-level fields.
 - A table that points at itself cannot delete in `cascade`.
 - A rule the server could not enforce is refused with `bad_schema`; nothing is

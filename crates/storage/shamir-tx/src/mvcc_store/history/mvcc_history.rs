@@ -15,6 +15,9 @@ use super::super::{ts_key, MvccStore, RecordCell};
 use super::version_entry::{StreamingGroupByState, VersionEntry};
 use crate::version_codec::{decode_version_key, encode_version_key};
 
+/// Entries asked per trip when looking for the newest version of a key.
+const NEWEST_SEEK_BATCH: usize = 4;
+
 impl MvccStore {
     /// P1b: range-scan the log for the newest version ≤ `snapshot`, returning
     /// BOTH its version and raw value (tombstone = empty `Bytes` is NOT
@@ -22,30 +25,35 @@ impl MvccStore {
     /// overlay-vs-history tie in [`MvccStore::resolve_read`]'s fallback).
     ///
     /// Returns `None` when the key has no version ≤ `snapshot`. The scan is
-    /// key-major, version-ascending, so the last decoded entry whose original
-    /// key matches and whose version ≤ snapshot is the newest.
+    /// key-major, version-ascending, so the first matching entry met walking
+    /// back from `snapshot` is the newest.
     pub(crate) async fn scan_history_newest(
         &self,
         key: &[u8],
         snapshot: u64,
     ) -> DbResult<Option<(u64, Bytes)>> {
+        self.newest_in_history(key, snapshot).await
+    }
+
+    /// The last stored version of `key` up to `ceiling`, walking back from it:
+    /// the cost does not grow with the number of older versions.
+    async fn newest_in_history(&self, key: &[u8], ceiling: u64) -> DbResult<Option<(u64, Bytes)>> {
         let lo = encode_version_key(key, 0);
-        let hi = encode_version_key(key, snapshot);
+        let hi = encode_version_key(key, ceiling);
         let stream = self
             .history
-            .iter_range_stream(Some(lo), Some(hi), HISTORY_SCAN_BATCH);
+            .iter_range_stream_reverse(Some(lo), Some(hi), NEWEST_SEEK_BATCH);
         futures::pin_mut!(stream);
-        let mut latest: Option<(u64, Bytes)> = None;
         while let Some(batch) = stream.next().await {
             for (phys_key, val) in batch? {
-                if let Some((orig, v)) = decode_version_key(&phys_key) {
+                if let Some((orig, version)) = decode_version_key(&phys_key) {
                     if orig == key {
-                        latest = Some((v, val));
+                        return Ok(Some((version, val)));
                     }
                 }
             }
         }
-        Ok(latest)
+        Ok(None)
     }
 
     /// S5c-X PR6b-2 round 4 — publication-bounded cold-start seek: the newest
@@ -62,29 +70,12 @@ impl MvccStore {
         key: &[u8],
         floor: u64,
     ) -> DbResult<Option<u64>> {
-        let lo = encode_version_key(key, 0);
-        // Bounded hi: versions above the floor are simply outside the range,
-        // so an unpublished newest version can never shadow an older
-        // published one.
-        let hi = encode_version_key(key, floor);
-        let stream = self
-            .history
-            .iter_range_stream(Some(lo), Some(hi), HISTORY_SCAN_BATCH);
-        futures::pin_mut!(stream);
-        let mut max_v: Option<u64> = None;
-        while let Some(batch) = stream.next().await {
-            for (phys_key, _) in batch? {
-                if let Some((orig, v)) = decode_version_key(&phys_key) {
-                    if orig == key {
-                        max_v = Some(match max_v {
-                            None => v,
-                            Some(prev) => prev.max(v),
-                        });
-                    }
-                }
-            }
-        }
-        Ok(max_v)
+        // Versions above the floor are outside the range, so an unpublished
+        // newest one never shadows an older published one.
+        Ok(self
+            .newest_in_history(key, floor)
+            .await?
+            .map(|(version, _)| version))
     }
 
     /// T4-asof: resolve a wall-clock timestamp to the largest committed
