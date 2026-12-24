@@ -733,7 +733,7 @@ impl<'a> QueryRunner<'a> {
                 "repo scope is not present in the request scope table".to_string(),
             )
         })?;
-        let wr = match self.tx.as_deref_mut() {
+        let mut wr = match self.tx.as_deref_mut() {
             Some(tx) => {
                 // F-28 Step 5 (S3-C): child-side hook — see the
                 // identical comment on the Insert/Update arms above.
@@ -841,7 +841,7 @@ impl<'a> QueryRunner<'a> {
                                 repo_scope,
                             )
                             .await;
-                        let wr = match stage_result {
+                        let mut wr = match stage_result {
                             Ok(wr) => wr,
                             Err(e) => {
                                 // Stage-time validation/lookup errors are not retry candidates,
@@ -880,6 +880,9 @@ impl<'a> QueryRunner<'a> {
                                 return Err((err, retry_cause));
                             }
                         };
+                        self.scope
+                            .limit_set_reply(op, interner, &mut wr)
+                            .map_err(|e| (e, None))?;
                         let out =
                             crate::query::batch::receipts::commit_implicit_with_cancel_probed(
                                 &repo,
@@ -920,6 +923,7 @@ impl<'a> QueryRunner<'a> {
                 .await;
             }
         };
+        self.scope.limit_set_reply(op, interner, &mut wr)?;
         write_result_to_query_result_with_encoding(wr, interner)
     }
 }

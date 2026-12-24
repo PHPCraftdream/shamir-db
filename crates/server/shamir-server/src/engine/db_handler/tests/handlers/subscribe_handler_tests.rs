@@ -13,6 +13,7 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
+use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry};
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
@@ -43,6 +44,7 @@ fn activation_request<'a>(
         db_name: "test_db",
         batch,
         actor: Actor::System,
+        policy: ExecPolicy::EMBEDDED,
         liveness: None,
     }
 }

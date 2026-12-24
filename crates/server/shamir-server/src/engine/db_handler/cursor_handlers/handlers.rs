@@ -100,12 +100,6 @@ impl ShamirDbHandler {
         let Some(authorized_config) = repo.table_config(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
-        let dictionary = match crate::db_handler::cursor_support::validate_scope_fence(
-            &repo, &repo_name, &scopes,
-        ) {
-            Ok(incarnation) => incarnation,
-            Err(e) => return error_response(&e),
-        };
         let Some(authorized_registration) = repo.table_registration(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
@@ -114,6 +108,14 @@ impl ShamirDbHandler {
         {
             return error_response(&e);
         }
+        // After the Read check: a fence error would tell a closed table from
+        // an absent one.
+        let dictionary = match crate::db_handler::cursor_support::validate_scope_fence(
+            &repo, &repo_name, &scopes,
+        ) {
+            Ok(incarnation) => incarnation,
+            Err(e) => return error_response(&e),
+        };
 
         // CR-A3: reject page_size == 0 and over-cap requests only after the
         // target table has passed the availability and Read-ACL gates.

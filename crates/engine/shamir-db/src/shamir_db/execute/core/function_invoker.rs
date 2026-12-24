@@ -1,6 +1,6 @@
 //! `FunctionInvoker` implementation for `ShamirDb`.
 
-use crate::access::Actor;
+use crate::access::{Action, Actor, ResourcePath};
 use crate::query::batch::{BatchError, CallInputs, FunctionInvoker};
 use crate::query::read::QueryResult;
 use shamir_query_types::read::query_result::QueryResultValue;
@@ -42,14 +42,22 @@ impl FunctionInvoker for ShamirFunctionInvoker {
                 message: format!("Database '{}' not found", self.db_name),
                 code: None,
             })?;
-        let repo_instance =
-            self.pinned
-                .resolve(&db, &op.repo)
-                .ok_or_else(|| BatchError::QueryError {
-                    alias: String::new(),
-                    message: format!("Repository '{}/{}' not found", self.db_name, op.repo),
-                    code: None,
-                })?;
+        // A repository closed to the caller answers as an absent one.
+        let store = ResourcePath::store(self.db_name.clone(), op.repo.clone());
+        let open = self
+            .shamir
+            .authorize_access(actor, &store, Action::Execute)
+            .await
+            .is_ok();
+        let repo_instance = self
+            .pinned
+            .resolve(&db, &op.repo)
+            .filter(|_| open)
+            .ok_or_else(|| BatchError::QueryError {
+                alias: String::new(),
+                message: format!("Repository '{}/{}' not found", self.db_name, op.repo),
+                code: None,
+            })?;
         let interner_mgr =
             repo_instance
                 .repo_interner()
