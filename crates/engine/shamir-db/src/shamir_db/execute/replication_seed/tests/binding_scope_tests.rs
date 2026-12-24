@@ -22,6 +22,8 @@ use crate::engine::repo::RepoConfig;
 #[cfg(unix)]
 use crate::shamir_db::SystemStoreConfig;
 use crate::types::value::QueryValue;
+#[cfg(unix)]
+use crate::wait_released::wait_released;
 use crate::ShamirDb;
 
 #[cfg(unix)]
