@@ -24,7 +24,7 @@
 <!-- js-declare admin: ShamirClient -->
 <!-- js-declare sessionHandle: bigint -->
 <!-- js-declare batch: object -->
-<!-- js-declare resp: any -->
+<!-- js-declare resp: import('shamir-client').BatchResponse -->
 <!-- js-declare reread: () => Promise<void> -->
 <!-- js-declare opId: string -->
 <!-- js-declare requestExecId: bigint -->
@@ -78,7 +78,6 @@ await client.execute('shop', Batch.create('t')
 await client.execute('shop', Batch.create('w')
   .add('w', write.upsert('items', { id: 'a' }, { id: 'a', qty: 1 }))
   .build());
-/** @type {any} */ // в типах ответ объявлен как object
 const resp = await client.execute('shop', Batch.create('r')
   .add('r', Query.from('items').where(filter.eq('id', 'a')))
   .build());
@@ -236,8 +235,7 @@ await client.txExecute('shop', tx.tx_handle, Batch.create('t')
   .add('w', write.upsert('items', { id: 'b' }, { id: 'b', qty: 2 }))
   .build());
 const receipt = await client.txCommit('shop', tx.tx_handle, { mode: 'strict' }); // или txRollback
-const version = /** @type {bigint | number} */ (receipt.commit_version);
-await client.waitForVisibility('shop', 'main', version, { mode: 'strict' });
+await client.waitForVisibility('shop', 'main', receipt.commit_version, { mode: 'strict' });
 ```
 
 Отклонённый `txExecute`, успевший что-то накопить, оставляет транзакции только откат: следующие `txExecute` и `txCommit` отвечают `tx_rollback_only` (не повторяемо, действие `rollback_and_restart`) — вызовите `txRollback` и начните заново. `db.tx` откатывает сам.
@@ -367,7 +365,7 @@ const transcript = client.authKeyEnrollmentTranscript(publicKey, challenge);
 const { kid } = await client.addAuthKey(challenge.challenge_id, publicKey, key.sign(transcript));
 
 await client.listAuthKeys();
-await client.revokeAuthKey(/** @type {string} */ (kid));
+await client.revokeAuthKey(kid);
 ```
 
 `{ forUser }` у каждого вызова — чужая учётная запись (superuser).

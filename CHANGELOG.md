@@ -16,6 +16,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Node client types
+- Fixed: the published TypeScript declarations of the Node client typed most
+  results as `object`, `any` or an untyped record, so `execute`, `txCommit`,
+  `addAuthKey` and others needed casts. They now describe the replies: batch and
+  cursor results, committed transactions, receipts, subscription pushes,
+  operator, DDL and backup status, activity, shape statistics and login keys.
+  No run-time change.
+- Breaking (TypeScript types only): `TransactionInfo` has no index signature
+  any more, `CancelOutcome` and `SessionAuthError.code` are literal unions, and
+  casts written for the old loose types may no longer compile.
+
 ### Client guides
 - Fixed: several examples of the Node and Rust client guides did not type-check
   or compile (a missing import, the wrong option type for a reconnect by state, a
