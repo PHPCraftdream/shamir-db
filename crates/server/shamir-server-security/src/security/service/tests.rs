@@ -134,7 +134,12 @@ fn rcd_script_contains_rcsubr_and_paths() {
 
 /// Lines of the packaged unit that depend on its fixed data directory, or
 /// size the host.
-const NOT_GENERATED: [&str; 3] = ["ProtectSystem=strict", "MemoryMax=4G", "TasksMax=4096"];
+const NOT_GENERATED: [&str; 4] = [
+    "ProtectSystem=strict",
+    "ReadWritePaths=/var/lib/shamir-db /var/log/shamir-db",
+    "MemoryMax=4G",
+    "TasksMax=4096",
+];
 
 #[test]
 fn generated_unit_keeps_the_protections_of_the_packaged_one() {

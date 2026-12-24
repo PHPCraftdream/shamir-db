@@ -842,13 +842,16 @@ async fn failed_batch_past_the_threshold_is_logged_with_its_outcome() {
         .id(1)
         .try_query("rows", Query::from("no_such_table"))
         .expect("query registers");
+    let mut batch = batch.build();
+    // Without its scope the batch is refused before it runs.
+    crate::db_handler::declare_live_scopes(handler.db(), "app", &mut batch).await;
     let response = send_captured(
         &handler,
         &alice_session(),
         DbRequest::Execute {
             query_version: crate::version::CURRENT_QUERY_LANG_VERSION,
             db: "app".into(),
-            batch: batch.build(),
+            batch,
         },
         &dispatch,
     )
@@ -861,10 +864,7 @@ async fn failed_batch_past_the_threshold_is_logged_with_its_outcome() {
     assert_eq!(records.len(), 1, "exactly one slow-query WARN");
     let (level, message) = &records[0];
     assert_eq!(level, "WARN");
-    assert!(
-        message.contains("outcome=") && !message.contains("outcome=\"ok\""),
-        "{message}"
-    );
+    assert!(message.contains("outcome=\"unknown_table\""), "{message}");
 }
 
 /// Requests that run queries outside `Execute` are as slow as a batch.
