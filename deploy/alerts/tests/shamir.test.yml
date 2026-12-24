@@ -54,3 +54,24 @@ tests:
       - expr: count by (alertname) (ALERTS{alertstate="firing"})
         eval_time: 35m
         exp_samples: []
+
+  - name: a lost audit event and a refusal at the limit of one address
+    interval: 1m
+    input_series:
+      - series: 'up{job="shamir-db",instance="a"}'
+        values: '1x40'
+      - series: 'shamir_audit_events_lost_total{instance="a"}'
+        values: '0x10 1x30'
+      - series: 'shamir_connections_rejected_per_ip_total{instance="a"}'
+        values: '0x10 1x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 14m
+        exp_samples:
+          - labels: '{alertname="ShamirAuditEventsLost"}'
+            value: 1
+          - labels: '{alertname="ShamirPerAddressConnectionLimit"}'
+            value: 1

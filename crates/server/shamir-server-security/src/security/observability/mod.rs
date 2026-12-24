@@ -368,6 +368,59 @@ pub async fn spawn_with_byte_budget(
     shamir_db: Option<Arc<shamir_db::ShamirDb>>,
     allow_public_metrics: bool,
 ) -> Result<ObservabilityHandle, ObservabilityError> {
+    spawn_over(
+        ProbeSocket::Bind(addr),
+        state,
+        install_recorder,
+        byte_budget,
+        shamir_db,
+        allow_public_metrics,
+    )
+    .await
+}
+
+/// [`spawn_with_byte_budget`] over a socket that is already listening, so the
+/// port answers without a gap after the boot probe.
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_on_listener(
+    listener: &std::net::TcpListener,
+    state: Arc<ObservabilityState>,
+    install_recorder: bool,
+    byte_budget: Option<ByteBudget>,
+    shamir_db: Option<Arc<shamir_db::ShamirDb>>,
+    allow_public_metrics: bool,
+) -> Result<ObservabilityHandle, ObservabilityError> {
+    spawn_over(
+        ProbeSocket::Listening(listener),
+        state,
+        install_recorder,
+        byte_budget,
+        shamir_db,
+        allow_public_metrics,
+    )
+    .await
+}
+
+/// Where the probe server gets its socket.
+enum ProbeSocket<'a> {
+    Bind(SocketAddr),
+    Listening(&'a std::net::TcpListener),
+}
+
+async fn spawn_over(
+    socket: ProbeSocket<'_>,
+    state: Arc<ObservabilityState>,
+    install_recorder: bool,
+    byte_budget: Option<ByteBudget>,
+    shamir_db: Option<Arc<shamir_db::ShamirDb>>,
+    allow_public_metrics: bool,
+) -> Result<ObservabilityHandle, ObservabilityError> {
+    let addr = match &socket {
+        ProbeSocket::Bind(addr) => *addr,
+        ProbeSocket::Listening(listener) => {
+            listener.local_addr().map_err(ObservabilityError::Bind)?
+        }
+    };
     // 0. M-tier audit M5: reject non-loopback binds without explicit
     //    opt-in. Done BEFORE the recorder install / TcpListener::bind
     //    so a misconfigured server fails fast and doesn't briefly
@@ -401,11 +454,11 @@ pub async fn spawn_with_byte_budget(
         None
     };
 
-    spawn_serving(addr, state, prom_handle, byte_budget, shamir_db).await
+    spawn_serving(socket, state, prom_handle, byte_budget, shamir_db).await
 }
 
 async fn spawn_serving(
-    addr: SocketAddr,
+    socket: ProbeSocket<'_>,
     state: Arc<ObservabilityState>,
     prom_handle: Option<PrometheusHandle>,
     byte_budget: Option<ByteBudget>,
@@ -473,9 +526,12 @@ async fn spawn_serving(
     //    it was handed, and a task spawned before the fallible bind is not
     //    among the handle's fields yet (finding: a rolled-back observability
     //    binding used to leave its 5 s poller running on a surviving runtime).
-    let listener = TcpListener::bind(addr)
-        .await
-        .map_err(ObservabilityError::Bind)?;
+    let listener = match socket {
+        ProbeSocket::Bind(addr) => TcpListener::bind(addr).await,
+        // The caller keeps its handle: a retry needs it again.
+        ProbeSocket::Listening(held) => held.try_clone().and_then(TcpListener::from_std),
+    }
+    .map_err(ObservabilityError::Bind)?;
     let bound_addr = listener.local_addr().map_err(ObservabilityError::Bind)?;
     tracing::info!(bound_addr = %bound_addr, "observability HTTP server bound");
 
@@ -578,7 +634,7 @@ pub(crate) async fn spawn_with_prom_handle_for_tests(
     byte_budget: Option<ByteBudget>,
     shamir_db: Option<Arc<shamir_db::ShamirDb>>,
 ) -> Result<ObservabilityHandle, ObservabilityError> {
-    spawn_serving(addr, state, prom, byte_budget, shamir_db).await
+    spawn_serving(ProbeSocket::Bind(addr), state, prom, byte_budget, shamir_db).await
 }
 
 #[derive(Clone)]
@@ -642,6 +698,7 @@ async fn metrics_handler(State(s): State<AppState>) -> Response {
             }
             record_functions_metrics();
             record_replication_metrics();
+            export::activity::process::record_process_counters();
             export::record_process_budget_metrics();
             // ONE snapshot per scrape for the whole backup family: the
             // counters/active/bytes go through the shared recorder, while the

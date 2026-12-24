@@ -721,9 +721,11 @@ impl ServerLauncher {
                 });
             }
         };
-        if let Some(probe) = boot_probe {
-            probe.stop().await;
-        }
+        // The socket stays listening until the server below answers on it.
+        let probe_socket = match boot_probe {
+            Some(probe) => probe.stop().await.ok(),
+            None => None,
+        };
         // 10. Optional observability HTTP server. Spawned LAST so its
         //     `/readyz` flips to 200 only after every listener is bound.
         #[cfg(test)]
@@ -769,7 +771,8 @@ impl ServerLauncher {
             // default `false`). A non-loopback `addr` is rejected up-front
             // unless the operator has explicitly opted in.
             let allow_public_metrics = config.observability.allow_public_metrics;
-            let handle = match crate::observability::spawn_with_byte_budget(
+            let handle = match super::helpers::spawn_observability(
+                probe_socket.as_ref(),
                 addr,
                 state.clone(),
                 true,
@@ -783,7 +786,8 @@ impl ServerLauncher {
                 Err(crate::observability::ObservabilityError::RecorderInstall(_)) => {
                     // Recorder already installed (typical in test process):
                     // re-spawn without trying to install again.
-                    crate::observability::spawn_with_byte_budget(
+                    super::helpers::spawn_observability(
+                        probe_socket.as_ref(),
                         addr,
                         state.clone(),
                         false,

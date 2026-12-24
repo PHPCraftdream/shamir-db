@@ -43,6 +43,27 @@ pub fn absolute(path: &Path) -> std::io::Result<PathBuf> {
     std::path::absolute(path)
 }
 
+/// The protections of the packaged unit that need no knowledge of the data
+/// directory. `ProtectSystem` is `full`, not `strict`, for that reason.
+const HARDENING: &str = "\
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+# MemoryDenyWriteExecute stays off: stored functions are compiled to machine
+# code in memory, which that setting forbids.
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+";
+
 /// Generate a systemd `.service` unit file (pure, no IO).
 ///
 /// The unit simply runs the existing foreground `run` subcommand;
@@ -50,6 +71,11 @@ pub fn absolute(path: &Path) -> std::io::Result<PathBuf> {
 pub fn systemd_unit(exe: &Path, config: &Path, user: Option<&str>) -> String {
     let exe_display = exe.display();
     let config_display = config.display();
+    // Hiding home directories would hide a server installed in one.
+    let in_home = [exe, config]
+        .iter()
+        .any(|path| path.starts_with("/home") || path.starts_with("/root"));
+    let protect_home = if in_home { "" } else { "ProtectHome=yes\n" };
     let user_line = match user {
         Some(u) => format!("User={u}\n"),
         None => String::new(),
@@ -71,8 +97,7 @@ LimitNOFILE=65536
 # A memory image would hold the private keys of the server.
 LimitCORE=0
 UMask=0077
-NoNewPrivileges=yes
-{user_line}[Install]
+{HARDENING}{protect_home}{user_line}[Install]
 WantedBy=multi-user.target
 "#
     )

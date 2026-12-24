@@ -131,3 +131,37 @@ fn rcd_script_contains_rcsubr_and_paths() {
     assert!(script.contains("load_rc_config $name"));
     assert!(script.contains("run_rc_command \"$1\""));
 }
+
+/// Lines of the packaged unit that depend on its fixed data directory, or
+/// size the host.
+const NOT_GENERATED: [&str; 3] = ["ProtectSystem=strict", "MemoryMax=4G", "TasksMax=4096"];
+
+#[test]
+fn generated_unit_keeps_the_protections_of_the_packaged_one() {
+    let packaged = include_str!("../../../../../../deploy/shamir-db.service");
+    let unit = systemd_unit(
+        Path::new("/usr/local/bin/shamir-server"),
+        Path::new("/etc/shamir/server.ktav"),
+        Some("shamir"),
+    );
+    let hardening = packaged
+        .lines()
+        .skip_while(|line| !line.starts_with("NoNewPrivileges"))
+        .take_while(|line| *line != "[Install]")
+        .filter(|line| line.contains('=') && !line.starts_with('#'));
+    for line in hardening.chain(["LimitCORE=0", "UMask=0077"]) {
+        if !NOT_GENERATED.contains(&line) {
+            assert!(unit.lines().any(|got| got == line), "missing {line}");
+        }
+    }
+}
+
+#[test]
+fn a_server_installed_under_home_is_not_hidden_from_itself() {
+    let unit = systemd_unit(
+        Path::new("/home/op/shamir-server"),
+        Path::new("/home/op/server.ktav"),
+        None,
+    );
+    assert!(!unit.contains("ProtectHome"));
+}

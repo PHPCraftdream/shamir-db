@@ -3,11 +3,18 @@
 use crate::access::{Action, Actor, ResourcePath};
 use crate::query::batch::{BatchError, CallInputs, FunctionInvoker};
 use crate::query::read::QueryResult;
+use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::read::query_result::QueryResultValue;
 
 use super::super::shamir_db::ShamirDb;
 use super::helpers::query_value_to_dval;
 use super::scope_pin::PinnedRepos;
+
+tokio::task_local! {
+    /// Policy of the request whose `Call` is running: the function's own
+    /// database requests are held to it.
+    pub(in crate::shamir_db) static CALLER_POLICY: ExecPolicy;
+}
 
 /// FunctionInvoker that invokes functions via `ShamirDb::invoke_function_in_db_as`.
 pub(super) struct ShamirFunctionInvoker {
@@ -15,6 +22,7 @@ pub(super) struct ShamirFunctionInvoker {
     pub(super) db_name: String,
     /// Field ids of the params and the reply belong to these dictionaries.
     pub(super) pinned: PinnedRepos,
+    pub(super) policy: ExecPolicy,
 }
 
 #[async_trait::async_trait]
@@ -86,15 +94,15 @@ impl FunctionInvoker for ShamirFunctionInvoker {
         // The code is read from the failure that actually escapes; nothing is
         // stored outside it, so an earlier refused gateway call cannot supply
         // a code to a later unrelated failure.
-        let qv = self
-            .shamir
-            .invoke_function_in_db_as_with_gateway_code(
-                &self.db_name,
-                &op.repo,
-                &op.call,
-                params,
-                actor.clone(),
-            )
+        let invocation = self.shamir.invoke_function_in_db_as_with_gateway_code(
+            &self.db_name,
+            &op.repo,
+            &op.call,
+            params,
+            actor.clone(),
+        );
+        let qv = CALLER_POLICY
+            .scope(self.policy.clone(), invocation)
             .await
             .map_err(|failure| BatchError::QueryError {
                 alias: String::new(),

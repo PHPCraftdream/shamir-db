@@ -1,5 +1,12 @@
 //! Counters of the process as a whole: unclean shutdowns, lost audit events
-//! and logins.
+//! and log lines, logins.
+
+use crate::security::observability::logging::lost_log_lines;
+
+/// The sinks count their own losses; a scrape copies the total.
+pub(crate) fn record_process_counters() {
+    metrics::counter!("shamir_log_lines_lost_total").absolute(lost_log_lines());
+}
 
 /// Describe the counters and touch them, so that a scrape shows them at zero.
 pub(crate) fn register_process_counters() {
@@ -15,6 +22,12 @@ pub(crate) fn register_process_counters() {
         "Audit events that were refused or could not be written"
     );
     metrics::counter!("shamir_audit_events_lost_total").increment(0);
+    metrics::describe_counter!(
+        "shamir_log_lines_lost_total",
+        metrics::Unit::Count,
+        "Log lines dropped because the log sink was full or failed"
+    );
+    metrics::counter!("shamir_log_lines_lost_total").increment(0);
     metrics::describe_counter!(
         "auth_attempts_total",
         metrics::Unit::Count,
