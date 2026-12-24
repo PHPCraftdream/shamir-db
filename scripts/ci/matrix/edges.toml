@@ -242,3 +242,63 @@ crates = []
 propagate = "tests"
 flags = ["node"]
 reason = "the Node wrapper's execute is the lowering of the TypeScript package (@shamir/client/numeric), pinned by the binding's golden requests"
+
+# --- tests that only another crate compiles or unlocks ------------------------
+# scripts/ci/gates/compiled/coverage_check.py fails when a change of only one
+# test file would not run its tests; these edges are its answer.
+
+[[edge]]
+paths = ["crates/engine/shamir-engine-tx/src/*tests/*"]
+crates = ["shamir-engine"]
+propagate = "tests"
+reason = "shamir-engine compiles the transaction test modules (#[path] in tx/mod.rs) and turns on their features"
+
+[[edge]]
+paths = [
+  "crates/engine/shamir-engine-table/src/tests/table_core/storage_lifecycle/*",
+  "crates/engine/shamir-engine-table/src/support/model/tests/*",
+  "crates/engine/shamir-engine-table/src/support/guards/tests/loom_model.rs",
+]
+crates = ["shamir-engine"]
+propagate = "tests"
+reason = "these table tests need the fjall feature shamir-engine turns on, or the loom job of an engine change"
+
+[[edge]]
+paths = [
+  "crates/server/shamir-server-security/src/security/service/bootstrap_stdin.rs",
+  "crates/server/shamir-server-security/src/security/service/bootstrap_stdin/*",
+  "crates/server/shamir-server-security/src/security/service/tests/bootstrap_cli_tests.rs",
+]
+crates = ["shamir-server"]
+propagate = "tests"
+reason = "the server binary compiles these tests (#[path] in main.rs)"
+
+[[edge]]
+paths = ["crates/net/shamir-connect/src/server/tests/infra_tests/durable_counters_tests.rs"]
+crates = ["shamir-server"]
+propagate = "tests"
+reason = "the durable-fjall feature these tests need is turned on by shamir-server"
+
+[[edge]]
+paths = ["crates/devtools/shamir-test-diag/src/tests/tracing_capture_tests.rs"]
+crates = ["shamir-server"]
+propagate = "tests"
+reason = "the tracing feature these tests need is turned on by shamir-server"
+
+[[edge]]
+paths = ["crates/wasm/shamir-lang/src/testsupport/*"]
+crates = ["shamir-wasm-host"]
+propagate = "tests"
+reason = "the testsupport feature is turned on by the host's dev-dependency"
+
+[[edge]]
+paths = ["crates/wasm/shamir-lang/tests/ledger/*"]
+crates = ["shamir-db", "shamir-wasm-host"]
+propagate = "tests"
+reason = "shamir-db and wasm-host include the coverage ledger by #[path]"
+
+[[edge]]
+paths = ["docs/guide-docs/guide/07-operations.md"]
+crates = ["shamir-server"]
+propagate = "tests"
+reason = "shell tests of shamir-server read headings and examples of the operations guide"

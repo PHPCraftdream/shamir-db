@@ -4,6 +4,9 @@
 //! aborted, and maintains a contiguous watermark: the highest V where all
 //! versions ≤ V are complete (Materialized or Aborted).
 
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+#[cfg(not(loom))]
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tokio::sync::{futures::Notified, Notify};
@@ -250,3 +253,7 @@ impl Default for CompletionTracker {
         Self::new()
     }
 }
+
+#[cfg(loom)]
+#[path = "../../tests/completion_loom.rs"]
+mod loom_model;
