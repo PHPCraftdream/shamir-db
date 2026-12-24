@@ -32,6 +32,16 @@
 * `commit_version` identifies the MVCC version, but journal
   publication is not guaranteed to follow version order under concurrent
   writes. A follower can advance past a late event and silently miss it.
+* **Retention.** The journal is cut from the oldest end: events older than 7
+  days, and the oldest ones past 1 GiB per repository
+  (`durability.changelog_retention_max_age_secs` / `_max_bytes`, in `CREATE
+  REPO` and `ALTER REPO`). The cut version F is stored before any row is
+  deleted; a read from a version up to F reports `gap_at`, and
+  `journal_floor` in Hello is F+1. A replica behind F must be seeded anew.
+  The age limit waits for a replica that pulled within the last 10 minutes,
+  for journal holds and for an online backup (and for 60 s after the
+  repository's first write since start). The size limit is hard: a hold it
+  overruns is ended.
 * Gap markers (`gap_at`) and a persistence watermark exist, but gap
   detection is incomplete; see the replication limitations below.
 * E2E-тесты: `shamir-db/tests/query_dml/changefeeds/changefeed_e2e.rs`.

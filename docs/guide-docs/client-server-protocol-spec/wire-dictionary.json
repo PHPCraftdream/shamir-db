@@ -3515,6 +3515,42 @@
        "value": "Option::is_none"
       }
      ]
+    },
+    {
+     "name": "changelog_retention_max_age_secs",
+     "wire": "changelog_retention_max_age_secs",
+     "type": "Option<NonZeroU64>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "with",
+       "value": "nonzero_u64_wire"
+      }
+     ]
+    },
+    {
+     "name": "changelog_retention_max_bytes",
+     "wire": "changelog_retention_max_bytes",
+     "type": "Option<NonZeroU64>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "with",
+       "value": "nonzero_u64_wire"
+      }
+     ]
     }
    ],
    "decode_helpers": [
@@ -20033,7 +20069,7 @@
    "kind": "struct",
    "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "durability record; members 0-3 wal_commit, wal_retention_max_bytes, on_wal_retention_exceeded, replication_serve",
+   "reason": "durability record; members 0-5 wal_commit, wal_retention_max_bytes, on_wal_retention_exceeded, replication_serve, changelog_retention_max_age_secs, changelog_retention_max_bytes",
    "serde": []
   },
   "RepoReceiptDto": {

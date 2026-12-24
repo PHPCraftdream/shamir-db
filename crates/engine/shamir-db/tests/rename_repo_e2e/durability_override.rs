@@ -168,6 +168,7 @@ async fn create_with_override_describe_and_restart_reload() {
         wal_retention_max_bytes: Some(NonZeroU64::new(64 * 1024 * 1024).unwrap()),
         on_wal_retention_exceeded: Some(RetentionOverflow::RefuseWrites),
         replication_serve: Some(ReplicationServe::Durable),
+        ..Default::default()
     };
     let mut batch = Batch::new();
     batch.id(1);
@@ -761,5 +762,61 @@ async fn concurrent_alters_preserve_both_patches() {
     assert_eq!(
         over["wal_retention_max_bytes"].as_u64(),
         Some(64 * 1024 * 1024)
+    );
+}
+
+/// The journal limits are repository options: CREATE stores them, ALTER
+/// patches one of them, and a reopened database keeps both.
+#[tokio::test]
+async fn changelog_limits_are_set_by_ddl_and_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let system_path = dir.path().join("meta.redb");
+    let db = ShamirDb::init(SystemStoreConfig::Fjall(system_path.clone()))
+        .await
+        .unwrap();
+    db.create_db("testdb").await.expect("create_db");
+
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.create_repo(
+        "create",
+        ddl::create_repo("limited").durability(DurabilityOverride {
+            changelog_retention_max_age_secs: NonZeroU64::new(3600),
+            changelog_retention_max_bytes: NonZeroU64::new(1 << 20),
+            ..Default::default()
+        }),
+    );
+    db.execute(
+        "testdb",
+        &batch.try_build().expect("batch request encoding"),
+    )
+    .await
+    .unwrap();
+
+    let mut batch = Batch::new();
+    batch.id(2);
+    batch.alter_repo(
+        "alter",
+        ddl::alter_repo("limited").durability(Some(DurabilityOverride {
+            changelog_retention_max_age_secs: NonZeroU64::new(60),
+            ..Default::default()
+        })),
+    );
+    let receipt = alter_repo_receipt(&db, batch).await;
+    assert_eq!(
+        receipt.durability.changelog_retention_max_age_secs,
+        Some(Some(60))
+    );
+    drop(db);
+
+    let db = reopen_durable(system_path).await;
+    let described = describe_repo_receipt(&db, "limited").await;
+    assert_eq!(
+        described.durability.changelog_retention_max_age_secs,
+        Some(Some(60))
+    );
+    assert_eq!(
+        described.durability.changelog_retention_max_bytes,
+        Some(Some(1 << 20))
     );
 }

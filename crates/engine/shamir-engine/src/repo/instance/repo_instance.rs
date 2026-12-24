@@ -133,6 +133,7 @@ impl RepoInstance {
             wal_retention_gate: Arc::new(RetentionGate::default()),
             marker_write_mutex: Arc::new(tokio::sync::Mutex::new(())),
             seed_hold_mutex: Arc::new(tokio::sync::Mutex::new(())),
+            live_replicas: Arc::default(),
             write_domain: crate::repo::changelog_store::write_domain::RepoWriteDomain::new(
                 name.clone(),
             ),

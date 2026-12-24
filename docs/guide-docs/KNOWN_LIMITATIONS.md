@@ -629,6 +629,13 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   index/vector rejection above (and no posting/vector exactly-once claim) is
   unchanged. See `docs/guide-docs/follower-journal-durability.md` and
   `crates/engine/shamir-engine/src/tx/follower_durability/receipt/`.
+- **The changefeed journal is cut** by age (7 days) and size (1 GiB) per
+  repository (`durability.changelog_retention_max_age_secs` / `_max_bytes`).
+  A replica behind the cut gets `gap_at` and has to be seeded anew; a journal
+  hold does not survive the size limit. The positions of pulling replicas are
+  held in memory. The cut runs with the repository's background task, which
+  starts with its first write after a server start: until then nothing is
+  removed.
 - **Detected gaps stop replication, but `Resume` does not repair data.**
   When the leader reports a `gap_at` at or after the requested `from_version`,
   the loop stops before applying the response's events with

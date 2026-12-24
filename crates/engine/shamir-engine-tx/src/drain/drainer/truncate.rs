@@ -1,5 +1,5 @@
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use shamir_storage::error::{DbError, DbResult};
 use shamir_tx::{CancelHandle, RequestCancelled, WaitState};
@@ -10,7 +10,8 @@ use crate::tx::commit::core::RepoCore;
 use crate::tx::materialize::interner_delta_safe_to_truncate;
 
 use super::Drainer;
-use crate::tx::drain::history_sweep::HistorySweep;
+use crate::tx::drain::sweep::history_sweep::HistorySweep;
+use crate::tx::drain::sweep::journal_retention::JournalRetention;
 
 impl Drainer {
     async fn seed_startup(
@@ -324,6 +325,7 @@ impl Drainer {
                 drop(startup_pin);
             }
             let mut sweep = HistorySweep::default();
+            let mut journal = JournalRetention::default();
             loop {
                 // Exit promptly once every foreground repo clone has dropped.
                 if live.upgrade().is_none() {
@@ -363,6 +365,13 @@ impl Drainer {
                     // Taken: a drain or an online backup is under way.
                     if let Ok(_pass) = this.replaying.try_lock() {
                         sweep.run_slice(&repo).await;
+                        // A repository without a feed has not written yet.
+                        if repo.durability_handle().changefeed.get().is_some() {
+                            let now_ns = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+                            journal.run_slice(&repo, now_ns).await;
+                        }
                     }
                     log::debug!(
                         "drainer background loop: tick finished after {:?}",
