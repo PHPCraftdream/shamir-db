@@ -556,6 +556,8 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         | ClientError::VisibilityWaitInvalid { .. }
         | ClientError::WriteCommittedVisibilityPending { .. }
         | ClientError::IdEncodingWithRefs { .. } => ShellError::Server,
+        // The enum is open: a new kind must not read as a safe repeat.
+        _ => ShellError::Server,
     }
 }
 

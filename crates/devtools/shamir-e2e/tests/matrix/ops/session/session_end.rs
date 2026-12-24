@@ -8,7 +8,7 @@ use shamir_client::builder::batch::Batch;
 use shamir_client::builder::dict::Detached;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::{doc, Query};
-use shamir_client::{Client, ClientError, ConnectOptions};
+use shamir_client::{Client, ClientError};
 use shamir_connect::common::admit::ACTIVE_WINDOW_NS;
 use shamir_connect::common::time::{ns, UnixNanos};
 use shamir_connect::server::family::snapshot::MAX_FAMILIES_PER_USER;

@@ -6,7 +6,7 @@ use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::{doc, Query};
-use shamir_client::{Client, ClientError, ConnectOptions};
+use shamir_client::{Client, ClientError};
 use shamir_query_builder::ddl::auth::create_user;
 use shamir_query_builder::wire::admin::{kick_sessions, logout};
 use shamir_query_types::read::OpSlot;

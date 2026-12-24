@@ -7,7 +7,7 @@ use shamir_client::builder::ddl;
 use shamir_client::builder::response::BatchResponseExt;
 use shamir_client::builder::write::{doc, Insert};
 use shamir_client::builder::Query;
-use shamir_client::{BatchRequest, Client, ClientError, ConnectOptions, QueryValue};
+use shamir_client::{BatchRequest, Client, ClientError, QueryValue};
 use zeroize::Zeroizing;
 
 use crate::common::{boot, create_db_and_items, options, Matrix};
