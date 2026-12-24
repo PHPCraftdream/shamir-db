@@ -53,7 +53,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Config, ListenerConfig, ListenerKind, ProfileKind};
-use crate::conn_limiter::{ConnLimiter, PerIpLimiter};
+use crate::conn_limiter::ConnLimiter;
 use crate::connection::{ConnTasks, ConnectionContext};
 use crate::server::boot_error::BootError;
 use crate::server_meta::ServerMetaStore;

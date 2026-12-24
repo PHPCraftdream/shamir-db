@@ -170,7 +170,6 @@ async fn rv_engine_bec5d158_restrict_parent_scan_fails_closed_on_corrupt_body() 
     insert_parent(&resolver).await;
     let tx = staged_corrupt_parent_fixture(&resolver).await;
     let parent = resolver.db.get_table("default", "parent").await.unwrap();
-    let (scope, _) = make_scope_for(&resolver.db, &resolver.repo, "parent", &["id"]).await;
     let error = crate::query::batch::fk_restrict::check_fk_restrict(
         &resolver,
         &crate::query::TableRef::with_repo("default", "parent"),

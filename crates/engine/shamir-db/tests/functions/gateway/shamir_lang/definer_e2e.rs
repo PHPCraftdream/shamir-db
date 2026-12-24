@@ -730,7 +730,9 @@ async fn chown_drops_definer() {
 
     let mut chown = Batch::new();
     chown.id(22);
-    chown.chown("co", ddl::chown(ddl::res::function("get_handed"), OWNER_ID));
+    chown
+        .try_op("co", ddl::chown(ddl::res::function("get_handed"), OWNER_ID))
+        .expect("chown registers");
     db.execute(DB_NAME, &chown.try_build().expect("chown request"))
         .await
         .expect("chown");

@@ -14,7 +14,9 @@ use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
-use shamir_query_types::batch::{BatchLimits, ExecPolicy};
+#[cfg(test)]
+use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::filter::Filter;
 use shamir_query_types::read::{QueryRecord, ScopeTable};
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;

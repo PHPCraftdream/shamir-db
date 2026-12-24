@@ -14,7 +14,7 @@ use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_connect::server::session::{Session, SessionPermissions, SessionStore};
 use shamir_db::access::Actor;
 use shamir_query_builder::batch::subscribe::SourceBuilder;
-use shamir_query_types::batch::{BatchLimits, ExecPolicy};
+use shamir_query_types::batch::ExecPolicy;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscription_wire::{decode_push, PushKind, SubscriptionPush};
 use tokio::sync::mpsc;

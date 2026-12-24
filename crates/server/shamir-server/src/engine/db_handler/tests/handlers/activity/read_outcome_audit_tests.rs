@@ -838,7 +838,10 @@ async fn failed_batch_past_the_threshold_is_logged_with_its_outcome() {
         })
         .with_slow_query_elapsed(1_001);
     let mut batch = Batch::new();
-    batch.id(1).query("rows", Query::from("no_such_table"));
+    batch
+        .id(1)
+        .try_query("rows", Query::from("no_such_table"))
+        .expect("query registers");
     let response = send_captured(
         &handler,
         &alice_session(),

@@ -636,13 +636,15 @@ async fn scrape_counts_the_transactions_of_the_repository_that_ran_them() {
         .execute("default", setup.build())
         .await
         .expect("create table");
-    let mut write = shamir_query_builder::batch::Batch::new();
-    write.id(2).transactional().insert(
-        "row",
-        shamir_query_builder::write::insert("scraped").row(shamir_query_builder::doc! { "n" => 1 }),
-    );
     client
-        .execute("default", write.build())
+        .execute_named("default", |batch, names| {
+            let row = shamir_query_builder::doc! { "n" => 1_i64 };
+            Ok(batch.id(2).transactional().try_insert(
+                "row",
+                shamir_query_builder::write::insert("scraped").row(row),
+                &names.repo("main"),
+            )?)
+        })
         .await
         .expect("transactional insert");
     guard.mark("transaction committed");
