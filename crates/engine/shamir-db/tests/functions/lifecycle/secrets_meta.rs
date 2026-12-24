@@ -55,7 +55,10 @@ async fn secret_grant_gates_env_read() {
         .await
     {
         Ok(()) => {}
-        Err(DbError::Function(msg)) if msg.contains("toolchain unavailable") => {
+        Err(DbError::Function(msg))
+            if msg.contains("toolchain unavailable")
+                && std::env::var_os("SHAMIR_REQUIRE_WASM_TOOLCHAIN").is_none() =>
+        {
             eprintln!("SKIP secret_grant_gates_env_read — toolchain unavailable: {msg}");
             std::env::remove_var("SHAMIR_S9_SECRET");
             return;
@@ -72,7 +75,10 @@ async fn secret_grant_gates_env_read() {
         .await
     {
         Ok(()) => true,
-        Err(DbError::Function(msg)) if msg.contains("toolchain unavailable") => {
+        Err(DbError::Function(msg))
+            if msg.contains("toolchain unavailable")
+                && std::env::var_os("SHAMIR_REQUIRE_WASM_TOOLCHAIN").is_none() =>
+        {
             eprintln!("SKIP non_env_reader — toolchain unavailable: {msg}");
             false
         }
@@ -170,7 +176,10 @@ async fn global_set_cannot_overwrite_seeded_env_value() {
         .await
     {
         Ok(()) => {}
-        Err(DbError::Function(msg)) if msg.contains("toolchain unavailable") => {
+        Err(DbError::Function(msg))
+            if msg.contains("toolchain unavailable")
+                && std::env::var_os("SHAMIR_REQUIRE_WASM_TOOLCHAIN").is_none() =>
+        {
             eprintln!(
                 "SKIP global_set_cannot_overwrite_seeded_env_value — toolchain unavailable: {msg}"
             );

@@ -628,6 +628,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
+        with:
+          # Tests of functions written in Rust build a guest module.
+          targets: wasm32-unknown-unknown
       # Pinned to the cargo-nextest version documented as the perimeter-guard
       # baseline in .config/nextest.toml (0.9.137, commit 75ddba7e9). The
       # cargo-runner guard in .cargo/config.toml gates on the $NEXTEST env var
@@ -660,6 +663,8 @@ jobs:
       # Parity with the `integration` job's own `shell: bash` below.
       - name: lib tests from archive (timed)
         if: needs.affected.outputs.run_lib == 'true'
+        env:
+          SHAMIR_REQUIRE_WASM_TOOLCHAIN: '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -762,6 +767,9 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
+        with:
+          # Tests of functions written in Rust build a guest module.
+          targets: wasm32-unknown-unknown
       # Pinned to the cargo-nextest version documented as the perimeter-guard
       # baseline in .config/nextest.toml (0.9.137, commit 75ddba7e9). The
       # cargo-runner guard in .cargo/config.toml gates on the $NEXTEST env var
@@ -804,6 +812,7 @@ jobs:
           INTEGRATION_FILTER: ${{ needs.affected.outputs.integration_filter }}
           INTEGRATION_TARGETS: ${{ needs.affected.outputs.integration_targets }}
           SHAMIR_CARGO_TIMINGS: '1'
+          SHAMIR_REQUIRE_WASM_TOOLCHAIN: '1'
           # Enables streaming_1gib_variant_meets_budgets_when_enabled (it runs
           # only when the value is exactly "1"); PR runs leave it empty.
           SHAMIR_LOGICAL_DUMP_LARGE: ${{ contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) && '1' || '' }}
