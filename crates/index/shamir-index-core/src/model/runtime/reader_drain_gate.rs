@@ -292,6 +292,6 @@ impl Drop for DropDrainGuard {
 // they are, so the fences above give it the order: the model checks the
 // interleaving contract, not the orderings (those are pinned in
 // `.rust-guard/atomic_orderings.toml`).
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 #[path = "../../tests/model/reader_drain_loom.rs"]
 mod loom_model;

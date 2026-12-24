@@ -254,6 +254,6 @@ impl Default for CompletionTracker {
     }
 }
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 #[path = "../../tests/completion_loom.rs"]
 mod loom_model;
