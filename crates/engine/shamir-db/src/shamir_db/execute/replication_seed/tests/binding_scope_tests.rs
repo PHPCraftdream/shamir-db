@@ -4,7 +4,6 @@
 //! destination keeps serving its actual data, and overlapping quarantines
 //! clear independently.
 
-use crate::wait_released::wait_released;
 use shamir_query_builder::batch::Batch;
 #[cfg(unix)]
 use shamir_query_builder::ddl::alter_subscription;
