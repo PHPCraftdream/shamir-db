@@ -190,7 +190,8 @@ async fn mvcc_table(n: i64) -> (TableManager, Arc<RepoTxGate>) {
     let tbl = TableManager::create("t".into(), data, info)
         .await
         .unwrap()
-        .with_mvcc_store(Arc::new(MvccStore::new(history, Arc::clone(&gate))));
+        .with_mvcc_store(Arc::new(MvccStore::new(history, Arc::clone(&gate))))
+        .with_changefeed(Arc::clone(&gate));
     let interner = tbl.interner().get().await.unwrap();
     let k = interner.touch_ind("k").unwrap().into_key();
     let name = interner.touch_ind("name").unwrap().into_key();

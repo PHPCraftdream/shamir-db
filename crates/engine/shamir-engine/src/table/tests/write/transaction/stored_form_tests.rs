@@ -28,11 +28,13 @@ async fn a_decimal_has_one_index_key_from_the_tree_and_from_the_row() {
 
     let id = tbl.insert(&row).await.unwrap();
     // The row reads back as text, and so it was indexed.
+    let name = interner.get_ind("by_price").unwrap().id();
     let found = tbl
-        .lookup_by_index("by_price", &[InnerValue::Str("1.50".into())])
+        .index_manager_ref()
+        .lookup_by_unique_index(name, &[InnerValue::Str("1.50".into())])
         .await
         .unwrap();
-    assert!(found.contains(&id));
+    assert_eq!(found, Some(id));
 
     // The delete plans from the stored row: it must remove the same entry.
     tbl.delete(id).await.unwrap();
