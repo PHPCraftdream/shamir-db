@@ -734,7 +734,7 @@ impl TableManager {
         // CR-C3-adjacent (mirrors `read_as_of`'s `get_at_many` vectorization):
         // fetch every matched record's timeline via `history_of_many` instead
         // of one sequential `history_of` await per record.
-        let mut rows: Vec<(RecordId, u64, Option<u64>, bytes::Bytes)> = Vec::new();
+        let mut rows: Vec<TimelineRow> = Vec::new();
         let timelines = history_of_many(mvcc, &matched_ids).await?;
         for (id, timeline) in matched_ids.iter().zip(timelines) {
             for entry in timeline {
@@ -745,10 +745,7 @@ impl TableManager {
         }
 
         // ── 3. Order by version (Asc default; Desc reverses).
-        match order {
-            OrderDirection::Asc => rows.sort_by_key(|(_, v, _, _)| *v),
-            OrderDirection::Desc => rows.sort_by_key(|b| std::cmp::Reverse(b.1)),
-        }
+        let mut rows = order_timeline(rows, order).await?;
 
         // ── 4. Limit is applied over the WHOLE flattened result
         //     (documented): `limit` rows total, not per record.
@@ -860,6 +857,31 @@ impl TableManager {
             result
         })
     }
+}
+
+/// One version of a row in a history read: id, version, time, stored bytes.
+pub(crate) type TimelineRow = (RecordId, u64, Option<u64>, Bytes);
+
+/// Order the rows of a history read by version, keeping the order of equal
+/// ones. A long timeline is sorted on the blocking pool.
+pub(crate) async fn order_timeline(
+    mut rows: Vec<TimelineRow>,
+    order: OrderDirection,
+) -> DbResult<Vec<TimelineRow>> {
+    let long = rows.len() > FULL_SCAN_BATCH;
+    let sort = move || {
+        match order {
+            OrderDirection::Asc => rows.sort_by_key(|row| row.1),
+            OrderDirection::Desc => rows.sort_by_key(|row| std::cmp::Reverse(row.1)),
+        }
+        rows
+    };
+    if !long {
+        return Ok(sort());
+    }
+    tokio::task::spawn_blocking(sort)
+        .await
+        .map_err(|error| DbError::Internal(format!("history sort task failed: {error}")))
 }
 
 /// Bounded multi-key archive scans preserve input ordering and share scan errors.

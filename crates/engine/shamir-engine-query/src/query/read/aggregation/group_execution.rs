@@ -205,17 +205,26 @@ impl<'a, 'c> AggregateScan<'a, 'c> {
         Ok(())
     }
 
-    /// [`finish`](Self::finish) for a read over many groups: yields between
+    /// [`finish`](Self::finish) for a read over many groups: their keys are
+    /// ordered on the blocking pool, and finishing and HAVING yield between
     /// runs of them.
     pub async fn finish_yielding(mut self) -> DbResult<Vec<QueryValue>> {
         let (interner, ctx, select) = (self.interner, self.ctx, self.select);
         let Some(group_by) = self.group_by else {
             return self.finish();
         };
-        let mut groups = std::mem::take(&mut self.groups);
-        groups.sort_keys();
+        let (keys, groups): (Vec<_>, Vec<_>) = std::mem::take(&mut self.groups).into_iter().unzip();
+        let order = if keys.len() <= YIELD_GROUPS {
+            key_order(&keys)
+        } else {
+            tokio::task::spawn_blocking(move || key_order(&keys))
+                .await
+                .map_err(|error| DbError::Internal(format!("group sort task failed: {error}")))?
+        };
+        let mut groups: Vec<Option<GroupState<'_>>> = groups.into_iter().map(Some).collect();
         let mut result: Vec<QueryValue> = Vec::with_capacity(groups.len());
-        for (_, group) in groups {
+        // Every index of `order` is in range and appears once.
+        for group in order.into_iter().filter_map(|at| groups[at].take()) {
             result.push(group.finish(interner)?);
             if result.len().is_multiple_of(YIELD_GROUPS) {
                 tokio::task::yield_now().await;
@@ -224,7 +233,15 @@ impl<'a, 'c> AggregateScan<'a, 'c> {
         if result.is_empty() {
             return Ok(result);
         }
-        apply_having(&mut result, group_by, select, interner, ctx)?;
+        if let Some(keep) = having_predicate(group_by, select, interner, ctx)? {
+            let mut kept = Vec::with_capacity(result.len());
+            for chunk in result.chunks(YIELD_GROUPS) {
+                kept.extend(chunk.iter().map(&keep));
+                tokio::task::yield_now().await;
+            }
+            let mut kept = kept.into_iter();
+            result.retain(|_| kept.next() == Some(true));
+        }
         Ok(result)
     }
 
@@ -248,76 +265,82 @@ impl<'a, 'c> AggregateScan<'a, 'c> {
         if result.is_empty() {
             return Ok(result);
         }
-        apply_having(&mut result, group_by, select, interner, ctx)?;
+        if let Some(keep) = having_predicate(group_by, select, interner, ctx)? {
+            result.retain(keep);
+        }
         Ok(result)
     }
 }
 
-/// HAVING over the projected rows, compared via `HavingView`.
-fn apply_having(
-    result: &mut Vec<QueryValue>,
+/// The positions of `keys` in ascending key order. The keys are distinct.
+fn key_order(keys: &[Vec<GroupKeyItem>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]));
+    order
+}
+
+/// HAVING over one projected row, compared via `HavingView`; `None` without
+/// a HAVING clause.
+fn having_predicate<'a>(
     group_by: &GroupBy,
     select: &Select,
-    interner: &Interner,
-    ctx: &FilterContext<'_>,
-) -> DbResult<()> {
-    if let Some(having_filter) = &group_by.having {
-        let having_cb = compile_filter_with_context(having_filter, ctx);
-        // Slot-keyed HAVING: resolve each projected row's visible output
-        // slots once (slot → derived label → row value), then evaluate the
-        // compiled predicate with a per-row context carrying those values.
-        // FieldTarget::Output is slot-native; there is no label lookup by
-        // re-interning anywhere on this path.
-        let mut item_slot_keys =
-            select_output_keys(select, interner, ctx.interner_overlay.as_deref())?;
-        // Alignment / uniqueness / reuse-by-source of `output_slots` was
-        // already validated by `validate_group_output_slots` above (it runs
-        // whether or not a HAVING filter exists). Here, only the HAVING
-        // visibility surface is built: a group-key slot that reuses a
-        // declared select-item slot keeps the item's own label; a fresh
-        // slot becomes visible under the group field's derived label —
-        // never overwriting a declared item's label.
-        for (index, slot) in group_by.output_slots.iter().enumerate() {
-            if let Some(field) = group_by.fields.get(index) {
-                let label =
-                    last_segment_spelling(interner, ctx.interner_overlay.as_deref(), field)?;
-                item_slot_keys.entry(slot.0).or_insert(label);
-            }
+    interner: &'a Interner,
+    ctx: &'a FilterContext<'a>,
+) -> DbResult<Option<impl Fn(&QueryValue) -> bool + 'a>> {
+    let Some(having_filter) = &group_by.having else {
+        return Ok(None);
+    };
+    let having_cb = compile_filter_with_context(having_filter, ctx);
+    // Slot-keyed HAVING: resolve each projected row's visible output
+    // slots once (slot → derived label → row value), then evaluate the
+    // compiled predicate with a per-row context carrying those values.
+    // FieldTarget::Output is slot-native; there is no label lookup by
+    // re-interning anywhere on this path.
+    let mut item_slot_keys = select_output_keys(select, interner, ctx.interner_overlay.as_deref())?;
+    // Alignment / uniqueness / reuse-by-source of `output_slots` was
+    // already validated by `validate_group_output_slots` above (it runs
+    // whether or not a HAVING filter exists). Here, only the HAVING
+    // visibility surface is built: a group-key slot that reuses a
+    // declared select-item slot keeps the item's own label; a fresh
+    // slot becomes visible under the group field's derived label —
+    // never overwriting a declared item's label.
+    for (index, slot) in group_by.output_slots.iter().enumerate() {
+        if let Some(field) = group_by.fields.get(index) {
+            let label = last_segment_spelling(interner, ctx.interner_overlay.as_deref(), field)?;
+            item_slot_keys.entry(slot.0).or_insert(label);
         }
-        // Fail closed on ambiguity: if two output slots share one derived
-        // label, the string-keyed grouped row cannot say which slot a HAVING
-        // `FieldTarget::Output` reads — refuse at this string-row boundary
-        // instead of resolving one slot into another slot's value. Slot-native
-        // HAVING needs a slot-keyed row carrier (e.g. `QueryValue::SlotMap`)
-        // in the shared crate.
-        {
-            let labels: std::collections::BTreeSet<&str> =
-                item_slot_keys.values().map(|s| s.as_str()).collect();
-            if labels.len() != item_slot_keys.len() {
-                return Err(DbError::Validation(
+    }
+    // Fail closed on ambiguity: if two output slots share one derived
+    // label, the string-keyed grouped row cannot say which slot a HAVING
+    // `FieldTarget::Output` reads — refuse at this string-row boundary
+    // instead of resolving one slot into another slot's value. Slot-native
+    // HAVING needs a slot-keyed row carrier (e.g. `QueryValue::SlotMap`)
+    // in the shared crate.
+    {
+        let labels: std::collections::BTreeSet<&str> =
+            item_slot_keys.values().map(|s| s.as_str()).collect();
+        if labels.len() != item_slot_keys.len() {
+            return Err(DbError::Validation(
                     "grouped SELECT output slots share a derived label; HAVING cannot                      disambiguate them in the string-keyed grouped row — use distinct aliases"
                         .to_string(),
                 ));
+        }
+    }
+    Ok(Some(move |qv: &QueryValue| {
+        let mut slot_values: TMap<u64, QueryValue> = new_map_wc(item_slot_keys.len());
+        for (slot, label) in &item_slot_keys {
+            if let Some(value) = qv.get(label) {
+                slot_values.insert(*slot, value.clone());
             }
         }
-        result.retain(|qv| {
-            let mut slot_values: TMap<u64, QueryValue> = new_map_wc(item_slot_keys.len());
-            for (slot, label) in &item_slot_keys {
-                if let Some(value) = qv.get(label) {
-                    slot_values.insert(*slot, value.clone());
-                }
-            }
-            let row_ctx = ctx.row_context(&slot_values);
-            let view = if ctx.interner_overlay_ids.is_some() {
-                HavingView::new_with_resolver(qv, &|name| ctx.resolve_interner_id(name))
-            } else {
-                HavingView::new(qv, interner)
-            };
-            having_cb.matches(&view, &row_ctx)
-        });
-    }
-
-    Ok(())
+        let row_ctx = ctx.row_context(&slot_values);
+        let view = if ctx.interner_overlay_ids.is_some() {
+            HavingView::new_with_resolver(qv, &|name| ctx.resolve_interner_id(name))
+        } else {
+            HavingView::new(qv, interner)
+        };
+        having_cb.matches(&view, &row_ctx)
+    }))
 }
 
 /// §6 — validate `GroupBy.output_slots` on every grouped execution

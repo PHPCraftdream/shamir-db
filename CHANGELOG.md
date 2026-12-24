@@ -27,6 +27,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   any more, `CancelOutcome` and `SessionAuthError.code` are literal unions, and
   casts written for the old loose types may no longer compile.
 
+### Long reads and the runtime
+- Fixed: `DISTINCT`, `HAVING`, the ordering of `GROUP BY` keys and the sort of a
+  history read held a runtime thread over many rows. They now yield or run on
+  the blocking pool.
+
 ### Client guides
 - Fixed: several examples of the Node and Rust client guides did not type-check
   or compile (a missing import, the wrong option type for a reconnect by state, a

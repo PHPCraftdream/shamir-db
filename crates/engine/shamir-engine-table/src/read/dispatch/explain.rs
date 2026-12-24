@@ -702,7 +702,7 @@ pub(in crate::read) async fn finalize_qvs(
             .collect::<Vec<_>>()
     });
     if query.select.distinct && !sort_by_id {
-        result_qv = exec::apply_distinct_qv(result_qv);
+        result_qv = exec::apply_distinct_qv_yielding(result_qv).await?;
     }
     if let Some(ref order_by) = query.order_by {
         let overlay = ctx.interner_overlay_reverse();
@@ -719,7 +719,7 @@ pub(in crate::read) async fn finalize_qvs(
         .await?;
     }
     if query.select.distinct && sort_by_id {
-        result_qv = exec::apply_distinct_qv(result_qv);
+        result_qv = exec::apply_distinct_qv_yielding(result_qv).await?;
     }
     Ok(paginate_ids(result_qv, row_ids, keep_ids, query))
 }
