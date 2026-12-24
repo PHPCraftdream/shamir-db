@@ -153,7 +153,7 @@ data query default --file captains.json
 <!-- expect: Moby-Dick, The Sea-Wolf; not: Walden -->
 
 Both captains are found, although the word was "captains": the index knows English
-endings. The best match comes first, with its `$score`.
+endings. The best match comes first.
 
 ## 7. Search by likeness
 
