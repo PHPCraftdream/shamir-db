@@ -55,6 +55,9 @@ pub fn try_apply_group_by(
     scan.finish()
 }
 
+/// Display label, source path and lens keys of one grouping field.
+type GroupPath = (String, IdPath, Option<Vec<InternerKey>>);
+
 /// Grouping and aggregation fed batch by batch: rows are accumulated, not
 /// retained, and the byte budget is charged per group.
 pub struct AggregateScan<'a, 'c> {
@@ -65,8 +68,7 @@ pub struct AggregateScan<'a, 'c> {
     /// The one group of an aggregate without GROUP BY.
     all: Option<GroupState<'a>>,
     groups: TMap<Vec<GroupKeyItem>, GroupState<'a>>,
-    /// Display label, source path and lens keys of each grouping field.
-    group_paths: Option<Vec<(String, IdPath, Option<Vec<InternerKey>>)>>,
+    group_paths: Option<Vec<GroupPath>>,
     /// Backs `GroupKeyItem::NanOnce`: each NaN leaf is its own group.
     nan_counter: u64,
     cond_cache: CondCache,

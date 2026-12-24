@@ -63,7 +63,7 @@ impl TableManager {
         // this transaction moves the page, and the read is of the latest rows.
         let pageable = matches!(query.temporal, Temporal::Latest)
             && (filter.is_none() || self.index2_registry().is_empty())
-            && tx.write_set.get(&self.table_token()).is_none();
+            && !tx.write_set.contains_key(&self.table_token());
         let mut locks = PageLocks {
             filter: self.compile_row_filter_opt(filter).await?,
             ctx,
