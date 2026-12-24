@@ -78,7 +78,9 @@ fast path — a multi-column `ORDER BY`, an unindexed/computed `ORDER BY`,
 or a page where a concurrent write to the indexed field tripped the
 per-index mutation high-water gate — re-runs a FULL pinned-snapshot
 table scan on EVERY call (`KNOWN_LIMITATIONS.md` §6). Cost scales with
-total table size, not `page_size`.
+total table size, not `page_size`. An unordered cursor (no `ORDER BY`, grouping,
+`DISTINCT`, aggregate or `countTotal`) is not in this class: a later page
+starts after the last row of the previous one.
 
 No dedicated cursor-rescan benchmark exists yet. The nearest measured
 analog is the (pre-online-build) regular/hash `CREATE INDEX` backfill

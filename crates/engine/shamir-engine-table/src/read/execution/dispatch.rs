@@ -294,7 +294,7 @@ impl TableManager {
             Temporal::Latest => {}
             Temporal::AsOf { at } => {
                 return self
-                    .read_as_of(query, ctx, interner, at.clone(), contract, start)
+                    .read_as_of(query, ctx, interner, at.clone(), contract, start, None)
                     .await;
             }
             Temporal::History { .. } => {
@@ -841,10 +841,13 @@ impl TableManager {
             }
         }
 
-        // Sorted-index plan (range / Gte / Lte / Between). Only kicks
-        // in for the supported filter shapes — falls through to scan
-        // otherwise.
-        if let Some(ref filter) = query.r#where {
+        // Sorted-index plan (range / Gte / Lte / Between / `like 'abc%'`).
+        // A keyset page stays with the scan.
+        let ordered_filter = query
+            .r#where
+            .as_ref()
+            .filter(|_| query.pagination.keyset().is_none());
+        if let Some(filter) = ordered_filter {
             if let Some((idx_name, lo, hi, residual)) =
                 self.try_plan_sorted_index_scan(filter, interner)
             {
@@ -878,7 +881,7 @@ impl TableManager {
         // Range-from-AND extraction: try to pull a range predicate out
         // of an AND filter and use the sorted index for the range scan,
         // with remaining conjuncts as residual filter.
-        if let Some(ref filter) = query.r#where {
+        if let Some(filter) = ordered_filter {
             if let Some((idx_name, lo, hi, residual)) =
                 self.try_plan_and_range_index_scan(filter, interner)
             {
@@ -904,6 +907,23 @@ impl TableManager {
                     }
                     Err(e) => return Err(e),
                 }
+            }
+        }
+
+        // `or` of conditions that each have an index: the union of their rows.
+        if let Some(filter @ Filter::Or { .. }) = ordered_filter {
+            if let Some(ids) = self.index_candidates(filter, interner).await? {
+                return self
+                    .read_candidate_ids(
+                        query,
+                        ctx,
+                        interner,
+                        &ids,
+                        "index_or".to_string(),
+                        contract,
+                        start,
+                    )
+                    .await;
             }
         }
 

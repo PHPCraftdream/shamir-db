@@ -18,7 +18,6 @@ use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Convert a [`ValidatorFailure`] into a [`DbError`](shamir_storage::error::DbError).
@@ -353,8 +352,9 @@ pub(super) fn intern_via_layered<'a>(
 
 impl TableManager {
     /// **Opt C (write-path index planning).** Try to satisfy `filter`
-    /// via an index lookup the same way `read` does — same planner
-    /// (`try_plan_index_scan`), same check of the whole filter.
+    /// via an index lookup the same way `read` does — same candidates
+    /// (equality, range, `like` prefix, `or` of them), same check of the
+    /// whole filter.
     ///
     /// Returns:
     ///   - `Ok(Some(records))` — index plan applied, returns the
@@ -370,24 +370,11 @@ impl TableManager {
         ctx: &FilterContext<'_>,
     ) -> DbResult<Option<Vec<(RecordId, InnerValue)>>> {
         let interner = self.interner().get().await?;
-        let Some((idx_name, lookup_sets, _residual)) = self.try_plan_index_scan(filter, interner)
-        else {
+        let Some(mut id_vec) = self.index_candidates(filter, interner).await? else {
             return Ok(None);
         };
-
-        // Union the matching record IDs across every value-set the
-        // planner produced (Eq → 1 set, In → N sets).
-        let mut record_ids: BTreeSet<RecordId> = BTreeSet::new();
-        for values in lookup_sets {
-            match self.lookup_equal(idx_name, &values).await? {
-                // `None`: the index is being dropped or rebuilt, or is no
-                // longer the planned one. Signal "no index plan" so the
-                // caller (`execute_update`/`execute_delete`) falls back to its
-                // full scan, instead of returning a partial (wrong) row set.
-                Some(ids) => record_ids.extend(ids.iter().copied()),
-                None => return Ok(None),
-            }
-        }
+        // Rows are written in id order, as a scan meets them.
+        id_vec.sort_unstable();
 
         // The whole filter, not only what the index leaves open: the rows are
         // read after the lookup and are about to be changed or deleted.
@@ -400,8 +387,7 @@ impl TableManager {
         // cheaply unit-reachable without manually corrupting the info_store
         // behind the IndexManager's back (requires raw Store + IndexManager
         // cross-layer setup heavier than justified for a guard-scope fix).
-        let mut result = Vec::with_capacity(record_ids.len());
-        let id_vec: Vec<RecordId> = record_ids.into_iter().collect();
+        let mut result = Vec::with_capacity(id_vec.len());
         // FINAL-A: use the seam-level get_many (reads from the log when
         // an MvccStore is attached) instead of the raw data_store path.
         let records = self.get_many(&id_vec).await?;

@@ -485,14 +485,15 @@ impl<'ob> TopKHeap<'ob> {
         self.push_stored(value, id, None);
     }
 
-    /// [`push`](Self::push) with the sort keys of the stored row.
+    /// [`push`](Self::push) with the sort keys of the stored row. Returns the
+    /// value the heap does not keep.
     #[inline]
     pub fn push_stored(
         &mut self,
         value: QueryValue,
         id: Option<RecordId>,
         stored: Option<StoredKeys>,
-    ) {
+    ) -> Option<QueryValue> {
         let keys = resolve_qv_order_keys(
             &value,
             self.items,
@@ -511,6 +512,7 @@ impl<'ob> TopKHeap<'ob> {
                 id,
                 items: self.items,
             });
+            None
         } else if let Some(worst) = self.heap.peek() {
             // If new element sorts BEFORE the worst in the heap, swap.
             let new_item = HeapItem {
@@ -521,9 +523,14 @@ impl<'ob> TopKHeap<'ob> {
                 items: self.items,
             };
             if new_item.cmp_order(worst) == std::cmp::Ordering::Less {
-                self.heap.pop();
+                let evicted = self.heap.pop();
                 self.heap.push(new_item);
+                evicted.map(|item| item.value)
+            } else {
+                Some(new_item.value)
             }
+        } else {
+            Some(value)
         }
     }
 

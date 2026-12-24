@@ -12,7 +12,6 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use super::chunked_snapshot_scan::ChunkedSnapshotScan;
-use crate::read::vector::filtered_vector::snapshot_vector_query;
 use crate::record_cow::RecordCow;
 use crate::support::model::table::Table;
 use crate::support::test_seams::tx_scan_overlay::{
@@ -837,7 +836,7 @@ impl TableManager {
         // BEFORE reading. Zero-overhead: only runs for Pessimistic txs. A
         // wound-wait abort surfaces as DbError::Conflict and propagates up.
         if let Some(t) = tx.filter(|t| t.isolation == shamir_tx::IsolationLevel::Pessimistic) {
-            self.lock_query_reads(query, ctx, t).await?;
+            self.lock_selected_reads(query, ctx, t).await?;
         }
         // Fused SSI path: read_for_tx uses tx-aware streams in the full-scan
         // fallback so SSI read-set recording is folded into the single scan
@@ -864,7 +863,7 @@ impl TableManager {
         // Level-3: acquire a Shared lock on every record the query touches
         // BEFORE reading (Pessimistic isolation only).
         if let Some(t) = tx.filter(|t| t.isolation == shamir_tx::IsolationLevel::Pessimistic) {
-            self.lock_query_reads(query, ctx, t).await?;
+            self.lock_selected_reads(query, ctx, t).await?;
         }
         self.read_for_tx_with_encoding(query, ctx, tx, encoding)
             .await
@@ -892,47 +891,5 @@ impl TableManager {
         for range in ranges {
             tx.record_predicate_shared(range);
         }
-    }
-
-    /// Level-3: acquire a `Shared` lock on every record matching `query`'s
-    /// WHERE clause (or the whole table when there is no WHERE). Pessimistic
-    /// only — never called for Snapshot / Serializable.
-    async fn lock_query_reads(
-        &self,
-        query: &shamir_engine_query::query::read::ReadQuery,
-        ctx: &FilterContext<'_>,
-        tx: &shamir_tx::TxContext,
-    ) -> DbResult<()> {
-        let batch_size = 1000;
-        match query.r#where.as_ref() {
-            Some(filter) if snapshot_vector_query(filter).is_some() => {} // locked by the read
-            Some(filter) => {
-                let stream = self.filter_stream(batch_size, filter, ctx).await?;
-                futures::pin_mut!(stream);
-                while let Some(batch) = stream.next().await {
-                    for (rid, _cow) in batch? {
-                        self.acquire_pessimistic_read_lock(
-                            RecordKey::from_slice(rid.as_bytes()),
-                            tx,
-                        )
-                        .await?;
-                    }
-                }
-            }
-            None => {
-                let stream = self.list_stream(batch_size);
-                futures::pin_mut!(stream);
-                while let Some(batch) = stream.next().await {
-                    for (rid, _cow) in batch? {
-                        self.acquire_pessimistic_read_lock(
-                            RecordKey::from_slice(rid.as_bytes()),
-                            tx,
-                        )
-                        .await?;
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 }

@@ -35,6 +35,24 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: subscription caches of a repository with a low commit version were
   never cleaned once a busier repository had been served.
 
+- Fixed: `sum`, `avg`, `count(*)` with a condition, `group by` and
+  `order by … limit` without an index were refused with `result_too_large` once
+  about 10 MiB of rows matched. The byte budget is now charged for what the
+  answer holds: a group, or the rows of the page. `count distinct`, `median`,
+  collected lists and other aggregates that keep their values stay charged for
+  them.
+- Fixed: `update` and `delete` by a range scanned the table although a sorted
+  index covered it; `or` of indexed conditions and `like 'abc%'` over a sorted
+  index scanned too.
+- Fixed: every page of an unordered cursor scanned the pinned version from its
+  start, and a point-in-time read looked every row up again. A later page now
+  starts after the previous one; a `limit` stops the pass.
+- Fixed: a select of fields that a row has none of failed a scan of the typed
+  clients with a validation error; the row now comes back empty.
+- Fixed: a pessimistic read locked every matching row of the table, also for
+  `limit 1`. It now finds them through an index where one answers and locks no
+  further than its page.
+
 ### One condition, one answer
 - Fixed: `ORDER BY` over a column holding values of different kinds could fail the
   request and ordered them by chance. Kinds now order as in a sorted index:

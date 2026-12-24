@@ -777,10 +777,12 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   vector, returned at once. Cursors (`CreateCursor`, `FetchNext`,
   `CancelCursor`, see
   [`client-server-protocol-spec/CURSORS.md`](client-server-protocol-spec/CURSORS.md))
-  bound what travels and what the client holds, not the work of the server:
-  each page scans the pinned version again. The exception is a cursor ordered
-  by one indexed field: it reads only its page, until a concurrent write
-  changes that index; from then on it scans as well. Costs by table size are in
+  bound what travels and what the client holds. A later page of an unordered
+  cursor (no `ORDER BY`, grouping, `DISTINCT`, aggregate or `countTotal`)
+  starts after the last row of the previous one, and a cursor ordered by one
+  indexed field reads only its page until a concurrent write changes that
+  index. Every other cursor scans the pinned version again for each page.
+  Costs by table size are in
   `docs/dev-artifacts/ops/CAPACITY_PLANNING.md`, "Index & cursor sizing".
 - **Result-size and connection caps (current defaults).** A batch
   response is clamped to `max_result_size_bytes` (default **64 MiB**),
@@ -1019,9 +1021,9 @@ each a single unrepeated run) and are a floor, not a promise.
   restart): O(rows × indexes); the measured restart above (2.2 to 8.8 s at
   1,000,000 rows) is the cost of that on the bench's row shape. Vector indexes
   restore from their snapshot.
-- Non-keyset cursor pages re-scan the pinned snapshot in full (§6).
-- `ORDER BY` / `GROUP BY` / `DISTINCT` materialize the full matching set
-  server-side before the first page.
+- Cursor pages of ordered or grouped queries re-scan the pinned snapshot (§6).
+- `ORDER BY` without a `LIMIT` and `DISTINCT` materialize the full matching set
+  server-side; `GROUP BY` and aggregates hold one state per group.
 - `$cond` / `$expr` are ~29×–190× slower than a flat comparison
   (`crates/engine/shamir-engine/benches/query_reads/filtering/cond_expr_eval.rs`).
 - The `scale_envelope` bench (manual CI dispatch) measures up to 1,000,000 rows
