@@ -375,10 +375,8 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   re-does the O(N) backfill on the next table open, even if the crash
   happened at 99% completion.** The next open finds the index marked
   `Building`, drops the partial postings and builds it again without operator
-  action; nothing is resumed from a checkpoint. FTS and functional indexes are
-  rebuilt on EVERY open, not only after a crash: see
-  `docs/dev-artifacts/ops/CAPACITY_PLANNING.md`, "Index & cursor sizing", for
-  the cost by table size.
+  action; nothing is resumed from a checkpoint. A `ranked` FTS index also
+  reads every row on each open, crash or not (§11).
 - **`CREATE INDEX` of the unique, sorted, FTS, functional and vector kinds
   blocks all writers of the table until the build ends.** On a large table that
   is a write outage, not a pause. The sorted build took 20.6 s at 1,000,000
@@ -974,7 +972,13 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 
 No comparative benchmarks have been published; the numbers below are internal
 measurements (hosted-Linux CI runner, 2026-12-06, the `scale_envelope` bench,
-each a single unrepeated run) and are a floor, not a promise.
+each a single unrepeated run) and are not a promise.
+
+The build measured is not the build shipped: the runs used the workspace
+`bench` profile (`opt-level = 1`, no LTO), while the release binary is built
+with `opt-level = 3` and fat LTO. The shipped binary has not been measured. The
+bench also drives the embedded engine, without the server, the network or the
+read cache.
 
 - Loading through the production batch path (client chunks of 1,000 rows, one
   implicit transaction per chunk, file WAL with buffered commits, background
@@ -1015,10 +1019,10 @@ each a single unrepeated run) and are a floor, not a promise.
   vector index, 4.5 GiB with all six. Restart (close, reopen, first read, row
   count equal, every index ready): 4.5 s regular, 4.8 s unique, 5.1 s sorted,
   2.2 s FTS, 4.4 s functional, 7.3 s vector, 8.8 s all six.
-- FTS and functional indexes are rebuilt from data on every table open (every
-  restart): O(rows × indexes); the measured restart above (2.2 to 8.8 s at
-  1,000,000 rows) is the cost of that on the bench's row shape. Vector indexes
-  restore from their snapshot.
+- A `ranked` full-text index reads every row on each table open (every
+  restart) to count its documents and their lengths. A functional index is not
+  rebuilt on open: its postings are on disk. Vector indexes restore from their
+  snapshot.
 - Non-keyset cursor pages re-scan the pinned snapshot in full (§6).
 - `ORDER BY` / `GROUP BY` / `DISTINCT` materialize the full matching set
   server-side before the first page.
