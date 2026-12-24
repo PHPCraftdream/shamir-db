@@ -101,7 +101,9 @@ fn copied_sdk_bundle_compiles_without_checkout() {
     let wasm = match compile_rust_source_with_options(DOUBLE_SOURCE, WASM_COMPILE_TIMEOUT, &options)
     {
         Ok(wasm) => wasm,
-        Err(FunctionError::ToolchainUnavailable(msg)) => {
+        Err(FunctionError::ToolchainUnavailable(msg))
+            if std::env::var_os("SHAMIR_REQUIRE_WASM_TOOLCHAIN").is_none() =>
+        {
             eprintln!("SKIP copied_sdk_bundle_compiles_without_checkout: {msg}");
             return;
         }
@@ -130,7 +132,9 @@ fn copied_sdk_version_mismatch_is_actionable() {
         WASM_COMPILE_TIMEOUT,
         &RustCompileOptions { sdk_dir: Some(sdk) },
     ) {
-        Err(FunctionError::ToolchainUnavailable(msg)) => {
+        Err(FunctionError::ToolchainUnavailable(msg))
+            if std::env::var_os("SHAMIR_REQUIRE_WASM_TOOLCHAIN").is_none() =>
+        {
             eprintln!("SKIP copied_sdk_version_mismatch_is_actionable: {msg}");
             return;
         }
@@ -203,7 +207,9 @@ async fn rv_db_b40771a1_blocking_compile_does_not_starve_current_thread_runtime(
                  compile ran inline on the async thread (no spawn_blocking)"
             );
         }
-        Err(FunctionError::ToolchainUnavailable(msg)) => {
+        Err(FunctionError::ToolchainUnavailable(msg))
+            if std::env::var_os("SHAMIR_REQUIRE_WASM_TOOLCHAIN").is_none() =>
+        {
             run.store(false, Ordering::Relaxed);
             ticker.await.expect("ticker task should terminate");
             eprintln!(
