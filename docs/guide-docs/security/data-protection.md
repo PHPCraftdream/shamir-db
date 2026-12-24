@@ -158,10 +158,10 @@ Wire shape and semantics live in
 * **Effect:** swaps the table's `Retention` via a lock-free `ArcSwap`
   (`crates/storage/shamir-tx/src/mvcc_store/mod.rs:411-...`, `apply_table_retention`
   in `crates/engine/shamir-db/src/shamir_db/execute/core/helpers.rs`). **No data
-  migration, no immediate reclaim.** The new policy governs subsequent
-  `vacuum_key` calls (which run inline on each write/update/delete). Old
-  versions that are now over-retention are reclaimed lazily on the next
-  write to the same key, or by an explicit `PurgeHistory`.
+  migration, no immediate reclaim.** The new policy governs the background
+  removal of old versions. Versions that are over-retention only because the
+  policy became stricter are reclaimed after the next write of the same key, or
+  by an explicit `PurgeHistory`.
 * **Persistence:** the policy is stored with the table and loaded before the
   table accepts writes; it survives a restart, a table rename, backup/restore
   and logical export/import. An `in_memory` repository keeps nothing across a
@@ -212,8 +212,12 @@ remove a data subject's *current* record you must `Delete` it. A `Delete`
 (`MvccStore::delete_versioned`, `crates/storage/shamir-tx/src/mvcc_store/mod.rs:912-…`)
 does **not** erase the prior value; it appends a new version carrying a
 **tombstone** (empty value) to the same history log. The prior value remains
-in the log until `vacuum_key` (inline, on the next write to that key, under
-the prevailing retention policy) or an explicit `PurgeHistory` reclaims it.
+in the log until the background removal reclaims it: about 40 seconds after the
+write when the retention keeps no history, later when the policy, an open
+snapshot or a running online backup holds it. The list of rows to look at lives
+in memory. A row deleted shortly before the server stops, or before a snapshot
+that outlives the server, keeps its prior value after the restart until
+`PurgeHistory` runs. For an erasure request run `PurgeHistory` in any case.
 
 #### `DropTable` / `store_delete` — remove an entire table
 
@@ -250,6 +254,12 @@ Compose the primitives:
    index**, also account for index-resident embeddings that survive until HNSW
    compaction — a separate, slower reclamation path (§2.5). FTS postings ride
    the same LSM cadence as the rows and need no extra step.
+   **The changefeed journal is not covered.** Every repository keeps the full
+   body of each written row in its `__changelog__` store, and nothing removes
+   entries from it yet, not even in a repository without replicas. A superuser
+   can still read the old values with `changes_since`, and a new replica
+   receives them. The only complete removal today is to move the remaining rows
+   to a new repository and to `DROP REPO` the old one.
 5. **Repeat for every table** where the subject's data may live.
 6. **Purge every replica separately** — `PurgeHistory`/delete-vacuum do not
    propagate through replication; each node that has pulled the subject's data
@@ -260,9 +270,8 @@ Compose the primitives:
 
 For **time-based retention** (e.g. "drop all data older than 90 days"),
 `SetRetention` is the right tool: set `max_age_secs: 86400 * 90` once and
-`vacuum_key` will reclaim over-age versions inline on each subsequent write.
-Add a periodic `PurgeHistory` sweep if the table is rarely written to (so
-stale versions don't linger waiting for a write to trigger vacuum).
+the server removes over-age versions in the background. Add a periodic
+`PurgeHistory` to cover versions that were waiting when the server stopped.
 
 ### 2.3 Latency: "purge issued" → "physically gone from disk"
 

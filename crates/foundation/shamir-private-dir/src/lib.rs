@@ -5,6 +5,8 @@
 //! other account may read or change it. Windows additionally tolerates
 //! SYSTEM and Administrators, as OpenSSH does.
 //!
+//! [`create_secret_file`] writes a new file only its owner can read.
+//!
 //! [`create_private_dir`] creates a directory that only the current OS
 //! account can access; [`verify_private_dir`] re-checks an existing path at
 //! every open: it must be a real directory (never a symlink / reparse
@@ -23,11 +25,13 @@
 //! feature; the module holding it is `#[cfg(windows)]` and every `unsafe`
 //! block carries a `// SAFETY:` comment. All public APIs are safe.
 
+mod secret_file;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
+pub use secret_file::create_secret_file;
 #[cfg(unix)]
 pub use unix::{
     create_exclusive_private_dir, create_private_dir, private_file_repair, verify_private_dir,

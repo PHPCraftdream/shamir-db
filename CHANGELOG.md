@@ -31,6 +31,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   it. `text/levenshtein` and `text/jaro_winkler` refuse texts whose lengths
   multiply to more than 16,777,216.
 
+### Disk space
+- Fixed: old versions of rows written by clients were never removed, whatever the
+  retention of the table said, so the data directory and full scans grew with
+  every `UPDATE` and `DELETE`. They go in the background now, about 40 seconds
+  after the write.
+
 ### Writes that changed the wrong rows or fields
 - Fixed (data loss): an `upsert` of an existing row reset every field that has a
   schema `default` and was not given. A default now fills a field on insert only.
@@ -68,6 +74,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   copying files by hand.
 - Fixed: `deploy/shamir-db.service` forbade executable memory, which stored
   functions need.
+
+### Secrets on disk
+- Fixed: when the one-time password of the first superuser could not be written,
+  the account stayed without a known password. The file is written first now.
+- Fixed (security): the one-time password and a generated TLS key were readable by
+  other accounts of the computer for a moment, and for good when the change of
+  the file mode failed. Both files are created with mode `0600`.
+- Fixed: an error while an interrupted rename of a sorted index was finished could
+  leave the index empty after the next start.
 
 ### Text search next to other conditions
 - Fixed: an `fts` condition joined with others by `and` ignored its index. The

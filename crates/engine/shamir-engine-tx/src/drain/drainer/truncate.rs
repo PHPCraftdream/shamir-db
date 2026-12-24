@@ -10,6 +10,7 @@ use crate::tx::commit::core::RepoCore;
 use crate::tx::materialize::interner_delta_safe_to_truncate;
 
 use super::Drainer;
+use crate::tx::drain::history_sweep::HistorySweep;
 
 impl Drainer {
     async fn seed_startup(
@@ -322,6 +323,7 @@ impl Drainer {
                 }
                 drop(startup_pin);
             }
+            let mut sweep = HistorySweep::default();
             loop {
                 // Exit promptly once every foreground repo clone has dropped.
                 if live.upgrade().is_none() {
@@ -357,6 +359,10 @@ impl Drainer {
                     log::debug!("drainer background loop: tick started");
                     if let Err(e) = this.drain_all(&repo).await {
                         log::warn!("drainer background loop: drain_all failed: {e}");
+                    }
+                    // Taken: a drain or an online backup is under way.
+                    if let Ok(_pass) = this.replaying.try_lock() {
+                        sweep.run_slice(&repo).await;
                     }
                     log::debug!(
                         "drainer background loop: tick finished after {:?}",

@@ -4,12 +4,16 @@ use bytes::{BufMut, Bytes, BytesMut};
 use futures::StreamExt;
 use shamir_collections::TFxMap;
 use shamir_storage::error::DbResult;
-use shamir_storage::types::KvOp;
+use shamir_storage::types::{KvOp, RecordKey};
 use shamir_tunables::store_defaults::MAINT_SCAN_BATCH;
 
 use super::super::ts_key;
 use super::super::MvccStore;
 use crate::version_codec::{decode_version_key, encode_version_key};
+
+/// How long an old version waits for its row to be looked at. A row written many
+/// times meanwhile is scanned once.
+const SWEEP_DELAY_MS: u64 = 30_000;
 
 impl MvccStore {
     async fn flush_history_reclaims(
@@ -169,6 +173,100 @@ impl MvccStore {
             return Ok(());
         }
 
+        self.vacuum_scan(key, u64::MAX, true).await?;
+        Ok(())
+    }
+
+    /// Note that a write left an older version of `row` behind.
+    pub(crate) fn mark_superseded(&self, row: RecordKey) {
+        self.look_again(row, self.now_millis().saturating_add(SWEEP_DELAY_MS));
+    }
+
+    fn look_again(&self, row: RecordKey, at: u64) {
+        let policy = self.retention();
+        if policy.max_count.is_none() && policy.max_age_secs.is_none() {
+            return; // every version is kept
+        }
+        match self.superseded.entry_sync(row) {
+            scc::hash_map::Entry::Occupied(mut e) => {
+                if at < *e.get() {
+                    *e.get_mut() = at;
+                }
+            }
+            scc::hash_map::Entry::Vacant(e) => {
+                e.insert_entry(at);
+            }
+        }
+    }
+
+    /// The rows whose old versions are due. Each is handed out once; pass it to
+    /// [`Self::vacuum_superseded`], which notes it again when a version has to
+    /// stay for now. The notes live in memory: after a restart an old version
+    /// goes with the next write of its row or with `PurgeHistory`.
+    pub fn take_superseded(&self) -> Vec<RecordKey> {
+        let now = self.now_millis();
+        let mut due = Vec::new();
+        self.superseded.retain_sync(|row, at| {
+            let is_due = *at <= now;
+            if is_due {
+                due.push(row.clone());
+            }
+            !is_due
+        });
+        due
+    }
+
+    /// Drop the old versions of `row` that neither the retention nor a snapshot
+    /// keeps.
+    ///
+    /// Only versions older than one that is already in the history log go: an
+    /// undrained successor exists in the journal alone, and a power loss could
+    /// take it together with the version it replaced.
+    ///
+    /// cancel-safe: the note of the row is lost, no data is.
+    pub async fn vacuum_superseded(&self, row: RecordKey) -> DbResult<()> {
+        let newest = self.current_version(row.as_slice());
+        if newest == 0 {
+            return Ok(());
+        }
+        let soon = self.now_millis().saturating_add(SWEEP_DELAY_MS);
+        if newest > self.gate.durable_watermark() {
+            self.look_again(row, soon);
+            return Ok(());
+        }
+        match self.vacuum_scan(row.as_slice(), newest, false).await {
+            Ok(None) => Ok(()),
+            Ok(Some(at)) => {
+                self.look_again(row, at.max(soon));
+                Ok(())
+            }
+            Err(error) => {
+                self.look_again(row, soon);
+                Err(error)
+            }
+        }
+    }
+
+    /// Reclaim the versions of `key` below `keep_from` that every cap drops.
+    /// Returns the time in millis from which a version kept only for now can
+    /// go, `None` when nothing is left to wait for.
+    ///
+    /// `forget_ts` removes the commit time with the version. The time belongs
+    /// to all rows of the commit: a caller that visits its rows one by one must
+    /// keep it, or the age cap never drops the others.
+    async fn vacuum_scan(
+        &self,
+        key: &[u8],
+        keep_from: u64,
+        forget_ts: bool,
+    ) -> DbResult<Option<u64>> {
+        let policy = self.retention();
+        let snapshots_empty = self.gate.active_snapshots_empty();
+        let mut look_again_at: Option<u64> = None;
+        let mut wait_until = |at: u64| {
+            look_again_at = Some(look_again_at.map_or(at, |known| known.min(at)));
+        };
+
         // L6: if a snapshot is active, set the flag so the targeted fast path
         // does not fire until a full scan vacuum cleans up accumulated versions.
         if !snapshots_empty {
@@ -183,6 +281,7 @@ impl MvccStore {
             .max_age_secs
             .map(|s| s.saturating_mul(1000))
             .map(|ms| self.now_millis().saturating_sub(ms));
+        let max_age_ms = policy.max_age_secs.unwrap_or(0).saturating_mul(1000);
         let min_alive = self.gate.min_alive();
         let have_live_snapshot = !self.gate.active_snapshots_empty();
 
@@ -252,7 +351,7 @@ impl MvccStore {
         let mut reclaimed: Vec<(u64, Option<u64>)> = Vec::new();
         for (idx, (version, phys_key)) in entries.iter().enumerate() {
             // C1 SACRED: never reclaim the current version.
-            if *version == cur_v {
+            if *version == cur_v || *version >= keep_from {
                 continue;
             }
             // (floor) min_count protects the newest M versions unconditionally.
@@ -271,29 +370,42 @@ impl MvccStore {
             let reclaimed_ts: Option<u64> = match age_cutoff_ms {
                 Some(cutoff) => match self.lookup_ts(*version).await {
                     Some(t) if t < cutoff => Some(t),
-                    _ => continue, // unknown ts OR within age window → keep
+                    Some(t) => {
+                        // Within the age window → keep.
+                        wait_until(t.saturating_add(max_age_ms).saturating_add(1));
+                        continue;
+                    }
+                    None => continue, // unknown ts → keep
                 },
                 // Count-only reclaim: sacred/anchor checks run BEFORE the
                 // lookup so kept versions cost no ts get.
-                None if *version >= min_alive || Some(*version) == anchor => continue,
+                None if *version >= min_alive || Some(*version) == anchor => {
+                    wait_until(0);
+                    continue;
+                }
+                None if !forget_ts => None,
                 None => self.lookup_ts(*version).await,
             };
             // (sacred floor) pinned by a live snapshot → keep.
             // (already applied in the count-only arm above; repeated for the
             // age arm where the lookup had to happen first.)
             if *version >= min_alive {
+                wait_until(0);
                 continue;
             }
             // (anchor) the single anchor serving a live snapshot → keep.
             if Some(*version) == anchor {
+                wait_until(0);
                 continue;
             }
             // All caps agree + not protected → reclaim the version AND its ts.
             // RV-TX-088DE4B5: batch data+ts removals into ONE transact
             // (best-effort — a vacuum failure must not fail the write).
             removals.push(KvOp::Remove(phys_key.clone().into()));
-            removals.push(KvOp::Remove(ts_key(*version).into()));
-            reclaimed.push((*version, reclaimed_ts));
+            if forget_ts {
+                removals.push(KvOp::Remove(ts_key(*version).into()));
+            }
+            reclaimed.push((*version, reclaimed_ts.filter(|_| forget_ts)));
         }
         if !removals.is_empty() {
             self.history.transact(removals).await?;
@@ -324,7 +436,7 @@ impl MvccStore {
         {
             self.vacuum_needs_scan.store(false, Ordering::Release);
         }
-        Ok(())
+        Ok(look_again_at)
     }
 
     /// cancel-safe: NO — Phase 1 scans the history stream; Phase 2
