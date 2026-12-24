@@ -123,7 +123,7 @@ fn scan_repeated(
 /// rendering never relies on server text, so every code names itself in
 /// words here; the message is NEVER empty even when no structured member
 /// is present.
-fn code_words(code: WireFaultCode) -> &'static str {
+pub fn fault_words(code: WireFaultCode) -> &'static str {
     match code {
         WireFaultCode::InvalidRequest => "the request was refused as invalid",
         WireFaultCode::UnknownFieldId => "the request named a field id this database does not know",
@@ -461,7 +461,7 @@ pub(crate) fn render_fault(fault: &shamir_query_types::wire::WireFault) -> (Stri
         let leaves: Vec<String> = leaves.iter().map(leaf_summary).collect();
         detail.push_str(&format!(" leaves=[{}]", leaves.join("; ")));
     }
-    let message = format!("{} ({}){}", code_words(fault.code), code, detail);
+    let message = format!("{} ({}){}", fault_words(fault.code), code, detail);
     (code.to_owned(), message)
 }
 

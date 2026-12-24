@@ -539,10 +539,13 @@ export function isOutcomeUnknown(error: unknown): boolean {
  */
 export class LoginRefusedError extends Error {
   readonly code = 'login_refused';
+  /** `true` before the challenge: nothing derived from the password was sent. */
+  readonly retryable: boolean;
   constructor(stage = 'before the challenge') {
     super(`login refused ${stage}: the server closed the connection. It throttles logins `
-      + '(10 per second per address range), locks out repeated failures and keeps at most 16 sessions per account');
+      + 'by rate, locks out repeated failures and limits the sessions of an account');
     this.name = 'LoginRefusedError';
+    this.retryable = stage === 'before the challenge';
     Object.setPrototypeOf(this, LoginRefusedError.prototype);
   }
 }

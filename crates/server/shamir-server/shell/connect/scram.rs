@@ -41,6 +41,7 @@ use shamir_client::{
 use shamir_connect::common::key_login::canonical_authority;
 use shamir_connect::Error as ConnectError;
 use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::wire::WireFaultCode;
 use shamir_transport_ipc::validate_endpoint;
 use shamir_transport_tcp::framing::FrameError;
 use tokio_tungstenite::tungstenite::Error as WsError;
@@ -443,6 +444,18 @@ fn parse_credential(bytes: &[u8]) -> Result<CredentialKey, ShellError> {
 /// never reproduced (§5 redaction; §6 typed denials).
 pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
     match error {
+        ClientError::Handshake {
+            ref context,
+            source: Some(ref source),
+        } if matches!(
+            source.downcast_ref::<ConnectError>(),
+            Some(ConnectError::LoginRefused)
+        ) && !context.ends_with("after the proof") =>
+        {
+            ShellError::LoginRefused {
+                retryable: error.is_retryable(),
+            }
+        }
         // Sent and no response within the deadline: outcome unknown (§6).
         ClientError::RequestTimeout(..) => ShellError::Timeout,
         // A bad password or proof makes the SERVER close the wire without
@@ -498,6 +511,9 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         ClientError::ConnectTimeout(_) | ClientError::HandshakeTimeout(..) => {
             ShellError::Connection
         }
+        // A write was sent and the connection ended: never a repeatable
+        // connection failure.
+        ClientError::ConnectionClosed(_, LostOutcome::Unknown) => ShellError::ConnectionLost,
         // Transport/TLS framing failures, typed and local.
         ClientError::Io(_)
         | ClientError::Tls { .. }
@@ -528,7 +544,9 @@ pub(in crate::shell) fn request_error(error: ClientError) -> ShellError {
         {
             ShellError::Timeout
         }
-        ClientError::TransactionOutcome(_) => ShellError::TransactionAborted,
+        ClientError::TransactionOutcome(_) => ShellError::TransactionAborted {
+            retryable: error.is_retryable(),
+        },
         // Local request-construction failures: server-side classification
         // (exit 5), no detail forwarded.
         ClientError::Protocol(_)
@@ -561,11 +579,10 @@ fn handshake_source(source: Option<Box<dyn std::error::Error + Send + Sync>>) ->
             ConnectError::ServerIdentityChanged
             | ConnectError::ServerAuthFailed
             | ConnectError::ServerSignatureInvalid => ShellError::PinMismatch,
-            // Server-side capacity/version conditions, typed as server
-            // errors; the retry_after values are never surfaced.
-            ConnectError::RateLimited { .. } | ConnectError::ServerBusy { .. } => {
-                ShellError::Server
-            }
+            // Server-side capacity/version conditions; the retry_after
+            // values are never surfaced.
+            ConnectError::RateLimited { .. } => ShellError::RateLimited,
+            ConnectError::ServerBusy { .. } => ShellError::Fault(WireFaultCode::ServerBusy),
             ConnectError::UnsupportedVersion => ShellError::Unsupported,
             ConnectError::HandshakeVersionMismatch => ShellError::Unsupported,
             ConnectError::ChallengeLayout => ShellError::ChallengeLayout,
@@ -574,12 +591,15 @@ fn handshake_source(source: Option<Box<dyn std::error::Error + Send + Sync>>) ->
             // forwarding its text.
             _ => ShellError::Authentication,
         },
-        Err(_) => ShellError::Authentication,
+        // Not a verdict on the credentials: a failed task, TLS or a reply
+        // that does not decode.
+        Err(_) => ShellError::Connection,
     }
 }
 
-/// Allowlisted stable server codes (§5 bounded mapping). Anything else is a
-/// generic server error — the arbitrary code string is never reproduced.
+/// Allowlisted stable server codes (§5 bounded mapping). Every code of the
+/// wire table keeps its label; anything else is a generic server error, and the
+/// arbitrary code string is never reproduced.
 fn server_code(code: &str) -> ShellError {
     match code {
         "permission_denied" | "access_denied" => ShellError::Denied,
@@ -599,7 +619,8 @@ fn server_code(code: &str) -> ShellError {
         "unknown_db" => ShellError::UnknownDb,
         // Session-level invalidation after a successful connect: the
         // authenticated session is gone; re-login required.
-        "session_expired" | "session_invalidated" => ShellError::Authentication,
+        "session_expired" | "session_invalidated" => ShellError::PrimaryLoginRequired,
+        "rate_limited" => ShellError::RateLimited,
         // Typed bounded server conditions (§5 server-error class, exit 5,
         // each with its own stable code and fixed local message; the
         // arbitrary server text is never echoed):
@@ -621,11 +642,10 @@ fn server_code(code: &str) -> ShellError {
         "online_backup_follower_read_only" => ShellError::OnlineBackupFollowerReadOnly,
         "online_export_already_running" => ShellError::ExportBusy,
         "export_scope_denied" => ShellError::Denied,
-        // Invalid form/scope, unsupported scope, unavailable scope, and the
-        // internal codec error deliberately use the fixed generic server outcome.
+        // Invalid form/scope, unsupported scope, and the internal codec error
+        // deliberately use the fixed generic server outcome.
         "online_export_invalid_scope"
         | "online_export_unsupported"
-        | "online_export_scope_unavailable"
         | "online_export_invalid_form"
         | "internal_error" => ShellError::Server,
         "online_export_unavailable" | "online_export_not_configured" => {
@@ -651,7 +671,7 @@ fn server_code(code: &str) -> ShellError {
         "cancelled" => ShellError::Cancelled,
         // A nesting bound refused the request: the command must be simpler.
         "nesting_too_deep" => ShellError::NestingTooDeep,
-        _ => ShellError::Server,
+        other => WireFaultCode::from_label(other).map_or(ShellError::Server, ShellError::Fault),
     }
 }
 

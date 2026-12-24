@@ -216,6 +216,8 @@ export declare class ReconnectRequiredError extends Error {
 /** The server closed a login where a reply was due: it refuses without a body. */
 export declare class LoginRefusedError extends Error {
   readonly code: 'login_refused';
+  /** `true` before the challenge: nothing derived from the password was sent. */
+  readonly retryable: boolean;
 }
 
 export declare class ChallengeLayoutError extends Error {

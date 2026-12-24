@@ -18,6 +18,9 @@
 
 Пользователь создаётся через `client.createScramUser`:
 
+<!-- ts-declare serverPin: Uint8Array -->
+<!-- ts-declare ownerId: bigint -->
+<!-- ts-declare bobPrincipalId: bigint -->
 ```ts
 const created = await client.createScramUser('alice', 'alice-password', []);
 created.name;    // 'alice'

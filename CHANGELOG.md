@@ -16,6 +16,29 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Login errors, shell error codes, checked examples
+- Fixed: the Rust client (and the Node binding through it) tries the next
+  address of a host name only while the TCP connect itself fails. After an
+  address answered, its error is returned, `ServerIdentityChanged` included,
+  and the password is not sent to a second address.
+- Changed: a login refused before the challenge (the server throttles logins)
+  is retryable: `is_retryable()` in Rust, `retryable` on `LoginRefusedError` in
+  TypeScript and Node. Their message no longer names fixed limits.
+- Breaking: the admin shell prints the server's own code where it printed
+  `server_error` (`unique_violation`, `tx_conflict`, `unknown_repo`, …), and
+  `login_refused`, `rate_limited` or `primary_login_required` where it said
+  `authentication_failed` for a refusal that is not about the password. A
+  connection lost behind a sent write is `connection_lost`. Exit codes are
+  unchanged.
+- Added: every shell error says whether a repeat makes sense: `retryable` in the
+  JSON record and in the text block. Rust: `fault_words` and
+  `fault_is_retryable`.
+- Fixed: the `HMAC required` errors of the TypeScript builders say what to pass.
+- Fixed: examples of the guide that did not type-check or could not run
+  (validator operations, `dropIndex` with `unique`, comparison of a `switchCase`
+  value, `listTables` of another database) and the procedure builder example.
+  CI now type-checks the guide pages and the examples in `examples/`.
+
 ### A damaged vector index file is an error
 - Fixed: a damaged HNSW snapshot could end the server process, take memory for
   a number it only declared, or be read past the end of a buffer. Such a

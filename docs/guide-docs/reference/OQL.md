@@ -464,7 +464,9 @@ console.log(before, changes);
 | `.history({ from, to, limit, order })` | `history: true` |
 
 `ddl.changesSince(version)` reads the journal of a repository from a version on
-(shell: `changes REPO FROM`).
+(shell: `changes REPO FROM`). Without `limit` at most 1000 events come back and
+nothing says whether more follow: ask again from the version of the last event
+until the list is empty.
 
 ## Search
 

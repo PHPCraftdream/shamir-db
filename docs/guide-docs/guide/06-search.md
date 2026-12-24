@@ -15,6 +15,7 @@
 FTS-индекс строится по текстовому полю и ускоряет поиск по словам
 (токенам). Создаётся через `ddl.createIndex` с `index_type: 'fts'`:
 
+<!-- ts-declare q: number[] -->
 ```ts
 import { ddl, Batch } from '@shamir/client';
 
@@ -218,7 +219,7 @@ const rows = await db.query('docs')
 
 ```ts
 // bare vectorSimilarity → ранжированный индексный путь
-expect(resp.results.r.stats?.index_used).toBe('index2_ranked');
+// в ответе батча: results.<alias>.stats.index_used === 'index2_ranked'
 ```
 
 ### Где `vector_similarity` отклоняется
@@ -331,7 +332,7 @@ const rows = await db.query('docs')
   ))
   .rows();
 
-expect(resp.results.r.stats?.index_used).toBe('filtered_vector_scan');
+// в ответе батча: results.<alias>.stats.index_used === 'filtered_vector_scan'
 ```
 
 Гарантии:

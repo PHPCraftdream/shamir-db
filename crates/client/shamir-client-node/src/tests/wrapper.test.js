@@ -365,6 +365,11 @@ test('the TypeScript error names are the same classes', () => {
   assert.ok(new wrapper.ConnectTimeoutError('connect', 'late') instanceof wrapper.ShamirTimeoutError);
 });
 
+test('only a login refused before the challenge is retryable', () => {
+  assert.equal(new wrapper.LoginRefusedError('before the challenge').retryable, true);
+  assert.equal(new wrapper.LoginRefusedError('after the proof').retryable, false);
+});
+
 test('reasons of the Rust client become the errors TypeScript throws', async () => {
   const cases = [
     ['handshake: ', 'login refused ', 'before the challenge', wrapper.LoginRefusedError, 'login_refused'],

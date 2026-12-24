@@ -188,9 +188,10 @@ class ShamirAbortError extends Error {
 class LoginRefusedError extends Error {
   constructor(stage) {
     super(`login refused ${stage}: the server closed the connection. It throttles logins `
-      + '(10 per second per address range), locks out repeated failures and keeps at most 16 sessions per account');
+      + 'by rate, locks out repeated failures and limits the sessions of an account');
     this.name = 'LoginRefusedError';
     this.code = 'login_refused';
+    this.retryable = stage === 'before the challenge';
   }
 }
 

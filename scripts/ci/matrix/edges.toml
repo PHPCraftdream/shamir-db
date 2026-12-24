@@ -29,7 +29,7 @@ flags = ["ts"]
 reason = "the TypeScript browser-docs test compares the guide's example with the page of the live browser test; a change to the guide must run ts-unit"
 
 [[edge]]
-paths = ["README.md", "docs/guide-docs/reference/OQL.md", "docs/guide-docs/reference/DDL.md"]
+paths = ["README.md", "docs/guide-docs/reference/OQL.md", "docs/guide-docs/reference/DDL.md", "docs/guide-docs/guide/00-quickstart.md", "docs/guide-docs/guide/01-queries.md", "docs/guide-docs/guide/02-durability.md", "docs/guide-docs/guide/03-storage.md", "docs/guide-docs/guide/04-access.md", "docs/guide-docs/guide/05-functions.md", "docs/guide-docs/guide/06-search.md", "docs/guide-docs/guide/07-operations.md", "docs/guide-docs/guide/08-interconnect.md"]
 crates = []
 propagate = "tests"
 flags = ["ts"]

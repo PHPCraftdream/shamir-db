@@ -478,3 +478,14 @@ fn a_transaction_batch_commits_its_administrative_writes_at_once() {
         assert!(!refused(&staged, code).is_outcome_unknown(), "{code}");
     }
 }
+
+#[test]
+fn a_refusal_before_the_challenge_is_retryable() {
+    let refused = |context: &str| ClientError::Handshake {
+        context: context.into(),
+        source: Some(Box::new(shamir_connect::Error::LoginRefused)),
+    };
+    assert!(refused("login refused before the challenge").is_retryable());
+    assert!(!refused("login refused after the proof").is_retryable());
+    assert!(!refused("login refused at session admission").is_retryable());
+}

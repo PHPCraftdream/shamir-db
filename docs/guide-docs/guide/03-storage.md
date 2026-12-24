@@ -280,7 +280,7 @@ resp.results.l.records[0].repo;   // 'main'
 Чтение из таблицы другого репо — через `Query.withRepo`:
 
 ```ts
-import { Query } from '@shamir/client';
+import { Batch, Query } from '@shamir/client';
 
 const rows = await Batch.create('read-cold')
   .add('r', Query.withRepo('cold', 'archive'))
@@ -466,13 +466,7 @@ await Batch.create('rm-idx')
   .execute(client, 'analytics');
 ```
 
-Для уникальных индексов — свой flavour тега:
-
-```ts
-await Batch.create('rm-unique-idx')
-  .add('d', ddl.dropIndex(client, 'analytics', 'main', 'users', 'by_email', { unique: true }))
-  .execute(client, 'analytics');
-```
+Уникальный индекс удаляется тем же вызовом.
 
 ## 6. Access-tree: интроспекция прав
 
