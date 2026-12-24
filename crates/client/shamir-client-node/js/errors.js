@@ -242,7 +242,7 @@ const SESSION_AUTH_CODES = {
 
 const REASONS = [
   [/^client closed$/, () => new ConnectionClosedError('client closed', false)],
-  [/^handshake: login refused (.*)$/s, ([, stage]) => new LoginRefusedError(stage)],
+  [/^handshake: login refused ([^:]*)/, ([, stage]) => new LoginRefusedError(stage)],
   [/^handshake: (invalid (?:v1 )?challenge layout)$/,
     ([, detail]) => new ChallengeLayoutError(detail)],
   [new RegExp(`^handshake: (${Object.keys(SESSION_AUTH_CODES).join('|')})$`),

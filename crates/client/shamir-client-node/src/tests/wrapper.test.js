@@ -396,6 +396,12 @@ test('reasons of the Rust client become the errors TypeScript throws', async () 
       await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
         error instanceof type && error.code === code && !wrapper.isOutcomeUnknown(error), nativeFailure);
     }
+    // The Rust client appends the cause to the stage.
+    for (const [stage, retryable] of [['before the challenge', true], ['after the proof', false]]) {
+      nativeFailure = `handshake: login refused ${stage}: login refused: the server closed the connection`;
+      await assert.rejects(() => new wrapper.ShamirClient().ping(), error =>
+        error instanceof wrapper.LoginRefusedError && error.retryable === retryable, nativeFailure);
+    }
   } finally {
     nativeFailure = undefined;
   }
