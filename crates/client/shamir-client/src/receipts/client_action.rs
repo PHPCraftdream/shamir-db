@@ -495,7 +495,7 @@ impl ClientError {
                 context,
                 source: Some(source),
             } => {
-                context == REFUSED_BEFORE_CHALLENGE
+                context.starts_with(REFUSED_BEFORE_CHALLENGE)
                     && matches!(
                         source.downcast_ref::<shamir_connect::Error>(),
                         Some(shamir_connect::Error::LoginRefused)
