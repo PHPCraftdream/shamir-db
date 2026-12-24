@@ -16,6 +16,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Start with many repositories
+- Changed: repositories open up to four at a time instead of one after another.
+  A repository that fails to open still refuses the start with the same error
+  (the first one in catalogue order); the others are opened to the end first and
+  any further failure is logged.
+
 ### Client guides
 - Fixed: several examples of the Node and Rust client guides did not type-check
   or compile (a missing import, the wrong option type for a reconnect by state, a

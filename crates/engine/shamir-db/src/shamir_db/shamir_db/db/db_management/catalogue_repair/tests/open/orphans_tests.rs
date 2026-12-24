@@ -1,7 +1,7 @@
 //! Repository rows without their database: held out, never taken over, and
 //! restored on request.
 
-use super::support::{database, has_row, open, try_open};
+use super::super::support::{database, has_row, open, try_open};
 
 #[tokio::test]
 async fn a_repository_without_its_database_is_held_until_restored() {
