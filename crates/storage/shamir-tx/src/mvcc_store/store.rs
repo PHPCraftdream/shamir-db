@@ -154,6 +154,9 @@ pub struct MvccStore {
     /// finalized the entries (durable mark, WAL commit, overlay GC) as if
     /// they had landed.
     pub(crate) drain_exclusive: tokio::sync::Mutex<()>,
+    /// Rows with an older version the retention may let go, and the time in
+    /// millis from which to look at them.
+    pub(crate) superseded: SccHashMap<RecordKey, u64, THasher>,
 }
 
 impl MvccStore {
@@ -176,6 +179,7 @@ impl MvccStore {
             ts_index: TreeIndex::new(),
             ts_index_ready: AtomicBool::new(false),
             drain_exclusive: tokio::sync::Mutex::new(()),
+            superseded: SccHashMap::with_hasher(THasher::default()),
         }
     }
 

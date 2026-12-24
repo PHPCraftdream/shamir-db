@@ -31,6 +31,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   it. `text/levenshtein` and `text/jaro_winkler` refuse texts whose lengths
   multiply to more than 16,777,216.
 
+### Disk space
+- Fixed: old versions of rows written by clients were never removed, whatever the
+  retention of the table said, so the data directory and full scans grew with
+  every `UPDATE` and `DELETE`. They go in the background now, about 40 seconds
+  after the write.
+
 ### Writes that changed the wrong rows or fields
 - Fixed (data loss): an `upsert` of an existing row reset every field that has a
   schema `default` and was not given. A default now fills a field on insert only.
