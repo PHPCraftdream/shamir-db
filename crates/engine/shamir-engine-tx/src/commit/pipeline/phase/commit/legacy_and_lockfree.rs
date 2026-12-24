@@ -294,6 +294,8 @@ pub(super) async fn commit_tx_lockfree(
         || !tx.cas_set.is_empty()
         || !tx.ri_barrier_tokens_is_empty()
         || !tx.footprint_tokens.is_empty()
+        // The parent rows are checked and the children published in one step.
+        || !tx.parent_refs.is_empty()
     {
         Some(gate.commit_lock().await)
     } else {

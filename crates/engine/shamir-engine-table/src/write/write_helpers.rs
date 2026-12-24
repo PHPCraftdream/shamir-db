@@ -2,11 +2,9 @@
 //!
 //! Contains free helper functions used during write execution
 //! (computed-field resolution, interning utilities) and the
-//! index-backed lookup helpers used by execute_update / execute_delete / execute_set.
+//! index-backed lookup helpers used by execute_update / execute_delete.
 
 use crate::table_manager::TableManager;
-use futures::StreamExt;
-use shamir_engine_query::query::filter::eval::compile_filter;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::{Filter, FilterValue};
 use shamir_engine_validator::validator::{TransformSpec, ValidatorFailure};
@@ -17,8 +15,6 @@ use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::rejected_fault::RejectedFault;
 use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::record_view::scalar_ref_cmp;
-use shamir_types::record_view::RecordRef;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -399,7 +395,7 @@ impl TableManager {
 
         // The whole filter, not only what the index leaves open: the rows are
         // read after the lookup and are about to be changed or deleted.
-        let callback = compile_filter(filter, interner);
+        let callback = self.compile_row_filter(filter).await?;
 
         // NOTE (audit 3c-C2): stale index entries (id present in index but
         // absent from data_store) are silently skipped via `let … else {
@@ -420,89 +416,6 @@ impl TableManager {
             }
         }
         Ok(Some(result))
-    }
-
-    /// Locate the record matching `key_fields` for `execute_set`.
-    ///
-    /// **Opt B (write-path index lookup).** If the key has exactly one
-    /// field AND there is a regular single-field index covering it,
-    /// the lookup goes through `IndexManager::lookup_by_index` —
-    /// O(log n) instead of the O(n) full-table scan that the original
-    /// implementation always did.
-    ///
-    /// Falls back to the original full scan when:
-    ///   - the key has more than one field (composite index lookup is
-    ///     a future extension), or
-    ///   - no matching index exists.
-    pub(super) async fn lookup_existing_for_set(
-        &self,
-        key_fields: &[(Vec<u64>, InnerValue)],
-        batch_size: usize,
-    ) -> DbResult<Option<(shamir_types::types::record_id::RecordId, InnerValue)>> {
-        // Index fast-path — single-field key with a covering regular index.
-        if key_fields.len() == 1 {
-            let (path, value) = &key_fields[0];
-            if let Some(idx_name) = self.plan_single_field_index(path) {
-                // P0-3a (#1011): `None` = DROP in its drain→sweep window — the
-                // index is momentarily unusable, so fall through to the full
-                // scan below instead of returning `Ok(None)` (which the INSERT
-                // path treats as "no such record exists" — a wrongly-accepted
-                // duplicate / wrongly-overwritten key).
-                if let Some(ids) = self
-                    .index_manager_ref()
-                    .lookup_planned(idx_name, std::slice::from_ref(value))
-                    .await?
-                {
-                    // Index says: no record with this key → don't scan,
-                    // INSERT path.
-                    if ids.is_empty() {
-                        return Ok(None);
-                    }
-                    for (&id, record) in ids.iter().zip(self.get_many(&ids).await?) {
-                        if let Some(record) = record.filter(|r| holds_key(r, path, value)) {
-                            return Ok(Some((id, record)));
-                        }
-                    }
-                    // Every row found has changed since: the scan decides.
-                }
-            }
-        }
-
-        // Fallback: full scan. Worst-case O(n); short-circuits on the
-        // first match.
-        let stream = self.list_stream(batch_size);
-        futures::pin_mut!(stream);
-        while let Some(batch_result) = stream.next().await {
-            let batch = batch_result?;
-            for (id, cow) in batch {
-                let record = cow.into_inner()?;
-                let all_match = key_fields
-                    .iter()
-                    .all(|(path, expected)| holds_key(&record, path, expected));
-                if all_match {
-                    return Ok(Some((id, record)));
-                }
-            }
-        }
-        Ok(None)
-    }
-}
-
-/// Whether `record` holds the upsert key value `expected` at `path`.
-fn holds_key(record: &InnerValue, path: &[u64], expected: &InnerValue) -> bool {
-    // Stage 3: go through RecordRef::scalar_at + scalar_ref_cmp
-    // instead of resolve_field + compare_values. The path is
-    // &[u64]; scalar_at takes &[InternerKey]. Convert on the
-    // stack (paths are 1-3 segments).
-    let ipath: smallvec::SmallVec<[InternerKey; 4]> =
-        path.iter().map(|&id| InternerKey::new(id)).collect();
-    match record.scalar_at(&ipath) {
-        Some(s) => scalar_ref_cmp(s, expected) == Some(std::cmp::Ordering::Equal),
-        // A big integer is no borrowed scalar.
-        None => {
-            matches!(expected, InnerValue::Big(_))
-                && record.materialize_at(&ipath).as_ref() == Some(expected)
-        }
     }
 }
 

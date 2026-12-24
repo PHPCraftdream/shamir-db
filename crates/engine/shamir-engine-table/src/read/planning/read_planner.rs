@@ -48,13 +48,12 @@ fn computes(kind: &IndexKind, expr_op: &str, path: &[u64]) -> bool {
     name == expr_op && matches!(&**inner, IndexExpr::Field(field) if field.as_slice() == path)
 }
 
-/// The integer above `i64::MAX` a string literal also stands for: a filter
-/// carries one as text, and a record stores it as a number.
+/// The big integer a string literal also stands for: a filter carries one as
+/// text, and a record stores it as a number. Parsed as the row-by-row
+/// comparison parses it.
 fn large_integer(literal: &str) -> Option<InnerValue> {
-    match QueryValue::from(literal.parse::<u64>().ok()?) {
-        QueryValue::Big(big) => Some(InnerValue::Big(big)),
-        _ => None,
-    }
+    let number = InnerValue::Big(literal.parse().ok()?);
+    matches!(&number, InnerValue::Big(n) if i64::try_from(n).is_err()).then_some(number)
 }
 
 /// One lookup set per stored form an equality with `value` matches.

@@ -472,7 +472,13 @@ impl<'a> ValidatorDb<'a> {
         }
         // A committed parent satisfies the FK on its own; the staged overlay
         // below only adds parents that exist solely in this tx's write set.
-        if proven.is_some() {
+        if let Some(id) = proven {
+            // The commit checks that the row still holds the key. A row this
+            // transaction changed itself is its own business.
+            if staging.is_none_or(|s| s.staged_op(id.as_bytes()).is_none()) {
+                self.tx
+                    .record_parent_ref(target_token, id, field.get(), value);
+            }
             return Ok(true);
         }
 

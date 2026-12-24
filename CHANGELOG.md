@@ -16,6 +16,27 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### One condition, one answer
+- Fixed: `ORDER BY` over a column holding values of different kinds could fail the
+  request and ordered them by chance. Kinds now order as in a sorted index:
+  boolean, number, text, bytes (then lists and objects); a `NaN` is the greatest
+  number. Breaking: a float and a decimal are compared exactly (`0.1` as a float
+  is above the decimal `0.1`), and bytes are ordered by content.
+- Fixed: `fts` under `or` or `not`, in a transaction, in the `where` of an update
+  or delete and beside a vector condition compared words literally, so a delete
+  could take other rows than the same select showed. It now compares them as the
+  field's `fts` index does.
+- Fixed: a functional index stored a missing field as `null`, so
+  `computed(...) = null` answered differently with it. Drop and create such an
+  index to remove the entries an earlier build wrote.
+- Fixed: a vector inserted and deleted in one transaction stayed in the vector
+  index.
+- Fixed: `GROUP BY` and `DISTINCT` told objects apart by the order of their keys.
+  Breaking: `DISTINCT` no longer merges bytes with a list of the same numbers.
+- Fixed: a large integer written as text could match a row by a scan and not
+  through an index, and a stored `float32` compared with a large integer was
+  rounded.
+
 ### Requests that could exhaust the server
 - Fixed (security): writing a reply has a time limit, 30 s plus the time the reply
   takes at 128 KiB/s; then the connection is closed and its share of the response
@@ -36,6 +57,41 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   retention of the table said, so the data directory and full scans grew with
   every `UPDATE` and `DELETE`. They go in the background now, about 40 seconds
   after the write.
+
+### Upsert and foreign keys
+- Fixed: an `upsert` that gave a parent row another key ignored `onUpdate`; the
+  children kept the old one. It now follows the rule as `UPDATE` does.
+- Fixed: an `upsert` inside a transaction did not see what the transaction had
+  changed: a new key given twice made two rows, a row whose key had moved was
+  found by the old key, and a deleted row was reported as missing.
+- Fixed: a child inserted by a transaction could be committed after its parent row
+  had been deleted or had got another key. The commit is refused with
+  `tx_conflict`; a single insert is repeated by the server and then judged anew.
+- Fixed: `onUpdate` reached the children only. Tables that refer to the changed
+  field of a child follow now, to any depth.
+- Fixed: `onDelete: restrict` held for the deleted row only. A row deleted by a
+  cascade is protected too: the whole command is refused.
+- Fixed: with an index on the foreign key a parent could not be deleted after its
+  children in one transaction.
+- Fixed: `cascade` and `set_null` passed over a child row that cannot be decoded.
+  Every rule refuses the command now, as `restrict` did.
+- Deleting or updating a few rows of a parent table finds them by an index; the
+  foreign-key rules read the whole table before.
+- Breaking: an `upsert` with an empty key is refused; it changed an arbitrary row.
+
+### Two writers of one row
+- Fixed (data loss): of two single `update` or `upsert` operations on one row at
+  about the same time one was undone, although they set different fields, and an
+  update could bring a deleted row back. The server notices that the row has
+  changed and repeats the operation, up to ten times; then it answers
+  `tx_conflict`.
+- Fixed (data loss): an `UPDATE` in a `pessimistic` transaction that had waited for
+  another one wrote the row as it was before the wait.
+- Changed: a `pessimistic` commit is refused with `tx_conflict` when a writer that
+  takes no locks has changed one of its rows.
+- Fixed: `serializable` did not count what `UPDATE`, `DELETE` and `upsert` read:
+  two transactions could swap values that one after the other would have made
+  equal. One of them gets `tx_conflict`.
 
 ### Writes that changed the wrong rows or fields
 - Fixed (data loss): an `upsert` of an existing row reset every field that has a

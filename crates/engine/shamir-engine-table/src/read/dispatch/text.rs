@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use shamir_collections::TFxSet;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_engine_query::query::filter::{compile_filter_with_context, Filter};
+use shamir_engine_query::query::filter::Filter;
 use shamir_engine_query::query::read::{CorruptRecordRef, QueryResult, ReadQuery};
 use shamir_storage::error::DbResult;
 use shamir_types::core::interner::Interner;
@@ -182,10 +182,7 @@ impl TableManager {
         let Some(found) = self.plan_text_candidates(filter, interner).await? else {
             return Ok(None);
         };
-        let residual = found
-            .residual
-            .as_ref()
-            .map(|f| compile_filter_with_context(f, ctx));
+        let residual = self.compile_row_filter_opt(found.residual.as_ref()).await?;
         let scanned = found.rids.len() as u64;
         let raw = self.get_many_bytes(&found.rids).await?;
         let mut corrupt = Vec::new();

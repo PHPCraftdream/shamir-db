@@ -9,7 +9,7 @@ use crate::support::storage::record_cow::RecordCow;
 use crate::table_manager::TableManager;
 use bytes::Bytes;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_engine_query::query::filter::{compile_filter_with_context, Filter, FilterNode};
+use shamir_engine_query::query::filter::{Filter, FilterNode};
 use shamir_engine_query::query::read::{exec, CorruptRecordRef, QueryResult, ReadQuery};
 use shamir_index::backend::{IndexQuery, IndexResult};
 use shamir_index::vector::vector_backend::VectorBackend;
@@ -73,10 +73,7 @@ impl TableManager {
         let hnsw = adapter.as_hnsw_adapter().ok_or_else(|| {
             DbError::Internal("snapshot vector scoring requires HNSW adapter".into())
         })?;
-        let residual = fvq
-            .residual
-            .as_ref()
-            .map(|f| compile_filter_with_context(f, ctx));
+        let residual = self.compile_row_filter_opt(fvq.residual.as_ref()).await?;
         let k = fvq.k.min(MAX_TOPK) as usize;
         let mut ranked: Vec<(RecordId, f32, Bytes)> = Vec::new();
         let mut scanned = 0;
@@ -220,10 +217,8 @@ impl TableManager {
         let backend = &lease.backend;
 
         // Compile the residual predicate once (reused across retry iterations).
-        let residual_cb: Option<FilterNode> = fvq
-            .residual
-            .as_ref()
-            .map(|f| compile_filter_with_context(f, ctx));
+        let residual_cb: Option<FilterNode> =
+            self.compile_row_filter_opt(fvq.residual.as_ref()).await?;
 
         let k = fvq.k;
         let oversample = resolve_oversample(fvq.oversample);
@@ -528,7 +523,7 @@ impl TableManager {
         ctx: &FilterContext<'_>,
         tx: &shamir_tx::TxContext,
     ) -> DbResult<()> {
-        let residual = residual.map(|f| compile_filter_with_context(f, ctx));
+        let residual = self.compile_row_filter_opt(residual).await?;
         let stream = self.list_stream(shamir_tunables::store_defaults::FULL_SCAN_BATCH);
         futures::pin_mut!(stream);
         while let Some(batch) = stream.next().await {

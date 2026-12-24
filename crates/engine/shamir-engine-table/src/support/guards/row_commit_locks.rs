@@ -19,9 +19,16 @@ const STRIPES: usize = 1024;
 #[derive(Debug, Default)]
 pub struct RowCommitLocks {
     stripes: OnceLock<Box<[Arc<Mutex<()>>]>>,
+    retry_turn: Arc<Mutex<()>>,
 }
 
 impl RowCommitLocks {
+    /// Held by a single operation that is repeated after a conflict. Taken
+    /// before the operation begins, never by a commit.
+    pub fn retry_turn(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.retry_turn)
+    }
+
     /// The locks of `rows`, each once, in the one order every commit takes them.
     pub fn of_rows<'a>(&self, rows: impl Iterator<Item = &'a [u8]>) -> Vec<Arc<Mutex<()>>> {
         let hasher = THasher::default();

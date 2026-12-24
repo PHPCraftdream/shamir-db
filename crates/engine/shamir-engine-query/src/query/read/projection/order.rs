@@ -3,7 +3,6 @@
 use std::collections::BinaryHeap;
 
 use num_bigint::BigInt;
-use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use smallvec::SmallVec;
 
@@ -29,8 +28,7 @@ pub const PREALLOC_CAP: usize = 1024;
 /// Uses the canonical-key approach: sort keys are extracted to match the
 /// semantics of the pre-J1 ORDER BY exactly — in particular `Dec` values are
 /// compared numerically (via a dedicated `Dec` sort-key variant), as are `Big`
-/// values, and `Bin`/`Set` map to `Other` (unsortable,
-/// preserving insertion order via stable sort).
+/// values. Values of different kinds order by kind (see `kind_rank`).
 pub fn apply_order_by_qv(
     records: &mut Vec<QueryValue>,
     order_by: &OrderBy,
@@ -589,6 +587,7 @@ enum QvSortKey {
     Dec(Decimal),
     Big(BigInt),
     Str(String),
+    Bin(Vec<u8>),
     Other,
 }
 
@@ -619,7 +618,7 @@ impl QvSortKey {
     /// - `Dec(d)` -> Dec(*d) -- numeric comparison (exact via `Decimal: Ord`)
     /// - `Big(b)` -> Big(b.clone()) -- exact numeric comparison
     /// - `Null` / missing -> Null
-    /// - `Bin`, `Set`, `List`, `Map` -> Other (unsortable)
+    /// - `Bin` -> Bin; `Set`, `List`, `Map` -> Other (equal among themselves)
     fn from_query_value(v: &QueryValue) -> Self {
         match v {
             QueryValue::Null => QvSortKey::Null,
@@ -629,9 +628,8 @@ impl QvSortKey {
             QueryValue::Str(s) => QvSortKey::Str(s.clone()),
             QueryValue::Dec(d) => QvSortKey::Dec(*d),
             QueryValue::Big(b) => QvSortKey::Big(b.clone()),
-            QueryValue::Bin(_) | QueryValue::Set(_) | QueryValue::List(_) | QueryValue::Map(_) => {
-                QvSortKey::Other
-            }
+            QueryValue::Bin(b) => QvSortKey::Bin(b.clone()),
+            QueryValue::Set(_) | QueryValue::List(_) | QueryValue::Map(_) => QvSortKey::Other,
         }
     }
 
@@ -644,10 +642,26 @@ impl QvSortKey {
             InnerValue::Str(s) => QvSortKey::Str(s),
             InnerValue::Dec(d) => QvSortKey::Dec(d),
             InnerValue::Big(b) => QvSortKey::Big(b),
-            InnerValue::Bin(_) | InnerValue::Set(_) | InnerValue::List(_) | InnerValue::Map(_) => {
-                QvSortKey::Other
-            }
+            InnerValue::Bin(b) => QvSortKey::Bin(b.to_vec()),
+            InnerValue::Set(_) | InnerValue::List(_) | InnerValue::Map(_) => QvSortKey::Other,
         }
+    }
+
+    /// The order between kinds, the one sorted index keys have
+    /// (`sort_codec`): boolean, number, text, bytes; containers last.
+    fn kind_rank(&self) -> u8 {
+        match self {
+            QvSortKey::Null => 0,
+            QvSortKey::Bool(_) => 1,
+            QvSortKey::I64(_) | QvSortKey::F64(_) | QvSortKey::Dec(_) | QvSortKey::Big(_) => 2,
+            QvSortKey::Str(_) => 3,
+            QvSortKey::Bin(_) => 4,
+            QvSortKey::Other => 5,
+        }
+    }
+
+    fn is_nan(&self) -> bool {
+        matches!(self, QvSortKey::F64(f) if f.is_nan())
     }
 
     #[inline]
@@ -809,39 +823,37 @@ fn compare_qv_sort_keys(
         };
     }
 
-    let base = match (a, b) {
+    let base = compare_values_of_keys(a, b);
+
+    match direction {
+        OrderDirection::Asc => base,
+        OrderDirection::Desc => base.reverse(),
+    }
+}
+
+/// Total order of two non-null sort keys. `NaN` is the greatest number.
+fn compare_values_of_keys(a: &QvSortKey, b: &QvSortKey) -> std::cmp::Ordering {
+    if (a.is_nan() || b.is_nan()) && a.kind_rank() == b.kind_rank() {
+        return a.is_nan().cmp(&b.is_nan());
+    }
+    match (a, b) {
         (QvSortKey::I64(x), QvSortKey::I64(y)) => x.cmp(y),
         (QvSortKey::F64(x), QvSortKey::F64(y)) => {
             x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
         }
-        // I64<->F64: CR-D3 (#784), follow-up to CR-C5 (#780)'s own
-        // re-verification finding (see `resolve.rs::compare_values`'s
-        // matching `(Int, F64)` arm for the full writeup): the plain
-        // `as f64` cast was lossy for large `i64` magnitudes with NO `Big`
-        // involved. Now exact via the shared `numeric_cmp::cmp_i64_f64`
-        // (F-2, #791 — consolidated out of a byte-for-byte duplicate that
-        // used to live here), keeping the EXISTING `.unwrap_or(Equal)` NaN
-        // fallback convention this function established for every other
-        // cross-type arm.
+        // Exact: `as f64` would merge large neighbouring integers.
         (QvSortKey::I64(x), QvSortKey::F64(y)) => {
             cmp_i64_f64(*x, *y).unwrap_or(std::cmp::Ordering::Equal)
         }
         (QvSortKey::F64(x), QvSortKey::I64(y)) => cmp_i64_f64(*y, *x)
             .map(std::cmp::Ordering::reverse)
             .unwrap_or(std::cmp::Ordering::Equal),
-        // Dec: exact for Dec/Dec and I64↔Dec (`Decimal` represents every i64
-        // exactly); F64↔Dec uses the f64 fallback (mirrors I64↔F64 style).
+        // Exact too: an approximate F64/Dec step would not be transitive.
         (QvSortKey::Dec(x), QvSortKey::Dec(y)) => x.cmp(y),
         (QvSortKey::I64(x), QvSortKey::Dec(y)) => Decimal::from(*x).cmp(y),
         (QvSortKey::Dec(x), QvSortKey::I64(y)) => x.cmp(&Decimal::from(*y)),
-        (QvSortKey::F64(x), QvSortKey::Dec(y)) => x
-            .partial_cmp(&y.to_f64().unwrap_or(f64::NAN))
-            .unwrap_or(std::cmp::Ordering::Equal),
-        (QvSortKey::Dec(x), QvSortKey::F64(y)) => x
-            .to_f64()
-            .unwrap_or(f64::NAN)
-            .partial_cmp(y)
-            .unwrap_or(std::cmp::Ordering::Equal),
+        (QvSortKey::F64(x), QvSortKey::Dec(y)) => cmp_f64_dec(*x, y),
+        (QvSortKey::Dec(x), QvSortKey::F64(y)) => cmp_f64_dec(*y, x).reverse(),
         // Big: exact against every numeric key.
         (QvSortKey::Big(x), QvSortKey::Big(y)) => x.cmp(y),
         (QvSortKey::I64(x), QvSortKey::Big(y)) => cmp_i64_big(*x, y),
@@ -856,11 +868,41 @@ fn compare_qv_sort_keys(
         (QvSortKey::Big(x), QvSortKey::Dec(y)) => cmp_big_dec(x, y),
         (QvSortKey::Str(x), QvSortKey::Str(y)) => x.cmp(y),
         (QvSortKey::Bool(x), QvSortKey::Bool(y)) => x.cmp(y),
-        _ => std::cmp::Ordering::Equal,
-    };
-
-    match direction {
-        OrderDirection::Asc => base,
-        OrderDirection::Desc => base.reverse(),
+        (QvSortKey::Bin(x), QvSortKey::Bin(y)) => x.cmp(y),
+        _ => a.kind_rank().cmp(&b.kind_rank()),
     }
+}
+
+/// Exact order of a non-NaN float and a decimal.
+fn cmp_f64_dec(f: f64, dec: &Decimal) -> std::cmp::Ordering {
+    if f.is_infinite() {
+        return if f > 0.0 {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Less
+        };
+    }
+    // `f == mantissa * 2^exponent`.
+    let bits = f.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = (bits & ((1 << 52) - 1)) as i64;
+    let magnitude = if biased == 0 {
+        fraction
+    } else {
+        fraction | (1 << 52)
+    };
+    let mantissa = if bits >> 63 == 1 {
+        -magnitude
+    } else {
+        magnitude
+    };
+    let exponent = biased.max(1) - 1075;
+    let mut left = BigInt::from(mantissa) * BigInt::from(10u32).pow(dec.scale());
+    let mut right = BigInt::from(dec.mantissa());
+    if exponent >= 0 {
+        left <<= exponent as usize;
+    } else {
+        right <<= (-exponent) as usize;
+    }
+    left.cmp(&right)
 }

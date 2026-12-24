@@ -69,6 +69,14 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `crates/engine/shamir-engine-table/src/read/planning/read_temporal.rs`,
   `crates/storage/shamir-tx/src/gate/repo_tx_gate.rs`,
   `crates/storage/shamir-storage/src/core/error.rs`.
+- **A query outside a transaction may see a part of a commit.** It reads the newest
+  published values, and the rows of one commit are published one after another.
+  While a large commit is being published and a smaller one overtakes it, a query
+  can return some of its rows with new values and others with old ones. A commit
+  is never seen in part once its writer has been answered. Queries that must
+  agree with each other or with one moment belong into a `snapshot` transaction.
+  Sources: `crates/storage/shamir-tx/src/mvcc_store/write_receipt/cell_publish.rs`,
+  `crates/storage/shamir-tx/src/gate/repo_tx_gate/core.rs`.
 - **Snapshot/Serializable table reads trade shortcuts for correctness.**
   Latest-state counter, secondary-index, MIN/MAX and sorted-order shortcuts
   are bypassed inside these transactions: reads scan the pinned MVCC snapshot
@@ -222,7 +230,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   - **A race on a foreign key ends in a conflict, not in a dangling
     reference.** When another transaction writes into the child table while a
     parent row is deleted or its key is updated, one of the two is refused
-    with `tx_conflict`. A single operation is retried by the server a limited
+    with `tx_conflict`, whichever commits first. A single operation is retried by the server a limited
     number of times; in an explicit transaction the client repeats the whole
     transaction. This holds for `Snapshot` and `Serializable` alike.
 - **Renaming a table with a bound declarative schema is rejected.** The
@@ -350,11 +358,11 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   `crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs`.
 - **Search scores are not returned.** Rows come best match first, without the
   score.
-- **Some `fts` conditions compare words literally.** The index answers `fts` alone
-  and joined with other conditions by `and`. Under `or` and `not`, inside a
-  transaction, in the `where` of an update or delete, and beside a vector
-  condition the words are compared as written: no stemming, no ranking, so the
-  same words can match other rows than through the index.
+- **`fts` is ranked only where the index answers it** (alone, or joined with other
+  conditions by `and`). Elsewhere rows are read one by one and are not ranked;
+  their words are still compared as the field's `fts` index compares them.
+  Words are compared as written, without word endings, on a field with no `fts`
+  index and in the filter of a live subscription.
 - **One vector index per table.** DDL refuses to create a second vector
   index on a table that already has one, regardless of field or
   dimension — `staged_vectors` in `TxContext` keys by table token (not
