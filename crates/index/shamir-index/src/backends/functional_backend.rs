@@ -26,6 +26,7 @@
 use crate::backend::{IndexBackend, IndexError, IndexQuery, IndexResult};
 use crate::descriptor::IndexDescriptor;
 use crate::expr::{ExprError, IndexExpr};
+use crate::persistence::sweep_index2_postings_by_id;
 use crate::posting_layout::{build_posting_key, type_tag, PostingKeyRef};
 use crate::write_ops::IndexWriteOp;
 use async_trait::async_trait;
@@ -284,13 +285,7 @@ impl IndexBackend for FunctionalBackend {
     }
 
     async fn drop_all(&self) -> Result<(), IndexError> {
-        let entries = self
-            .scan_postings_by_prefix(&self.descriptor.id.to_le_bytes())
-            .await?;
-        for (key, _) in entries {
-            self.store.remove(key).await.map_err(IndexError::from)?;
-        }
-        Ok(())
+        Ok(sweep_index2_postings_by_id(self.descriptor.id, &self.store).await?)
     }
 
     fn update_scalar_resolver(&self, resolver: &shamir_funclib::scalar_resolver::ScalarResolver) {

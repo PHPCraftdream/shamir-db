@@ -615,19 +615,16 @@ async fn scrape_counts_the_transactions_of_the_repository_that_ran_them() {
     let (handle, port, _temp) = launch_on_free_port(&guard, "127.0.0.1", false).await;
     let server_addr = handle.first_tls_exporter_addr().expect("bound address");
 
-    let client = shamir_client::Client::connect(shamir_client::ConnectOptions {
-        addr: server_addr,
-        server_name: "localhost".to_string(),
-        username: "admin".to_string(),
-        password: Zeroizing::new(b"hunter2".to_vec()),
-        accept_new_host: true,
-        trusted_pin: None,
-        connect_timeout: None,
-        handshake_timeout: None,
-        request_timeout: None,
-    })
-    .await
-    .expect("admin connect");
+    let mut options = shamir_client::ConnectOptions::new(
+        server_addr,
+        "localhost".to_string(),
+        "admin".to_string(),
+        Zeroizing::new(b"hunter2".to_vec()),
+    );
+    options.accept_new_host = true;
+    let client = shamir_client::Client::connect(options)
+        .await
+        .expect("admin connect");
     let mut setup = shamir_query_builder::batch::Batch::new();
     setup
         .id(1)

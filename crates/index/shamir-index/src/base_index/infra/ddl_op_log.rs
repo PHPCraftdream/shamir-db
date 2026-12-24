@@ -253,12 +253,12 @@ impl From<&DdlOpState> for DiskDdlOpState {
         match value {
             DdlOpState::InProgress => Self::InProgress,
             DdlOpState::Succeeded { completed_at } => Self::Succeeded {
-                completed_at: completed_at.clone(),
+                completed_at: *completed_at,
             },
             DdlOpState::SucceededViaCrashRecovery {
                 completed_at_restart,
             } => Self::SucceededViaCrashRecovery {
-                completed_at_restart: completed_at_restart.clone(),
+                completed_at_restart: *completed_at_restart,
             },
             DdlOpState::Failed { fault } => Self::Failed {
                 fault: fault.clone(),

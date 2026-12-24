@@ -23,6 +23,7 @@ pub(crate) fn connect_key_local(
     let trusted_pin = copy_pin(&opts.trusted_pin)?;
     let credential = credential(seed, opts.public_key, opts.sign)?;
     let req_timeout = millis(opts.request_timeout_ms);
+    let authority = opts.authority.unwrap_or_else(|| opts.addr.clone());
     let core_opts = {
         let mut new_options = core::KeyLocalOptions::new(
             opts.addr,
@@ -30,7 +31,7 @@ pub(crate) fn connect_key_local(
             opts.kid,
             credential,
             trusted_pin,
-            opts.authority.unwrap_or_else(|| opts.addr.clone()),
+            authority,
         );
         new_options.connect_timeout = millis(opts.connect_timeout_ms);
         new_options.handshake_timeout = millis(opts.handshake_timeout_ms);

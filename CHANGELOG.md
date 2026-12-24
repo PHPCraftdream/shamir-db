@@ -17,6 +17,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 ## [Unreleased]
 
 ### Indexes and limits do the work they promise
+- Fixed: dropping or repairing an `fts` or a functional index could remove the
+  entries of a regular or a unique index of the same table.
 - Fixed: a `unique` schema rule read the whole table on every insert although
   its index had answered. A unique index on the field now serves the rule too,
   and is enough to add it (and a `foreign_key`).
