@@ -3119,21 +3119,28 @@ scrape_configs:
 | ShamirWalGrowth | `>10485760` байт/с и `>10000` версий lag | 10m | warning | Одновременно требует быстрого роста WAL и накопления backlog, снижая шум штатной записи. |
 | ShamirReplicaLagVersions | `>1000` версий | 5m | warning | Отделяет заметное отставание от кратковременной разницы потока. |
 | ShamirReplicaReceiptAge | `>300` секунд и lag `>0` | 5m | warning | Возраст receipt один не тревожит при healthy-idle; требуется и ненулевое отставание. |
-| ShamirQueryErrorGrowth | любое увеличение за 15m | 5m | warning | Любая новая ошибка заслуживает проверки, но окно и for отсекают единичные короткие колебания. |
+| ShamirQueryErrorGrowth | любое увеличение за 15m, кроме `tx_conflict`, `version_conflict` и `other` | 5m | warning | Обычные конфликты параллельных транзакций не ошибка сервера; остальное заслуживает проверки. |
 | ShamirGateBlockerStuck | возраст blocker `>300` секунд | 5m | warning | Долгоживущий blocker важен и без ожидающих ACK, поэтому сигнал независим от waiters. |
 | ShamirVisibilityBlocked | blocker `>300` секунд и waiters `>0` | 5m | warning | Подтверждает, что старый blocker уже удерживает клиентов. |
-| ShamirVisibilityPendingTimeout | любое увеличение timeout за 5m | 5m | warning | Timeout — редкий признак задержки gate, требующий проверки после устойчивого окна. |
-| ShamirVisibilityReopenRequired | любое увеличение reopen_required за 5m | 5m | critical | Reopen fencing указывает на неопределённый WAL outcome и требует немедленного внимания. |
-| ShamirVisibilityReadWaitTimeouts | любое увеличение за 5m | 5m | warning | Таймауты чтения видимости не ожидаются в штатном режиме. |
+| ShamirVisibilityPendingTimeout | любое увеличение timeout за 15m | 1m | warning | Одного timeout достаточно: окно держит его видимым. |
+| ShamirVisibilityReopenRequired | `shamir_gate_requires_reopen == 1` | 1m | critical | Состояние держится до повторного открытия репозитория, всё это время записи отклоняются. |
+| ShamirVisibilityReadWaitTimeouts | любое увеличение за 15m | 1m | warning | Таймауты чтения видимости не ожидаются в штатном режиме. |
 | ShamirVisibilityReconciliationLoop | `>5` pending_timeout за 15m | 10m | warning | Порог отделяет повторяющиеся ошибки reconciliation от одиночного сбоя. |
 | ShamirAuthenticationAnomaly | `>1` отказа/с за 5m | 5m | warning | Выявляет устойчивый поток ошибок, не единичную ошибку пользователя. |
-| ShamirReplicationIdentityMismatch | любое увеличение за 15m | 1m | critical | Любое несовпадение identity нарушает fencing и требует проверки до продолжения. |
+| ShamirReplicationIdentityMismatch | счётчик `>0` с запуска сервера | 1m | critical | После первого несовпадения подписка останавливается, второго прироста не будет. |
 | ShamirArgon2Refusals | rate `>0`/с | 5m | warning | Устойчивые отказы admission заметны без тревоги на краткий отказ. |
 | ShamirConnectionSaturation | любое увеличение за 5m | 2m | warning | Фактический отказ подключения подтверждает насыщение лимита; короткий for помогает быстро реагировать. |
-| ShamirPostAuthRateLimit | любое увеличение за 5m | 5m | warning | Показывает устойчивое ограничение сессий, а не единичную попытку. |
+| ShamirPostAuthRateLimit | любое увеличение за 15m | 1m | warning | Клиент получил отказ; окно держит событие видимым. |
 | ShamirResponseBudgetWaiters | waiters `>0` | 5m | warning | Ожидание должно быть устойчивым, чтобы исключить краткий contention. |
 | ShamirResponseBudgetNearCap | used/cap `>90%` | 5m | warning | Запас менее 10% — ранний сигнал давления до явного ожидания. |
 | ShamirActiveRequestsGrowth | `>100` запросов и рост `>0.1`/с | 10m | warning | Сочетает существенный абсолютный уровень и длительный рост, исключая небольшой всплеск. |
+| ShamirDown | `up{job="shamir-db"} == 0` | 2m | critical | Сервер не отвечает. Имя job должно совпадать с вашей конфигурацией scrape. |
+| ShamirWalSyncErrors | любое увеличение за 15m | 1m | critical | Ошибка fsync журнала ставит под угрозу подтверждённые записи. |
+| ShamirJournalRetentionRefusals | любое увеличение за 15m | 1m | critical | Записи уже отклоняются. |
+| ShamirJournalCheckpointFailures | любое увеличение за 30m | 1m | warning | Сегменты журнала остаются на диске. |
+| ShamirDegradedIndexes | `>0` | 10m | warning | Запросы идут просмотром таблицы. |
+| ShamirReplicationStreamDown | состояние `backing_off` или `stopped` | 5m | warning | При обрыве связи отставание не растёт, поэтому виден только поток. |
+| ShamirReplicationResyncRequired | счётчик `>0` с запуска сервера | 1m | critical | Подписка в карантине до повторной загрузки. |
 
 Ни одно правило файла не читает timestamp-серию напрямую, а `BackupStale` в `shamir-backup.rules.yml` защищает нулевой случай.
 
