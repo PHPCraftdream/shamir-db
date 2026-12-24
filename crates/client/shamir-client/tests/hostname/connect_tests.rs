@@ -120,7 +120,9 @@ async fn rv_client_node_8fb7d9bf_connect_host_reaches_local_listener() {
         );
         new_options.accept_new_host = true;
         new_options.connect_timeout = Some(Duration::from_secs(2));
-        new_options.handshake_timeout = Some(Duration::from_secs(2));
+        // Covers all addresses: Windows needs about 2 s to report that `::1`
+        // refused, and only then is 127.0.0.1 dialled.
+        new_options.handshake_timeout = Some(Duration::from_secs(8));
         new_options
     };
     let raced = tokio::time::timeout(
