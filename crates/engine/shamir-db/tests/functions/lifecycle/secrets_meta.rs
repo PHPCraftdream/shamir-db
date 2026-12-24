@@ -16,7 +16,7 @@ use super::support::{echo_wasm, init_redb_retry};
 const ENV_READER_SRC: &str = r#"use shamir::prelude::*;
 #[shamir::function]
 pub async fn reader(ctx: Ctx, _batch: Batch, _params: Params) -> Result<Value> {
-    Ok(ctx.global_get("env.SHAMIR_S9_SECRET").unwrap_or(Value::Null))
+    Ok(ctx.global_get("env.SHAMIR_S9_SECRET")?.unwrap_or(Value::Null))
 }
 "#;
 
@@ -24,7 +24,7 @@ pub async fn reader(ctx: Ctx, _batch: Batch, _params: Params) -> Result<Value> {
 const NON_ENV_READER_SRC: &str = r#"use shamir::prelude::*;
 #[shamir::function]
 pub async fn non_env_reader(ctx: Ctx, _batch: Batch, _params: Params) -> Result<Value> {
-    Ok(ctx.global_get("my_cache_key").unwrap_or(Value::Null))
+    Ok(ctx.global_get("my_cache_key")?.unwrap_or(Value::Null))
 }
 "#;
 
@@ -136,8 +136,8 @@ async fn secret_grant_gates_env_read() {
 const ENV_WRITER_SRC: &str = r#"use shamir::prelude::*;
 #[shamir::function]
 pub async fn writer(ctx: Ctx, _batch: Batch, _params: Params) -> Result<Value> {
-    ctx.global_set("env.SHAMIR_S9_WRITE_SECRET", Value::Str("pwned".to_string()));
-    Ok(ctx.global_get("env.SHAMIR_S9_WRITE_SECRET").unwrap_or(Value::Null))
+    ctx.global_set("env.SHAMIR_S9_WRITE_SECRET", Value::Str("pwned".to_string()))?;
+    Ok(ctx.global_get("env.SHAMIR_S9_WRITE_SECRET")?.unwrap_or(Value::Null))
 }
 "#;
 
