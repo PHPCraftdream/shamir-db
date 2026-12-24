@@ -14,6 +14,7 @@ use super::budget::{
     enforce_page_budget, error_response, reserve_page_budget_upfront, wrap_engine_err,
     wrap_table_lookup_err,
 };
+use super::fetch::resumes_by_id;
 use super::keyset::{
     build_filter_context, order_by_column_contains_null, order_by_column_is_schema_typed_scalar,
     order_by_field_value, pagination_mode_for_query, probe_index_seek_eligible, row_record_id,
@@ -100,12 +101,6 @@ impl ShamirDbHandler {
         let Some(authorized_config) = repo.table_config(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
-        let dictionary = match crate::db_handler::cursor_support::validate_scope_fence(
-            &repo, &repo_name, &scopes,
-        ) {
-            Ok(incarnation) => incarnation,
-            Err(e) => return error_response(&e),
-        };
         let Some(authorized_registration) = repo.table_registration(&table_name) else {
             return error_response(&crate::db_handler::operator_state::table_unavailable_error());
         };
@@ -114,6 +109,14 @@ impl ShamirDbHandler {
         {
             return error_response(&e);
         }
+        // After the Read check: a fence error would tell a closed table from
+        // an absent one.
+        let dictionary = match crate::db_handler::cursor_support::validate_scope_fence(
+            &repo, &repo_name, &scopes,
+        ) {
+            Ok(incarnation) => incarnation,
+            Err(e) => return error_response(&e),
+        };
 
         // CR-A3: reject page_size == 0 and over-cap requests only after the
         // target table has passed the availability and Read-ACL gates.
@@ -229,7 +232,12 @@ impl ShamirDbHandler {
         // of paying the overlay-merge cost on every call. If it fails, reads
         // remain correct (via the overlay-aware path above) but keep paying
         // that cost for the cursor's lifetime instead — logged, not fatal.
-        if let Err(e) = repo.drainer().drain_all(repo.core()).await {
+        // Detached: a dropped connection must not stop a replay pass half way.
+        if let Err(e) = repo
+            .drainer()
+            .drain_all_detached(repo.core().clone(), None)
+            .await
+        {
             tracing::warn!(?e, db = db_name, repo = %repo_name, "create_cursor: drain_all failed");
         }
 
@@ -462,7 +470,9 @@ impl ShamirDbHandler {
         // `read_as_of_keyset_seek` always attaches a real id to every row
         // (unlike `Keyset` mode's generic AsOf full-scan projection, which
         // never does — see `tie_skip`'s doc comment).
-        let after_id = if has_more && mode == PaginationMode::IndexSeek {
+        // An unordered query resumes after the last row id of the page.
+        let resumes = mode == PaginationMode::Offset && resumes_by_id(&query);
+        let after_id = if has_more && (mode == PaginationMode::IndexSeek || resumes) {
             page.records.last().and_then(row_record_id)
         } else {
             None

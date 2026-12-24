@@ -207,6 +207,10 @@ pub(in crate::tx) async fn rederive_base_index_ops_post_stage(
         // 2c retain below — since they're planned against current live defs,
         // they pass the filter and survive).
         if !appended.is_empty() {
+            // Rows are re-planned in staging order, not in the order a unique
+            // value changed hands: every removal goes before every set, or the
+            // old owner's removal wipes the entry of the new one.
+            appended.sort_by_key(|(_, op)| !matches!(op, IndexWriteOp::RemovePosting { .. }));
             tx.index_write_set.extend(appended);
         }
 

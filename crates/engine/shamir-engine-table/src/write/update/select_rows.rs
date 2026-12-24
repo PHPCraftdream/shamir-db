@@ -4,7 +4,6 @@ use bytes::Bytes;
 use futures::StreamExt;
 use shamir_collections::TSet;
 use shamir_engine_query::query::filter::check_row_filter;
-use shamir_engine_query::query::filter::eval::compile_filter;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
 use shamir_engine_query::query::filter::Filter;
 use shamir_storage::error::{DbError, DbResult};
@@ -35,8 +34,7 @@ impl TableManager {
         if let Some(filter) = filter {
             check_row_filter(filter).map_err(DbError::Validation)?;
         }
-        let interner = self.interner().get().await?;
-        let callback = filter.map(|f| compile_filter(f, interner));
+        let callback = self.compile_row_filter_opt(filter).await?;
         let matches = |bytes: &Bytes| match &callback {
             None => true,
             Some(callback) => match RecordView::new(bytes) {
@@ -87,6 +85,12 @@ impl TableManager {
                 |_id, bytes| matches(bytes),
             ));
         }
-        Ok(rows)
+        // The command of a serializable transaction reads as a query does. A
+        // single operation has the check of its rows instead.
+        if !tx.implicit {
+            self.record_filter_reads(filter, ctx, tx);
+            self.record_row_reads(&rows, tx);
+        }
+        self.with_newest_rows(rows, matches, tx).await
     }
 }
