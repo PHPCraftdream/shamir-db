@@ -146,6 +146,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'docker inspect --format "{{json .State}}" shamir-smoke; docker logs shamir-smoke' ERR
           docker run -d --name shamir-smoke -v shamir-smoke-data:/var/lib/shamir-db -v "$(pwd)/smoke/server.ktav:/etc/shamir/server.ktav:ro" shamir-db:${{ env.PACKAGE_TAG }} >/dev/null
           ok=0
           for i in $(seq 1 30); do
@@ -153,6 +154,7 @@ jobs:
             sleep 1
           done
           test "$ok" = 1
+          # `/healthz` answers during the start: the stop must be kept until its end.
           docker stop -t 30 shamir-smoke >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' shamir-smoke)" = 0
 

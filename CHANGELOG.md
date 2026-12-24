@@ -16,6 +16,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Stop during the start
+- Fixed: a stop (`docker stop`, SIGTERM) that came while the server was starting
+  was lost in a container, and the server ran until it was killed. The stop is
+  kept: the server finishes its start and then shuts down in order. Outside a
+  container, too, where such a stop ended the process in the middle of the start.
+
 ### TypeScript client types
 - Fixed: `DdlOpState` and `DdlOpKind` declared `{ kind: 'succeeded', ... }`,
   while the client returns `{ succeeded: { completed_at } }` and a plain string
