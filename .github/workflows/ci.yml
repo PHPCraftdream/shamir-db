@@ -366,6 +366,17 @@ jobs:
           cargo check -p shamir-sdk --features query-builder --target wasm32-unknown-unknown --locked
           cargo clippy -p shamir-sdk --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p shamir-sdk --features query-builder --target wasm32-unknown-unknown --locked -- -D warnings
+      # The guest dictionary and the import seam exist with this feature only;
+      # the lib test job builds the default features.
+      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b  # v2.89.0
+        with:
+          tool: nextest@0.9.137
+      - name: SDK tests with the query builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy -p shamir-sdk --features query-builder --all-targets --locked -- -D warnings
+          ./scripts/test.sh -p shamir-sdk --features query-builder --locked --no-tests=fail
 
   # CI-03b: rustdoc gate. Docs are code: a broken intra-doc link or an
   # accidentally-private documented item fails CI like any other compile
@@ -826,6 +837,12 @@ jobs:
           printenv RUSTC_WRAPPER SCCACHE_GHA_ENABLED || true
           command -v sccache || true
           sccache --show-stats || true
+      # Tests that live in the server binary (reading passwords, the shell) belong
+      # neither to the lib archive nor to `kind(test)`.
+      - name: tests of the server binary
+        if: runner.os == 'Linux' && contains(needs.affected.outputs.integration_args, 'shamir-server')
+        shell: bash
+        run: ./scripts/test.sh --full --locked -p shamir-server --bins --no-tests=fail
       # Timing artifacts (CI-TIMINGS): machine-readable build and test
       # timings, 14-day retention. `if: always()` keeps them on failing
       # runs, where they matter most; a failed upload must never fail the
