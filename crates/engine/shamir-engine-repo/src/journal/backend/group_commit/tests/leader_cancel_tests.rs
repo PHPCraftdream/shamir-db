@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::group_commit::GroupCommit;
@@ -27,7 +28,8 @@ use crate::group_commit::GroupCommit;
 async fn leader_cancellation_does_not_strand_subsequent_calls() {
     let gc = Arc::new(GroupCommit::new());
     let flush_started = Arc::new(tokio::sync::Notify::new());
-    let flush_finish = Arc::new(tokio::sync::Notify::new());
+    // Closed once: a follow-up round runs the same closure and must not block.
+    let flush_finish = Arc::new(Semaphore::new(0));
     let flush_count = Arc::new(AtomicUsize::new(0));
 
     // Spawn the leader call in its own task so we can abort it (cancel the
@@ -53,7 +55,8 @@ async fn leader_cancellation_does_not_strand_subsequent_calls() {
                 // detached leader (post-fix) then finishes and releases
                 // leadership; the pre-fix inline leader is dropped here,
                 // stranding leader_busy.
-                ff.notified().await;
+                // Never granted: returns once the semaphore is closed.
+                let _ = ff.acquire().await;
                 Ok(())
             }
         })
@@ -67,7 +70,7 @@ async fn leader_cancellation_does_not_strand_subsequent_calls() {
     leader_handle.abort();
     // Reap the aborted task.
     let _ = js.join_next().await;
-    flush_finish.notify_one();
+    flush_finish.close();
 
     // A subsequent caller (simulating a new synced_flush arriving after the
     // cancellation) MUST complete within a bounded time. Before the fix this
