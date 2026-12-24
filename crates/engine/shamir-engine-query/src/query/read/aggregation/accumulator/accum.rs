@@ -385,6 +385,16 @@ impl AggAccum {
         }
     }
 
+    /// Bytes of the value a MIN/MAX keeps; zero for the numeric states.
+    pub(in crate::query::read) fn kept_bytes(&self) -> u64 {
+        match &self.state {
+            AggState::Min { current } | AggState::Max { current } => {
+                current.as_ref().map_or(0, OwnedExtreme::bytes)
+            }
+            AggState::Count { .. } | AggState::Sum { .. } | AggState::Avg { .. } => 0,
+        }
+    }
+
     pub(in crate::query::read) fn finish(self, interner: &Interner) -> QueryValue {
         match self.state {
             AggState::Count { count } => QueryValue::Int(count as i64),

@@ -1,6 +1,8 @@
 //! The changefeed journal is cut by age and size, and a cut read says so.
 
 use std::sync::Arc;
+#[cfg(feature = "fjall")]
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use shamir_storage::storage_in_memory::InMemoryRepo;
@@ -8,7 +10,9 @@ use shamir_tx::changefeed::version_key;
 use shamir_tx::IsolationLevel;
 use shamir_types::types::value::InnerValue;
 
-use crate::repo::{BoxRepo, DurabilityPolicy, RepoInstance, SeedHold};
+#[cfg(feature = "fjall")]
+use crate::repo::BoxRepoFactory;
+use crate::repo::{BoxRepo, DurabilityPolicy, RepoInstance, SeedFollower, SeedHold};
 use crate::table::TableConfig;
 use crate::tx::drain::sweep::journal_retention::JournalRetention;
 
@@ -162,4 +166,58 @@ async fn a_live_replica_stops_the_age_limit() {
     run(&repo, now_ns() + 8 * DAY_NS).await;
     assert_eq!(stored(&repo).await, rows[1..].to_vec());
     assert_eq!(read(&repo, rows[1].0).await.1, None);
+}
+
+#[cfg(feature = "fjall")]
+#[tokio::test]
+async fn a_reopened_repository_cuts_its_journal_without_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let open = |policy| {
+        RepoInstance::from_factory_with_durability(
+            "journal".into(),
+            BoxRepoFactory::fjall_raw(path.clone()),
+            vec![TableConfig::new("t")],
+            policy,
+        )
+    };
+    let repo = open(DurabilityPolicy::default()).await.unwrap();
+    write(&repo, 3).await;
+    assert_eq!(read(&repo, 1).await.0.len(), 3);
+    repo.stop_journal_writer_for_test().await.unwrap();
+    repo.close_for_reopen().await;
+
+    // One byte: the size limit cuts everything, with no age grace.
+    let policy = DurabilityPolicy::default().with_changelog_retention(7 * 24 * 60 * 60, 1);
+    let repo = open(policy).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while repo.journal_cut_horizon().await.unwrap() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the journal of an idle reopened repository is cut");
+}
+
+/// The pull itself is what holds the journal for a replica.
+#[tokio::test]
+async fn a_replica_that_pulls_holds_the_journal() {
+    let repo = repo_with_events(&backing(), 4).await;
+    let rows = stored(&repo).await;
+    let follower = SeedFollower {
+        user_id: [1; 16],
+        user: "replicator".to_owned(),
+        follower_id: "ab".to_owned(),
+        node_id: String::new(),
+    };
+    repo.track_journal_hold(&follower, None, rows[1].0)
+        .await
+        .unwrap();
+
+    run(&repo, now_ns() + 8 * DAY_NS).await;
+    let kept = stored(&repo).await;
+    assert!(
+        kept.ends_with(&rows[1..]),
+        "rows from the pulled version on must stay: {kept:?}"
+    );
 }

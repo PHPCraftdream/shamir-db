@@ -54,6 +54,9 @@ fn computes(kind: &IndexKind, expr_op: &str, path: &[u64]) -> bool {
 /// text, and a record stores it as a number. Parsed as the row-by-row
 /// comparison parses it.
 fn large_integer(literal: &str) -> Option<InnerValue> {
+    if literal.contains('_') {
+        return None;
+    }
     let number = InnerValue::Big(literal.parse().ok()?);
     matches!(&number, InnerValue::Big(n) if i64::try_from(n).is_err()).then_some(number)
 }

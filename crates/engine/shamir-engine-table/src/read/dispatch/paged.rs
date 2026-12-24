@@ -174,6 +174,7 @@ impl TableManager {
             if let Some(meter) = ctx.row_byte_meter {
                 meter.viewed(batch.len() as u64);
             }
+            tokio::task::yield_now().await;
 
             for (id, cow) in &batch {
                 // Inline helper: filter + project via the correct RecordRef impl.
@@ -394,6 +395,7 @@ impl TableManager {
             if let Some(meter) = ctx.row_byte_meter {
                 meter.viewed(batch.len() as u64);
             }
+            tokio::task::yield_now().await;
 
             for (id, cow) in &batch {
                 // ── Numeric (field-id / slot-keyed) path (S-read) ─────────

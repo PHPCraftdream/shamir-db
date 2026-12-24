@@ -18,6 +18,7 @@ use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Convert a [`ValidatorFailure`] into a [`DbError`](shamir_storage::error::DbError).
@@ -592,4 +593,40 @@ pub(super) fn dval_scalar_to_inner(
         DV::Binary(v) => InnerValue::Bin(v.clone()),
         _ => return Err("key fields must be literal scalars".to_string()),
     })
+}
+
+/// `value` as a read of its stored bytes gives it. A decimal, a big integer
+/// that fits no `u64` above `i64::MAX` and a set are not read back as written,
+/// and index keys must not depend on which of the two they were built from.
+pub(crate) fn stored_form(value: &InnerValue) -> DbResult<Cow<'_, InnerValue>> {
+    if !changes_in_storage(value) {
+        return Ok(Cow::Borrowed(value));
+    }
+    let bytes = value
+        .to_bytes()
+        .map_err(|e| DbError::Codec(e.to_string()))?;
+    InnerValue::from_bytes(bytes)
+        .map(Cow::Owned)
+        .map_err(|e| DbError::Codec(e.to_string()))
+}
+
+fn changes_in_storage(value: &InnerValue) -> bool {
+    match value {
+        InnerValue::Dec(_) | InnerValue::Big(_) | InnerValue::Set(_) => true,
+        InnerValue::List(items) => items.iter().any(changes_in_storage),
+        InnerValue::Map(entries) => entries.values().any(changes_in_storage),
+        _ => false,
+    }
+}
+
+/// [`stored_form`] of a batch.
+pub(crate) fn stored_forms(values: &[InnerValue]) -> DbResult<Cow<'_, [InnerValue]>> {
+    if !values.iter().any(changes_in_storage) {
+        return Ok(Cow::Borrowed(values));
+    }
+    values
+        .iter()
+        .map(|value| stored_form(value).map(Cow::into_owned))
+        .collect::<DbResult<Vec<_>>>()
+        .map(Cow::Owned)
 }

@@ -16,6 +16,30 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Corrupt rows, the journal of an idle repository and byte accounting
+- Fixed: a row that could not be decoded took a place on a page of a snapshot or
+  index read. The page came back short, and a cursor could end early with rows
+  left. Such a row is now dropped before the page is cut and is still reported
+  in `corrupt_records`.
+- Fixed: a repository that received no write after a restart never cut its
+  changefeed journal to the retention limits.
+- Fixed: the response byte budget did not count the rows an `AS OF` read with
+  `order by` and `limit` holds, or the value `min`, `max`, `first` and `last`
+  keep for a group.
+- Fixed: a long read, sort, grouping or history purge kept its runtime worker
+  until it finished. It now yields between batches, and a large sort runs on
+  the blocking pool.
+- Fixed: the keyset fallback of an `AS OF` read did not charge the rows it
+  holds, and a history read with `where` dropped a corrupt row in silence.
+- Breaking: text with `_` (`"1_000"`) is no longer read as a number when
+  compared, looked up or cast.
+- Fixed: `DISTINCT` compared two sets by the order of their members. A set is
+  now compared by members and is no longer equal to a list.
+- Fixed: a decimal written through the embedding API was indexed differently
+  from the stored row, which left stale index entries behind.
+- Fixed: a transaction that moved a unique value from one row to another could
+  lose the entry when an index was created before its commit.
+
 ### Commits, the response byte budget and idle repositories
 - Fixed: every commit stored two recovery markers under one lock of its
   repository before it answered. They are now stored once per background pass.

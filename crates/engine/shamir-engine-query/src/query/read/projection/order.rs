@@ -11,6 +11,7 @@ use crate::query::read::{
     exec, NullsOrder, OrderBy, OrderByItem, OrderDirection, ReadQuery, Select,
 };
 use shamir_query_types::read::{FieldTarget, IdPath, SelectItem};
+use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::{cmp_big_f64, RecordRef, RecordView};
 use shamir_types::types::common::TMap;
@@ -219,7 +220,30 @@ fn qv_sort_permutation(
     stored: Option<&[StoredKeys]>,
     ids: Option<&[RecordId]>,
 ) -> Option<Vec<usize>> {
-    if order_by.items.is_empty() || records.len() <= 1 {
+    let items = sort_items(records.len(), order_by, slot_keys, ids.is_some())?;
+
+    // Phase 1: pre-resolve canonical sort keys per record.
+    let keys: Vec<QvPreResolvedKeys> = records
+        .iter()
+        .enumerate()
+        .map(|(at, r)| {
+            let row = stored.and_then(|stored| stored.get(at));
+            resolve_qv_order_keys(r, items, interner, overlay, slot_keys, row)
+        })
+        .collect();
+
+    // Phase 2: sort index array by pre-resolved keys.
+    Some(sorted_index(&keys, ids, items))
+}
+
+/// The items that decide the order, or `None` when there is nothing to sort.
+fn sort_items<'o>(
+    rows: usize,
+    order_by: &'o OrderBy,
+    slot_keys: &TMap<u64, String>,
+    by_ids: bool,
+) -> Option<&'o [OrderByItem]> {
+    if order_by.items.is_empty() || rows <= 1 {
         return None;
     }
 
@@ -243,23 +267,18 @@ fn qv_sort_permutation(
         }
     }
 
-    let items = match ids {
-        Some(_) => deciding_items(&order_by.items),
-        None => &order_by.items[..],
-    };
+    Some(match by_ids {
+        true => deciding_items(&order_by.items),
+        false => &order_by.items[..],
+    })
+}
 
-    // Phase 1: pre-resolve canonical sort keys per record.
-    let keys: Vec<QvPreResolvedKeys> = records
-        .iter()
-        .enumerate()
-        .map(|(at, r)| {
-            let row = stored.and_then(|stored| stored.get(at));
-            resolve_qv_order_keys(r, items, interner, overlay, slot_keys, row)
-        })
-        .collect();
-
-    // Phase 2: sort index array by pre-resolved keys.
-    let mut idx: Vec<usize> = (0..records.len()).collect();
+fn sorted_index(
+    keys: &[QvPreResolvedKeys],
+    ids: Option<&[RecordId]>,
+    items: &[OrderByItem],
+) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..keys.len()).collect();
     idx.sort_by(|&a, &b| {
         compare_qv_preresolved(&keys[a], &keys[b], items).then_with(|| {
             ids.map_or(std::cmp::Ordering::Equal, |ids| {
@@ -267,7 +286,59 @@ fn qv_sort_permutation(
             })
         })
     });
-    Some(idx)
+    idx
+}
+
+/// Rows resolved or sorted before the runtime worker is given back.
+const YIELD_ROWS: usize = 4096;
+
+/// The sort of [`apply_order_by_qv_stored`] and
+/// [`apply_order_by_qv_with_overlay`] for a read: above [`YIELD_ROWS`] the
+/// keys are resolved in chunks with a yield between them, and the sort itself
+/// runs on the blocking pool.
+pub async fn apply_order_by_qv_yielding(
+    records: &mut Vec<QueryValue>,
+    ids: Option<&mut Vec<RecordId>>,
+    stored: Option<&[StoredKeys]>,
+    order_by: &OrderBy,
+    interner: &Interner,
+    overlay: Option<&shamir_collections::TFxMap<u64, String>>,
+    slot_keys: &TMap<u64, String>,
+) -> DbResult<()> {
+    let row_ids = ids.as_ref().map(|ids| ids.as_slice());
+    let idx = if records.len() <= YIELD_ROWS {
+        qv_sort_permutation(
+            records, order_by, interner, overlay, slot_keys, stored, row_ids,
+        )
+    } else if let Some(items) = sort_items(records.len(), order_by, slot_keys, row_ids.is_some()) {
+        let mut keys: Vec<QvPreResolvedKeys> = Vec::with_capacity(records.len());
+        for chunk in records.chunks(YIELD_ROWS) {
+            for record in chunk {
+                let row = stored.and_then(|stored| stored.get(keys.len()));
+                keys.push(resolve_qv_order_keys(
+                    record, items, interner, overlay, slot_keys, row,
+                ));
+            }
+            tokio::task::yield_now().await;
+        }
+        let items = items.to_vec();
+        let row_ids = row_ids.map(<[RecordId]>::to_vec);
+        let sort = move || sorted_index(&keys, row_ids.as_deref(), &items);
+        Some(
+            tokio::task::spawn_blocking(sort)
+                .await
+                .map_err(|error| DbError::Internal(format!("sort task failed: {error}")))?,
+        )
+    } else {
+        None
+    };
+    if let Some(idx) = idx {
+        apply_permutation(records, &idx);
+        if let Some(ids) = ids {
+            apply_permutation(ids, &idx);
+        }
+    }
+    Ok(())
 }
 
 /// Apply an index permutation in place (Phase 3) — reorders `v` so that the

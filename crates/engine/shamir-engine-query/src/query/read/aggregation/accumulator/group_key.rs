@@ -188,15 +188,10 @@ fn query_value_canonical_str(qv: &QueryValue) -> String {
             out
         }
         QueryValue::Set(s) => {
-            let mut out = String::from("[");
-            for (i, item) in s.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&query_value_canonical_str(item));
-            }
-            out.push(']');
-            out
+            // Marked, and sorted: order is not part of a set.
+            let mut members: Vec<String> = s.iter().map(query_value_canonical_str).collect();
+            members.sort_unstable();
+            format!("s[{}]", members.join(","))
         }
         QueryValue::Map(m) => {
             let mut out = String::from("{");

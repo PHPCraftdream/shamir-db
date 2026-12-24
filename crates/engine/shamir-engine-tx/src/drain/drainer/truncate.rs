@@ -439,6 +439,11 @@ impl Drainer {
                 if live.upgrade().is_none() {
                     break;
                 }
+                // Disabled after the open had already started this task.
+                #[cfg(any(test, feature = "test-util"))]
+                if repo.background_drainer_disabled.load(Ordering::Acquire) {
+                    continue;
+                }
                 if let Some(this) = drainer.upgrade() {
                     this.background_passes.fetch_add(1, Ordering::Relaxed);
                     let mut journal_pending = false;
@@ -463,8 +468,13 @@ impl Drainer {
                     // Taken: a drain or an online backup is under way.
                     if let Ok(_pass) = this.replaying.try_lock() {
                         sweep.run_slice(&repo).await;
-                        // A repository without a feed has not written yet.
-                        if repo.durability_handle().changefeed.get().is_some() {
+                        // Without a feed or a commit there is no journal.
+                        let written = repo.durability_handle().changefeed.get().is_some()
+                            || repo
+                                .tx_gate()
+                                .await
+                                .is_ok_and(|gate| gate.last_committed() > 0);
+                        if written {
                             let now_ns = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
                                 .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));

@@ -3,7 +3,10 @@
 use bytes::Bytes;
 use shamir_engine_query::query::read::{exec, ReadQuery};
 use shamir_storage::error::DbResult;
+use shamir_tunables::store_defaults::FULL_SCAN_BATCH;
+use shamir_types::record_view::RecordView;
 use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::InnerValue;
 
 use crate::table_manager::TableManager;
 
@@ -28,6 +31,12 @@ pub(crate) fn page_bound(query: &ReadQuery) -> Option<usize> {
     usize::try_from(bound).ok()
 }
 
+/// Whether stored bytes decode. A row that does not takes no place on a page:
+/// drop and report it before anything is counted or sliced.
+pub(crate) fn readable_row(bytes: &[u8]) -> bool {
+    RecordView::new(bytes).is_ok() || InnerValue::from_bytes(bytes).is_ok()
+}
+
 impl TableManager {
     /// Read the rows `ids` name, in order, and hand each to `visit`, which
     /// answers how many it has kept. Stops at `enough` kept rows. Returns the
@@ -42,10 +51,13 @@ impl TableManager {
         let mut kept = 0;
         let mut rest = ids;
         while !rest.is_empty() && enough.is_none_or(|enough| kept < enough) {
-            let size = enough.map_or(rest.len(), |enough| (enough - kept).max(MIN_CHUNK));
+            let size = enough
+                .map_or(rest.len(), |enough| (enough - kept).max(MIN_CHUNK))
+                .min(FULL_SCAN_BATCH);
             let (chunk, tail) = rest.split_at(size.min(rest.len()));
             rest = tail;
             let rows = self.get_many_bytes(chunk).await?;
+            tokio::task::yield_now().await;
             for (&id, row) in chunk.iter().zip(rows) {
                 if enough.is_some_and(|enough| kept >= enough) {
                     break;

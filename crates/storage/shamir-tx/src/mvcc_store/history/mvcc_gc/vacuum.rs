@@ -557,6 +557,8 @@ impl MvccStore {
         // key has another entry.
         let mut anchors: TFxMap<Vec<u8>, (u64, bool)> = TFxMap::default();
         while let Some(batch) = stream.next().await {
+            // A long purge and a long read share the workers.
+            tokio::task::yield_now().await;
             for (phys_key, _value) in batch? {
                 if let Some((orig, version)) = decode_version_key(&phys_key) {
                     anchors
@@ -578,6 +580,7 @@ impl MvccStore {
         let stream = self.history.iter_stream(MAINT_SCAN_BATCH);
         futures::pin_mut!(stream);
         while let Some(batch) = stream.next().await {
+            tokio::task::yield_now().await;
             for (phys_key, value) in batch? {
                 let Some((orig, version)) = decode_version_key(&phys_key) else {
                     continue;

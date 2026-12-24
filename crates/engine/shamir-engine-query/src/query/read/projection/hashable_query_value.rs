@@ -16,7 +16,7 @@
 //! | `Str(s)` | String |
 //! | `Bin(b)` | Bytes (never equal to a list of numbers) |
 //! | `List(l)` | Array([...]) recursively |
-//! | `Set(s)` | Array([...]) in iteration order |
+//! | `Set(s)` | its members, order ignored; never equal to a list |
 //! | `Map(m)` | Object({...}), key order ignored |
 //!
 //! `Int` ↔ `Big`/`Dec` equality is EXACT — never through `f64`, so distinct
@@ -26,9 +26,12 @@
 //! a non-integral `F64` never deduplicates against a `Dec`/`Big`, even
 //! where the filter's ordering-based `Eq` happens to match.
 
+use shamir_collections::THasher;
+use shamir_types::types::common::TSet;
 use shamir_types::types::numeric_key::decimal_exact_parts;
 use shamir_types::types::numeric_key::NumericKey;
 use shamir_types::types::value::QueryValue;
+use std::hash::{BuildHasher, Hasher};
 
 /// Wrapper that gives `QueryValue` a `Hash + Eq` implementation whose
 /// equivalence classes follow the exact canonical contract above.
@@ -58,6 +61,7 @@ const TAG_OBJECT: u8 = 5;
 const TAG_BIG: u8 = 6;
 const TAG_DEC: u8 = 7;
 const TAG_BYTES: u8 = 8;
+const TAG_SET: u8 = 9;
 
 // Number sub-tags
 const NUM_I64: u8 = 0;
@@ -176,12 +180,12 @@ pub(in crate::query::read) fn hash_qv<H: std::hash::Hasher>(qv: &QueryValue, h: 
             }
         }
 
-        // Set(s) → canonical Array([...]) in TSet iteration order
+        // Set(s) → the member hashes, sorted: order is not part of a set.
         QueryValue::Set(s) => {
-            h.write_u8(TAG_ARRAY);
+            h.write_u8(TAG_SET);
             h.write_u64(s.len() as u64);
-            for item in s {
-                hash_qv(item, h);
+            for (hash, _) in hashed_members(s) {
+                h.write_u64(hash);
             }
         }
 
@@ -233,16 +237,10 @@ fn canonical_eq(a: &QueryValue, b: &QueryValue) -> bool {
 
         (QueryValue::Bin(x), QueryValue::Bin(y)) => x == y,
 
-        // List/Set (and List↔Set) all map to canonical Array.
         (QueryValue::List(x), QueryValue::List(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| canonical_eq(a, b))
         }
-        (QueryValue::Set(x), QueryValue::Set(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| canonical_eq(a, b))
-        }
-        (QueryValue::List(x), QueryValue::Set(y)) | (QueryValue::Set(y), QueryValue::List(x)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| canonical_eq(a, b))
-        }
+        (QueryValue::Set(x), QueryValue::Set(y)) => same_members(x, y),
 
         (QueryValue::Map(x), QueryValue::Map(y)) => {
             x.len() == y.len()
@@ -254,4 +252,37 @@ fn canonical_eq(a: &QueryValue, b: &QueryValue) -> bool {
         // different canonical forms → not equal.
         _ => false,
     }
+}
+
+/// The members of a set with their hashes, in hash order.
+fn hashed_members(set: &TSet<QueryValue>) -> Vec<(u64, &QueryValue)> {
+    let mut members: Vec<_> = set
+        .iter()
+        .map(|member| {
+            let mut hasher = THasher::default().build_hasher();
+            hash_qv(member, &mut hasher);
+            (hasher.finish(), member)
+        })
+        .collect();
+    members.sort_unstable_by_key(|(hash, _)| *hash);
+    members
+}
+
+/// Every member of `a` pairs with its own equal member of `b`.
+fn same_members(a: &TSet<QueryValue>, b: &TSet<QueryValue>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let b = hashed_members(b);
+    let mut taken = vec![false; b.len()];
+    hashed_members(a).into_iter().all(|(hash, member)| {
+        let from = b.partition_point(|(other, _)| *other < hash);
+        let found = (from..b.len())
+            .take_while(|&at| b[at].0 == hash)
+            .find(|&at| !taken[at] && canonical_eq(member, b[at].1));
+        found.is_some_and(|at| {
+            taken[at] = true;
+            true
+        })
+    })
 }
