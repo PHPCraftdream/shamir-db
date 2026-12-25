@@ -94,6 +94,9 @@ pub enum MetaKey {
     /// Highest version whose rows are in history and in every index; an open
     /// repairs only the WAL frames above it.
     IndexRepairedThrough,
+
+    /// Per table (info store): indexes that lack rows and must be rebuilt.
+    IndexNeedsRefresh,
 }
 
 impl MetaKey {
@@ -125,6 +128,7 @@ impl MetaKey {
             MetaKey::ReplicationTrust => "_t.rtr",
             MetaKey::IndexUndoFloor => "_t.iuf",
             MetaKey::IndexRepairedThrough => "_t.irt",
+            MetaKey::IndexNeedsRefresh => "_t.inr",
         }
     }
 

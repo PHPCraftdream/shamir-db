@@ -23,6 +23,7 @@ const ALL: &[MetaKey] = &[
     MetaKey::ReplicationTrust,
     MetaKey::IndexUndoFloor,
     MetaKey::IndexRepairedThrough,
+    MetaKey::IndexNeedsRefresh,
 ];
 
 #[test]

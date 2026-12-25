@@ -7,6 +7,9 @@ use crate::table_manager::TableManager;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::StreamExt;
+use shamir_engine_repo::meta::recovery_marker::{
+    load_refresh_mark, save_refresh_mark, RefreshMark,
+};
 use shamir_engine_repo::RepoWritePermit;
 use shamir_index::kind::IndexKind;
 use shamir_index::state::IndexState;
@@ -84,6 +87,42 @@ impl TableManager {
         }
     }
 
+    /// Change the stored [`RefreshMark`] of this table.
+    pub(crate) async fn mark_needs_refresh(
+        &self,
+        change: impl FnOnce(&mut RefreshMark),
+    ) -> DbResult<()> {
+        let mut mark = load_refresh_mark(&self.info_store).await?;
+        let before = mark.clone();
+        change(&mut mark);
+        if mark != before {
+            save_refresh_mark(&self.info_store, &mark).await?;
+        }
+        Ok(())
+    }
+
+    /// Call once the repair after replay is durable.
+    pub async fn clear_refresh_mark(&self) -> DbResult<()> {
+        self.mark_needs_refresh(|mark| {
+            mark.base = false;
+            mark.index2.clear();
+        })
+        .await
+    }
+
+    /// Remove the snapshot and delta log of a vector backend, so that its
+    /// restore builds it from the rows.
+    pub(crate) async fn discard_vector_snapshot(&self, id: u32) -> DbResult<()> {
+        let prefix = format!("__vec_snap__{id}.");
+        let mut stream = self.info_store.scan_prefix_stream(prefix.into(), 1024);
+        while let Some(batch) = stream.next().await {
+            for (key, _) in batch? {
+                self.info_store.remove(key).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Base family half of the same: an open that built regular or unique
     /// indexes from the rows (RENAME recovery, identity migration) builds
     /// them again, now that the replayed rows are there.
@@ -91,8 +130,7 @@ impl TableManager {
         &self,
         permit: &RepoWritePermit,
     ) -> DbResult<()> {
-        if self.identity_migrated_this_open() || self.hash_renamed_this_open.load(Ordering::Acquire)
-        {
+        if self.identity_migrated_this_open() || self.base_needs_refresh.load(Ordering::Acquire) {
             self.rerun_identity_migration_admitted(permit).await?;
         }
         Ok(())

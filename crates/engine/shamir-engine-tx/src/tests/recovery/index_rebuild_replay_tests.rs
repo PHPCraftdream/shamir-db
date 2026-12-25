@@ -68,16 +68,46 @@ async fn restart_with_wal_ops(
     ops: Vec<WalOpV2>,
     version: u64,
 ) -> TableManager {
-    old.repo_interner().await.unwrap().persist().await.unwrap();
-    old.flush_buffers().await.unwrap();
-    drop(old);
+    settle(old).await;
+    let repo = open_with_entry(store, ops, version).await;
+    assert_eq!(recover_at_open(&repo).await, 1);
+    repo.get_table("t").await.unwrap()
+}
 
+async fn settle(repo: RepoInstance) {
+    repo.repo_interner().await.unwrap().persist().await.unwrap();
+    repo.flush_buffers().await.unwrap();
+}
+
+/// A restarted instance whose WAL holds one committed transaction.
+async fn open_with_entry(
+    store: &Arc<InMemoryRepo>,
+    ops: Vec<WalOpV2>,
+    version: u64,
+) -> RepoInstance {
     let repo = open(store);
     let wal = repo.repo_wal().await.unwrap();
     let entry = WalEntryV2::new(wal.fresh_txn_id(), 0, ops).with_commit_version(version);
     wal.begin_grouped(&entry, WalDurability::Buffered)
         .await
         .unwrap();
+    repo
+}
+
+/// The process dies after the replay opened the table (its indexes built and
+/// stored) and before the repair; then the next open. The live
+/// `recover_v2_inflight` is exactly the part before the repair.
+async fn restart_stopped_before_repair(
+    store: &Arc<InMemoryRepo>,
+    old: RepoInstance,
+    body: InnerValue,
+    version: u64,
+) -> TableManager {
+    settle(old).await;
+    let stopped = open_with_entry(store, vec![put(WAL_ROW, &body)], version).await;
+    assert_eq!(stopped.recover_v2_inflight().await.unwrap(), 1);
+    settle(stopped).await;
+    let repo = open_with_entry(store, vec![put(WAL_ROW, &body)], version).await;
     assert_eq!(recover_at_open(&repo).await, 1);
     repo.get_table("t").await.unwrap()
 }
@@ -224,6 +254,34 @@ async fn hash_rename_finished_by_the_open_holds_the_wal_row() {
     assert!(holds_wal_row(&table, "new").await);
 }
 
+/// Red before: the tombstone was gone, and nothing else said the index lacked
+/// the row.
+#[tokio::test]
+async fn stop_before_repair_keeps_the_hash_rename_due() {
+    let store = Arc::new(InMemoryRepo::new());
+    let (repo, table, version) = seeded(&store).await;
+    let old_id = key_id(&table, "old").await;
+    table
+        .index_manager_ref()
+        .add_to_renaming(
+            false,
+            old_id,
+            HashRenameTombstone {
+                old_name: "old".into(),
+                new_name: "new".into(),
+                paths: vec!["email".into()],
+                op_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    let body = row(&table, "beta").await;
+    drop(table);
+
+    let table = restart_stopped_before_repair(&store, repo, body, version + 1).await;
+    assert!(holds_wal_row(&table, "new").await);
+}
+
 /// Red before: the identity migration of the open built the index without the
 /// row, and a frame with no index op did not start it again.
 #[tokio::test]
@@ -235,6 +293,19 @@ async fn identity_migration_of_the_open_holds_the_wal_row() {
     drop(table);
 
     let table = restart_with_wal_row(&store, repo, body, version + 1).await;
+    assert!(holds_wal_row(&table, "old").await);
+}
+
+/// Red before: `idv` = 2 was stored, the next open migrated nothing.
+#[tokio::test]
+async fn stop_before_repair_keeps_the_migration_due() {
+    let store = Arc::new(InMemoryRepo::new());
+    let (repo, table, version) = seeded(&store).await;
+    clear_identity_markers(table.info_store()).await.unwrap();
+    let body = row(&table, "beta").await;
+    drop(table);
+
+    let table = restart_stopped_before_repair(&store, repo, body, version + 1).await;
     assert!(holds_wal_row(&table, "old").await);
 }
 
@@ -263,6 +334,38 @@ async fn building_index2_backfilled_by_the_open_holds_the_wal_row() {
     drop(table);
 
     let table = restart_with_wal_row(&store, repo, body, version + 1).await;
+    let backends = table.index2_registry().all_backends().await;
+    let ranked = backends[0]
+        .as_any()
+        .downcast_ref::<shamir_index::fts_ranked_backend::FtsRankedBackend>()
+        .unwrap();
+    assert_eq!(ranked.doc_count(), 2);
+}
+
+/// Red before: the index was stored `Ready` without the row.
+#[tokio::test]
+async fn stop_before_repair_keeps_the_index2_backfill_due() {
+    let store = Arc::new(InMemoryRepo::new());
+    let (repo, table, version) = seeded(&store).await;
+    let email = key_id(&table, "email").await;
+    table
+        .create_index_v2(&index_op("text", "fts", email))
+        .await
+        .unwrap();
+    let (_, mut persisted) = load_index2_metadata(table.info_store())
+        .await
+        .unwrap()
+        .unwrap();
+    for descriptor in &mut persisted.descriptors {
+        descriptor.state = IndexState::Building;
+    }
+    save_persisted_index2_metadata(persisted, table.info_store())
+        .await
+        .unwrap();
+    let body = row(&table, "beta").await;
+    drop(table);
+
+    let table = restart_stopped_before_repair(&store, repo, body, version + 1).await;
     let backends = table.index2_registry().all_backends().await;
     let ranked = backends[0]
         .as_any()

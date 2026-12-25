@@ -507,8 +507,8 @@ pub struct TableManager {
     pub(crate) identity_migrated_this_open: Arc<std::sync::atomic::AtomicBool>,
     /// Index2 ids backfilled by the open itself; set once, by the open.
     pub(crate) index2_built_this_open: Arc<std::sync::OnceLock<Vec<u32>>>,
-    /// The open finished a hash index RENAME: it built from the rows.
-    pub(crate) hash_renamed_this_open: Arc<std::sync::atomic::AtomicBool>,
+    /// An open built regular or unique indexes from the rows.
+    pub(crate) base_needs_refresh: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Bundle wiring the non-tx write path to the SSI commit-write log.
@@ -620,7 +620,7 @@ impl Clone for TableManager {
             verify_call_count: Arc::clone(&self.verify_call_count),
             identity_migrated_this_open: Arc::clone(&self.identity_migrated_this_open),
             index2_built_this_open: Arc::clone(&self.index2_built_this_open),
-            hash_renamed_this_open: Arc::clone(&self.hash_renamed_this_open),
+            base_needs_refresh: Arc::clone(&self.base_needs_refresh),
         }
     }
 }
@@ -797,7 +797,7 @@ impl TableManager {
             verify_call_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             identity_migrated_this_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             index2_built_this_open: Arc::default(),
-            hash_renamed_this_open: Arc::default(),
+            base_needs_refresh: Arc::default(),
         }
     }
 }

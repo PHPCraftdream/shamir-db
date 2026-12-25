@@ -27,6 +27,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: the same for a regular or unique index that the open builds itself,
   after an interrupted rename or a format upgrade. An interrupted rename could
   also leave the index built over the wrong fields.
+- A unique index that this repair finds holding duplicate values no longer
+  keeps the repository from opening: writes of its fields are refused and the
+  log names it. Remove the duplicates, drop the index and create it again.
 - A restart after a clean stop repeats none of this repair; after a crash it
   runs once for the writes not yet covered.
 - Nothing to do for search indexes: they are rebuilt correctly at the next

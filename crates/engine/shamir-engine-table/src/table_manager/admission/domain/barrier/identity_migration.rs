@@ -28,6 +28,7 @@
 //! written by a crashed old binary are folded back into the v2 index by a
 //! full rebuild from the (already replayed) data store.
 
+use shamir_types::core::interner::InternerKey;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -222,6 +223,22 @@ impl TableManager {
         Ok(())
     }
 
+    async fn disable_unique_index(&self, name_interned: u64, rows: usize) -> DbResult<()> {
+        let interner = self.interner.get().await?;
+        let name = interner
+            .get_str(&InternerKey::new(name_interned))
+            .map_or_else(|| name_interned.to_string(), |name| name.to_string());
+        log::error!(
+            "unique index '{name}' of table '{}' is unusable: {rows} rows share indexed \
+             values. Writes of its fields are refused. Remove the duplicates, drop the index \
+             and create it again.",
+            self.name
+        );
+        self.index_manager_ref()
+            .set_unique_index_failed(name_interned)
+            .await
+    }
+
     /// Attach THIS table's identity to rebuild-classification failures
     /// (duplicate-key backfill, undecodable record bytes) so a caller can
     /// tell WHICH table's rebuild failed structurally, without matching
@@ -253,6 +270,18 @@ impl TableManager {
             "identity migration: rebuilding base index postings in identity v2 for table '{}'",
             self.name
         );
+        // Stored before `idv` = 2: this pass may lack the rows only the WAL
+        // holds. A forced pass is the repair itself.
+        if !force
+            && (self.index_manager_ref().iter_indexes().next().is_some()
+                || self
+                    .index_manager_ref()
+                    .iter_unique_indexes()
+                    .next()
+                    .is_some())
+        {
+            self.mark_needs_refresh(|mark| mark.base = true).await?;
+        }
         // Step 1: one atomic transaction removing BOTH markers. Commit
         // point for "every binary must rebuild/migrate from here".
         shamir_index::persistence::clear_identity_markers(&self.info_store).await?;
@@ -300,14 +329,28 @@ impl TableManager {
                 .await
                 .map_err(|error| Self::classify_rebuild_failure(&self.name, error))?;
             for def in &unique_defs {
+                // Unusable stays so until dropped and created again.
+                if def.state == shamir_index::state::IndexState::Failed {
+                    continue;
+                }
                 self.index_manager_ref()
                     .sweep_postings_for_rebuild(true, def.name_interned)
                     .await?;
                 let rebuild_start = Instant::now();
-                self.index_manager_ref()
+                let built = self
+                    .index_manager_ref()
                     .create_unique_index_from_records_borrowed(def.clone(), &records)
-                    .await
-                    .map_err(|error| Self::classify_rebuild_failure(&self.name, error))?;
+                    .await;
+                match built {
+                    // The repair after replay must not keep the repository shut.
+                    Err(DbError::UniqueIndexCreationFailed(_, count, _)) if force => {
+                        self.disable_unique_index(def.name_interned, count).await?;
+                        continue;
+                    }
+                    built => {
+                        built.map_err(|error| Self::classify_rebuild_failure(&self.name, error))?
+                    }
+                }
                 // Metrics: same rebuild classification as the regular loop.
                 observe_build(
                     self.index_build_observer().as_ref(),

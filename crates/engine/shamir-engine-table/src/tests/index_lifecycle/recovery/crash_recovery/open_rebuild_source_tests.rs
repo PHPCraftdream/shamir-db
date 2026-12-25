@@ -12,6 +12,7 @@ use shamir_index::tokenizer::token_identity;
 use shamir_index::vector::VectorBackend;
 use shamir_query_types::admin::CreateIndexOp;
 use shamir_query_types::read::{FieldId, IdPath};
+use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
@@ -277,4 +278,97 @@ async fn failed_refresh_of_a_building_index_is_persisted() {
 
     let (_, persisted) = load_index2_metadata(&stores.info).await.unwrap().unwrap();
     assert_eq!(persisted.descriptors[0].state, IndexState::Failed);
+}
+
+/// A restore that fails once: the writes of that time never reach the backend.
+/// Red before: the next open loaded the old snapshot and missed them for good.
+#[tokio::test]
+async fn vector_index_that_failed_to_restore_is_built_from_the_rows() {
+    let stores = Stores::new();
+    let tbl = stores.open().await;
+    let mut expected = fill(&tbl).await;
+    let emb = key_id(&tbl, "emb").await;
+    let body = key_id(&tbl, "body").await;
+    let vector = backend(&tbl, true).await;
+    let id = vector.descriptor().id;
+    vector
+        .as_any()
+        .downcast_ref::<VectorBackend>()
+        .unwrap()
+        .snapshot_now(&stores.info)
+        .await
+        .unwrap();
+    drop(vector);
+    drop(tbl);
+    let chunk = RecordKey::from_slice(format!("__vec_snap__{id}.delta.0000000009").as_bytes());
+    stores
+        .info
+        .set(chunk.clone(), bytes::Bytes::from_static(b"damaged"))
+        .await
+        .unwrap();
+
+    let tbl = stores.open().await;
+    assert_eq!(
+        tbl.index2_registry().state_of(id).await,
+        Some(IndexState::Failed)
+    );
+    let missed = RecordId::new();
+    tbl.mvcc_store_ref()
+        .unwrap()
+        .set_versioned(
+            RecordKey::from_slice(missed.as_bytes()),
+            row(emb, body, [0.5, 0.5, 0.7], "owl").to_bytes().unwrap(),
+        )
+        .await
+        .unwrap();
+    drop(tbl);
+    stores.info.remove(chunk).await.unwrap();
+
+    let tbl = stores.open().await;
+    expected.push(missed);
+    assert_eq!(nearest(&tbl).await, expected);
+}
+
+/// Red before: the duplicates failed the repair, and with it every open.
+#[tokio::test]
+async fn unique_index_rebuilt_over_duplicates_refuses_writes_of_its_fields() {
+    let stores = Stores::new();
+    let tbl = stores.open().await;
+    let emb = key_id(&tbl, "emb").await;
+    let body = key_id(&tbl, "body").await;
+    tbl.interner().persist().await.unwrap();
+    tbl.create_unique_index("uniq", &["body"]).await.unwrap();
+    let value = |text: &str| row(emb, body, [1.0, 0.0, 0.0], text);
+    tbl.insert(&value("x")).await.unwrap();
+    // The damage: a second row with the same value behind the index's back.
+    let twin = RecordId::new();
+    tbl.mvcc_store_ref()
+        .unwrap()
+        .set_versioned(
+            RecordKey::from_slice(twin.as_bytes()),
+            value("x").to_bytes().unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let permit = tbl.write_domain.admit().await.unwrap();
+    tbl.rerun_identity_migration_admitted(&permit)
+        .await
+        .unwrap();
+    drop(permit);
+    drop(tbl);
+
+    let tbl = stores.open().await;
+    for text in ["x", "y"] {
+        let error = tbl.insert(&value(text)).await.unwrap_err();
+        assert!(error.to_string().contains("unusable"), "{error}");
+    }
+    tbl.insert(&InnerValue::Map(new_map())).await.unwrap();
+    assert!(tbl.delete(twin).await.unwrap());
+    assert!(tbl.drop_unique_index("uniq", None).await.unwrap());
+    tbl.create_unique_index("uniq", &["body"]).await.unwrap();
+    assert!(matches!(
+        tbl.insert(&value("x")).await,
+        Err(DbError::DuplicateKey(_))
+    ));
 }

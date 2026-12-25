@@ -431,6 +431,14 @@ async fn replay_v2_op_admitted_inner(
 ///    the inflight pre-scan in step 1 would find nothing, so the durable
 ///    marker must now carry the recovered max or the floor would rewind.
 pub async fn recover_inflight_v2(repo: &RepoCore, permit: &RepoWritePermit) -> DbResult<usize> {
+    Ok(recover_inflight_v2_entries(repo, permit).await?.len())
+}
+
+/// [`recover_inflight_v2`], handing the replayed entries to the open.
+pub async fn recover_inflight_v2_entries(
+    repo: &RepoCore,
+    permit: &RepoWritePermit,
+) -> DbResult<Vec<WalEntryV2>> {
     repo.write_domain().debug_check_permit(permit);
     // Step 1: build the gate before replay so its version floor is seeded
     // from the inflight commit_versions while the markers still exist.
@@ -448,7 +456,7 @@ pub async fn recover_inflight_v2(repo: &RepoCore, permit: &RepoWritePermit) -> D
     let logged: TFxSet<u64> = entries.iter().map(|e| e.commit_version).collect();
     let vectors =
         Box::pin(repo.undo_lost_index_writes(&|version| !logged.contains(&version))).await?;
-    let count = Box::pin(recover_entries(
+    Box::pin(recover_entries(
         repo,
         permit,
         &entries,
@@ -466,7 +474,7 @@ pub async fn recover_inflight_v2(repo: &RepoCore, permit: &RepoWritePermit) -> D
     // obligation survives a config change to `durable`). A failed
     // bump/flush propagates and blocks admission.
     Box::pin(repo.note_unclean_open_bump(permit)).await?;
-    Ok(count)
+    Ok(entries)
 }
 
 /// Replay the facade's validated entries on an exclusively opened offline copy.

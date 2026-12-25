@@ -425,17 +425,11 @@ impl RepoCore {
         Ok(())
     }
 
-    /// Open only, after WAL replay: a table the replay opened rebuilt its
-    /// indexes before the replayed rows were in history. A live repository
-    /// must not get this: it would race with writers.
-    pub async fn repair_replayed_after_open(&self, permit: &RepoWritePermit) -> DbResult<()> {
-        let entries = self.repo_wal().await?.recover().await?;
-        self.repair_replayed_index_state(permit, &entries).await
-    }
-
     /// Bring indexes up to date for the rows of the frames nothing proves
-    /// applied, then record them as proven.
-    pub(crate) async fn repair_replayed_index_state(
+    /// applied, then record them as proven. For the open (and offline replay)
+    /// only: a table the replay opened rebuilt its indexes before the replayed
+    /// rows were in history, and a live repository would race with writers.
+    pub async fn repair_replayed_index_state(
         &self,
         permit: &RepoWritePermit,
         entries: &[WalEntryV2],
@@ -443,6 +437,7 @@ impl RepoCore {
         let info = self.tx_info_store().await?;
         let proven = load_index_repaired_through(&info).await?;
         let mut replayed: TFxMap<u64, TFxSet<RecordId>> = TFxMap::default();
+        let mut repaired = Vec::new();
         for entry in entries {
             if proven.is_some_and(|through| entry.commit_version <= through) {
                 continue;
@@ -476,6 +471,7 @@ impl RepoCore {
             table.refresh_index2_after_replay().await?;
             rewrite_row_vectors(&table, ids).await?;
             table.info_store().flush().await?;
+            repaired.push(table);
         }
         // History and postings first, then the record that vouches for them.
         self.flush_all_history().await?;
@@ -483,6 +479,9 @@ impl RepoCore {
         let through = self.tx_gate().await?.last_committed();
         save_index_repaired_through(&info, through).await?;
         info.flush().await?;
+        for table in repaired {
+            table.clear_refresh_mark().await?;
+        }
         Ok(())
     }
 
