@@ -313,6 +313,7 @@ impl TableManager {
             #[cfg(any(test, feature = "test-util"))]
             verify_call_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             identity_migrated_this_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            index2_built_this_open: Arc::default(),
         };
 
         // Resolve covering-index included_fields string paths to interned ids.
@@ -647,7 +648,7 @@ impl TableManager {
                     continue;
                 }
                 let info = Arc::clone(&mgr.info_store);
-                let data = Arc::clone(mgr.table.data_store());
+                let data = mgr.index_rebuild_rows();
                 // R0-D (#1013): a failed `restore_on_open` must NOT leave the
                 // backend registered as if recovery succeeded. Before this
                 // fix, the code logged a warning and moved on — the backend
@@ -673,6 +674,9 @@ impl TableManager {
                 }
             }
         }
+
+        // Read by `refresh_index2_after_replay`.
+        let _ = mgr.index2_built_this_open.set(recovered_building_ids);
 
         // Crash recovery is owned by the repo-level file WAL replay
         // (`RepoInstance::recover_v2_inflight`), which runs on repo open.

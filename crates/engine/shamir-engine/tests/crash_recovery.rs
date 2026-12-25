@@ -235,6 +235,18 @@ async fn fts_hit_count(tbl: &TableManager) -> usize {
     }
 }
 
+/// Documents in the ranked statistics of the FTS index.
+async fn fts_doc_count(tbl: &TableManager) -> u64 {
+    let backends = tbl.index2_read_view().backends().await;
+    backends
+        .first()
+        .expect("fts backend")
+        .as_any()
+        .downcast_ref::<shamir_index::fts_ranked_backend::FtsRankedBackend>()
+        .expect("ranked backend")
+        .doc_count()
+}
+
 // ---------------------------------------------------------------------------
 // CHILD: open the redb repo, stage a record, commit → abort at the seam.
 // ---------------------------------------------------------------------------
@@ -376,6 +388,15 @@ async fn crash_then_recover(phase: &str) -> (usize, usize, usize) {
         stage.set("record counts");
         let data = store_record_count(&tbl).await;
         let fts = fts_hit_count(&tbl).await;
+        // Red before #2569: the statistics were rebuilt from a store that
+        // holds no row.
+        if replayed > 0 {
+            assert_eq!(
+                fts_doc_count(&tbl).await,
+                1,
+                "ranked statistics count the replayed row once"
+            );
+        }
 
         // tempdir drops here — the child process is already dead so the file
         // is no longer open.

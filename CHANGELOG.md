@@ -16,6 +16,16 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Search indexes rebuilt at open see the rows
+- Fixed: a vector index without a usable snapshot (never written yet, damaged,
+  or of an older format) came back empty after a restart, or with only the
+  latest changes. Queries answered without an error.
+- Fixed: ranked full-text search gave other scores, and could give another
+  order, after a restart.
+- Fixed: after a crash, a row recovered from the journal could be missing from
+  vector search and from the ranked statistics.
+- Nothing to do: the indexes are rebuilt correctly at the next open.
+
 ### Indexes forget a write lost in a power cut
 - Fixed: after a power loss, two rows could share a unique value. With the
   default `buffered` durability the index could keep the changes of a delete or

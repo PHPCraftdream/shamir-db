@@ -457,7 +457,7 @@ pub async fn recover_inflight_v2(repo: &RepoCore, permit: &RepoWritePermit) -> D
         None,
     ))
     .await?;
-    Box::pin(repo.repair_lost_vectors(permit, vectors)).await?;
+    Box::pin(repo.repair_index_state(permit, &entries, vectors)).await?;
 
     // PR8 completed_reseed chunk 2: cold-start history-epoch bump. An Armed
     // lifecycle record with no later Clean certificate means the previous
@@ -496,7 +496,7 @@ pub async fn recover_inflight_v2_strict(
         Some(v_star),
     ))
     .await?;
-    Box::pin(repo.repair_lost_vectors(permit, vectors)).await?;
+    Box::pin(repo.repair_index_state(permit, &entries, vectors)).await?;
     check_gate_version(gate, v_star)?;
     Ok(count)
 }

@@ -10,16 +10,56 @@ use crate::repo::index_undo::{
 };
 use crate::repo::journal::backend::durability_handle::retention_gate::RetentionGate;
 use crate::repo::RepoWritePermit;
-use crate::table::table_store_names;
+use crate::table::{table_store_names, TableManager};
 use crate::tx::drain::truncation_lease::TruncationLease;
 use crate::tx::drain::truncation_pin_guard::TruncationPinGuard;
-use shamir_collections::TFxSet;
+use shamir_collections::{TFxMap, TFxSet};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{Repo as _, Store};
 use shamir_types::types::record_id::RecordId;
+use shamir_wal::{WalEntryV2, WalOpV2};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Give each row the vector its surviving state has, as a new delta chunk and
+/// in the live graph. Idempotent: the last state of a row wins.
+async fn rewrite_row_vectors(table: &TableManager, ids: TFxSet<RecordId>) -> DbResult<()> {
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        match table.get(id).await {
+            Ok(row) => rows.push((id, Some(row))),
+            Err(DbError::NotFound(_)) => rows.push((id, None)),
+            Err(e) => return Err(e),
+        }
+    }
+    for backend in table.index2_registry().all_backends().await {
+        let mut vecs = Vec::new();
+        let mut deleted = Vec::new();
+        for (id, row) in &rows {
+            match row.as_ref().and_then(|row| backend.vector_of(row)) {
+                Some(vector) => vecs.push((*id, vector)),
+                None => deleted.push(*id),
+            }
+        }
+        let reserved = backend
+            .append_vector_delta(table.info_store(), &vecs, &deleted)
+            .await
+            .map_err(DbError::from)?;
+        let Some(chunk) = reserved else {
+            continue;
+        };
+        let turn = shamir_index::promote_ticket(Arc::clone(&backend), chunk);
+        backend.wait_promote_turn(chunk).await;
+        backend
+            .promote_graph_batch(&vecs, &deleted)
+            .await
+            .map_err(DbError::from)?;
+        backend.mark_delta_applied(chunk);
+        drop(turn);
+    }
+    Ok(())
+}
 
 /// Shutdown-stage timing threshold: stages slower than this are logged.
 const STAGE_WARN_THRESHOLD: Duration = Duration::from_secs(1);
@@ -342,54 +382,57 @@ impl RepoCore {
         Ok(vectors)
     }
 
-    /// Give each row of a lost commit the vector its surviving state has, as a
-    /// new delta chunk: a snapshot may already hold the lost one.
-    pub(crate) async fn repair_lost_vectors(
+    /// Bring index state derived from rows up to date after WAL replay: rows
+    /// of a lost commit and replayed rows, which a table opened by the replay
+    /// did not see while it rebuilt.
+    pub(crate) async fn repair_index_state(
         &self,
         permit: &RepoWritePermit,
-        tables: Vec<(String, Vec<LostVectors>)>,
+        entries: &[WalEntryV2],
+        lost_tables: Vec<(String, Vec<LostVectors>)>,
     ) -> DbResult<()> {
-        for (name, lost) in tables {
+        for (name, lost) in lost_tables {
             let table = self.get_table_admitted(&name, permit).await?;
             let ids: TFxSet<RecordId> = lost.iter().flat_map(|l| l.rows.clone()).collect();
-            let mut rows = Vec::with_capacity(ids.len());
-            for id in ids {
-                match table.get(id).await {
-                    Ok(row) => rows.push((id, Some(row))),
-                    Err(DbError::NotFound(_)) => rows.push((id, None)),
-                    Err(e) => return Err(e),
-                }
-            }
-            for backend in table.index2_registry().all_backends().await {
-                let mut vecs = Vec::new();
-                let mut deleted = Vec::new();
-                for (id, row) in &rows {
-                    match row.as_ref().and_then(|row| backend.vector_of(row)) {
-                        Some(vector) => vecs.push((*id, vector)),
-                        None => deleted.push(*id),
-                    }
-                }
-                let reserved = backend
-                    .append_vector_delta(table.info_store(), &vecs, &deleted)
-                    .await
-                    .map_err(DbError::from)?;
-                let Some(chunk) = reserved else {
-                    continue;
-                };
-                let turn = shamir_index::promote_ticket(Arc::clone(&backend), chunk);
-                backend.wait_promote_turn(chunk).await;
-                backend
-                    .promote_graph_batch(&vecs, &deleted)
-                    .await
-                    .map_err(DbError::from)?;
-                backend.mark_delta_applied(chunk);
-                drop(turn);
-            }
+            rewrite_row_vectors(&table, ids).await?;
             table.info_store().flush().await?;
             self.repo.persist_once().await?;
             for l in lost {
                 discard_index_undo(table.info_store(), l.version).await?;
             }
+        }
+
+        let mut replayed: TFxMap<u64, TFxSet<RecordId>> = TFxMap::default();
+        for entry in entries {
+            let replaced = self.replaced_tables(entry);
+            for op in &entry.ops {
+                if let WalOpV2::Put {
+                    table_id_interned,
+                    rid,
+                    ..
+                }
+                | WalOpV2::Delete {
+                    table_id_interned,
+                    rid,
+                } = op
+                {
+                    if !replaced.contains(table_id_interned) {
+                        replayed.entry(*table_id_interned).or_default().insert(*rid);
+                    }
+                }
+            }
+        }
+        for (token, ids) in replayed {
+            let Some(table) = self.table_by_token_admitted(token, permit).await? else {
+                continue;
+            };
+            if table.index2_registry().all_backends().await.is_empty() {
+                continue;
+            }
+            table.refresh_index2_after_replay().await;
+            rewrite_row_vectors(&table, ids).await?;
+            table.info_store().flush().await?;
+            self.repo.persist_once().await?;
         }
         Ok(())
     }
