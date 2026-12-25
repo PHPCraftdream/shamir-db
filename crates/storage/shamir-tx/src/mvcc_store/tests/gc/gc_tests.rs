@@ -526,3 +526,28 @@ async fn a_table_that_keeps_its_history_is_not_swept() {
     sweep(&mvcc).await;
     assert_eq!(count_history_entries(&mvcc).await, 3);
 }
+
+/// The drain writes the older version first; without a cell it would name it
+/// the current one.
+#[tokio::test]
+async fn a_cell_stays_until_its_version_is_in_history() {
+    let mvcc = make_mvcc();
+    let mut ops = Vec::new();
+    for (key, value) in [("k", "old"), ("k", "new"), ("other", "x")] {
+        let guard = mvcc.gate.assign_next_version_guarded();
+        let version = guard.version();
+        let op = vec![KvOp::Set(Bytes::from(key).into(), Bytes::from(value))];
+        mvcc.apply_committed_visible(&op, version);
+        guard.commit();
+        ops.push((version, op));
+    }
+    mvcc.gc().await.unwrap();
+
+    mvcc.write_committed_to_history(&ops[0].1, ops[0].0)
+        .await
+        .unwrap();
+    assert_eq!(
+        mvcc.get_current_bytes(b"k").await.unwrap(),
+        Some(Bytes::from("new"))
+    );
+}

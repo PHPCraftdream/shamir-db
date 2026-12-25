@@ -684,8 +684,12 @@ impl MvccStore {
     /// walk is acceptable here — this is the off-hot-path GC prune.
     pub(crate) async fn prune_version_cache(&self) {
         let min_alive = self.gate.min_alive();
-        self.cells
-            .retain_sync(|_key, c| c.version >= min_alive || c.reserved_by != 0);
+        // A version not yet in history needs its cell: the drain writes older
+        // versions of the key first, and one of them would fill an empty cell.
+        let durable = self.gate.durable_watermark();
+        self.cells.retain_sync(|_key, c| {
+            c.version >= min_alive || c.version > durable || c.reserved_by != 0
+        });
     }
 
     /// cancel-safe: NO — delegates to `gc_below`, which is non-cancel-

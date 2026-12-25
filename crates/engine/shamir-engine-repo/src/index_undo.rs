@@ -135,9 +135,12 @@ pub async fn record_vector_rows(
 }
 
 pub async fn discard_index_undo(store: &Arc<dyn Store>, version: u64) -> DbResult<()> {
-    store
-        .transact(vec![KvOp::Remove(record_key(version))])
-        .await
+    discard_index_undo_all(store, &[version]).await
+}
+
+pub async fn discard_index_undo_all(store: &Arc<dyn Store>, versions: &[u64]) -> DbResult<()> {
+    let ops = versions.iter().map(|v| KvOp::Remove(record_key(*v)));
+    store.transact(ops.collect()).await
 }
 
 /// Take back the posting changes of every lost version, newest first, and drop

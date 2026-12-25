@@ -437,15 +437,22 @@ impl MvccStore {
     }
 
     /// [`write_committed_to_history`](Self::write_committed_to_history) for a
-    /// commit replayed from the WAL, which knows when it was made.
+    /// commit taken from the WAL, which knows when it was made. A time already
+    /// stored stays: the entry carries a slightly earlier one.
     pub async fn write_replayed_to_history(
         &self,
         ops: &[KvOp],
         commit_version: u64,
         committed_at_ms: Option<u64>,
     ) -> DbResult<()> {
+        let stored = match self.history.get(ts_key(commit_version).into()).await {
+            Ok(value) => decode_commit_time(&value),
+            Err(DbError::NotFound(_)) => None,
+            Err(error) => return Err(error),
+        };
         // A stamp of this process, if there is one, stays.
-        let stamped = committed_at_ms
+        let stamped = stored
+            .or(committed_at_ms)
             .is_some_and(|ts| self.pending_ts.insert_sync(commit_version, ts).is_ok());
         let written = self.write_committed_to_history(ops, commit_version).await;
         if stamped {

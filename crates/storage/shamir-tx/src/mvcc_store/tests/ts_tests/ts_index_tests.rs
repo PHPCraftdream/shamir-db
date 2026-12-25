@@ -338,3 +338,31 @@ async fn a_commit_not_yet_drained_is_found_by_its_time() {
         Some(second)
     );
 }
+
+/// The entry in the WAL carries a slightly earlier time than the one stored.
+#[tokio::test]
+async fn a_replay_keeps_the_stored_time_and_uses_its_own_without_one() {
+    let mvcc = make_mvcc();
+    let ops = vec![KvOp::Set(
+        Bytes::from_static(b"k").into(),
+        Bytes::from_static(b"v"),
+    )];
+    mvcc.set_test_now(2000);
+    mvcc.write_committed_to_history(&ops, 1).await.unwrap();
+    mvcc.set_test_now(9000);
+    for (version, header) in [(1, 1990), (2, 3000)] {
+        mvcc.write_replayed_to_history(&ops, version, Some(header))
+            .await
+            .unwrap();
+    }
+
+    for (ts, expected) in [
+        (1999, None),
+        (2000, Some(1)),
+        (2999, Some(1)),
+        (3000, Some(2)),
+    ] {
+        assert_eq!(mvcc.version_at_or_before_ts_scan(ts).await, expected);
+    }
+    assert_eq!(mvcc.pending_ts_len(), 0);
+}

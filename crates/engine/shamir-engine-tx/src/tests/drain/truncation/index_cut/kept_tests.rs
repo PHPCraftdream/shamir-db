@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use serial_test::serial;
-use shamir_engine_repo::index_undo::{index_undo_op, settle_index_undo};
+use shamir_engine_repo::index_undo::{index_undo_op, record_vector_rows, settle_index_undo};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_storage::types::{KvOp, Repo};
 use shamir_tx::{CommitVisibility, IndexFamily, IndexWriteOp, IsolationLevel, Provenance};
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 use shamir_wal::WalSink;
 
@@ -291,4 +292,45 @@ async fn a_failed_undo_record_keeps_the_unique_value_taken() {
         matches!(refused, Err(DbError::DuplicateKey(_))),
         "{refused:?}"
     );
+}
+
+/// Every posting goes back to its own earlier value, one named twice included;
+/// vector rows recorded before stay, and a retry records nothing.
+#[tokio::test]
+async fn a_record_holds_the_value_before_each_posting() {
+    let store = InMemoryRepo::new().store_get("info").await.unwrap();
+    let provenance = Provenance {
+        family: IndexFamily::Unique,
+        name_interned: 1,
+        instance_epoch: 0,
+    };
+    let set = |key: &'static str, value: &'static str| IndexWriteOp::SetPosting {
+        key: key.into(),
+        value: value.into(),
+        provenance,
+    };
+    for (key, value) in [("b", "b0"), ("c", "c0")] {
+        store
+            .transact(vec![KvOp::Set(bytes::Bytes::from(key).into(), value.into())])
+            .await
+            .unwrap();
+    }
+    let row = RecordId([7; 16]);
+    record_vector_rows(&store, 1, [row]).await.unwrap();
+
+    let ops = [set("a", "a1"), set("c", "c1"), set("b", "b1"), set("c", "c2")];
+    let mut batch = vec![index_undo_op(&store, 1, &ops).await.unwrap().unwrap()];
+    for (key, value) in [("a", "a1"), ("b", "b1"), ("c", "c2")] {
+        batch.push(KvOp::Set(bytes::Bytes::from(key).into(), value.into()));
+    }
+    store.transact(batch).await.unwrap();
+    assert!(index_undo_op(&store, 1, &ops).await.unwrap().is_none());
+
+    let undone = settle_index_undo(&store, &|_| true).await.unwrap();
+    assert_eq!(undone.vectors.len(), 1);
+    assert_eq!(undone.vectors[0].rows, [row]);
+    let stored = |key: &'static str| store.get(bytes::Bytes::from(key).into());
+    assert!(stored("a").await.is_err());
+    assert_eq!(stored("b").await.unwrap().as_ref(), b"b0");
+    assert_eq!(stored("c").await.unwrap().as_ref(), b"c0");
 }

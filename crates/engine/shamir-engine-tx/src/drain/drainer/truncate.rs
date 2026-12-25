@@ -4,11 +4,12 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::FutureExt;
+use shamir_collections::TFxMap;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::Store;
 use shamir_tx::{CancelHandle, RequestCancelled, WaitState};
 
-use crate::repo::index_undo::{discard_index_undo, save_index_undo_floor};
+use crate::repo::index_undo::{discard_index_undo_all, save_index_undo_floor};
 #[cfg(any(test, feature = "test-util"))]
 use crate::tx::clean_horizon::checkpoint::test_seam;
 use crate::tx::commit::core::repo_core::LiveToken;
@@ -237,11 +238,22 @@ impl Drainer {
             log::warn!("drain_step: index undo floor at {durable} not stored: {e}");
             return false;
         }
-        for (key, store) in due {
-            // Left over, it is below the floor and goes at the next open.
-            if let Err(e) = discard_index_undo(&store, key.0).await {
-                log::debug!("drain_step: index undo record {} not dropped: {e}", key.0);
+        // By store, not by table: one created again has another store.
+        let mut by_store: TFxMap<usize, (Arc<dyn Store>, Vec<u64>)> = TFxMap::default();
+        for ((version, _), store) in &due {
+            by_store
+                .entry(Arc::as_ptr(store).cast::<()>() as usize)
+                .or_insert_with(|| (Arc::clone(store), Vec::new()))
+                .1
+                .push(*version);
+        }
+        for (store, versions) in by_store.into_values() {
+            // Left over, they are below the floor and go at the next open.
+            if let Err(e) = discard_index_undo_all(&store, &versions).await {
+                log::debug!("drain_step: index undo records not dropped: {e}");
             }
+        }
+        for (key, _) in due {
             self.index_undo.remove_sync(&key);
         }
         true

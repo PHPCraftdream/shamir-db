@@ -881,7 +881,7 @@ impl Drainer {
                     };
                     if let Some(mvcc) = tbl.mvcc_store() {
                         if let Err(e) = mvcc
-                            .write_committed_batch_to_history(std::slice::from_ref(orphan_pass))
+                            .write_replayed_to_history(&orphan_pass.1, *v, entry.committed_at_ms())
                             .await
                         {
                             self.record_orphan_failure(&mut orphan_failed, &e);
