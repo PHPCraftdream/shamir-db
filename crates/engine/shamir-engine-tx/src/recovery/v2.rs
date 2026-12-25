@@ -444,6 +444,10 @@ pub async fn recover_inflight_v2(repo: &RepoCore, permit: &RepoWritePermit) -> D
     if !entries.is_empty() {
         repo.sync_wal().await?;
     }
+    // Index changes of commits with no frame go first; replay comes on top.
+    let logged: TFxSet<u64> = entries.iter().map(|e| e.commit_version).collect();
+    let vectors =
+        Box::pin(repo.undo_lost_index_writes(&|version| !logged.contains(&version))).await?;
     let count = Box::pin(recover_entries(
         repo,
         permit,
@@ -453,6 +457,7 @@ pub async fn recover_inflight_v2(repo: &RepoCore, permit: &RepoWritePermit) -> D
         None,
     ))
     .await?;
+    Box::pin(repo.repair_lost_vectors(permit, vectors)).await?;
 
     // PR8 completed_reseed chunk 2: cold-start history-epoch bump. An Armed
     // lifecycle record with no later Clean certificate means the previous
@@ -481,6 +486,7 @@ pub async fn recover_inflight_v2_strict(
     })?;
     check_gate_version(gate, v_star)?;
     entries.sort_by_key(|entry| entry.commit_version);
+    let vectors = Box::pin(repo.undo_lost_index_writes(&|version| version > v_star)).await?;
     let count = Box::pin(recover_entries(
         repo,
         permit,
@@ -490,6 +496,7 @@ pub async fn recover_inflight_v2_strict(
         Some(v_star),
     ))
     .await?;
+    Box::pin(repo.repair_lost_vectors(permit, vectors)).await?;
     check_gate_version(gate, v_star)?;
     Ok(count)
 }

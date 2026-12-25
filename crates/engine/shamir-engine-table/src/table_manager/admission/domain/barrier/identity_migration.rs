@@ -263,6 +263,7 @@ impl TableManager {
                 permit,
             )
             .await;
+        self.write_domain.sync_wal().await?;
         let regular_defs: Vec<_> = self.index_manager_ref().iter_indexes().collect();
         let unique_defs: Vec<_> = self.index_manager_ref().iter_unique_indexes().collect();
         // Durable definitions are replaced in place by each backfill path.

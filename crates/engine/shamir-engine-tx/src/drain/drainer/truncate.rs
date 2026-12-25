@@ -5,8 +5,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::FutureExt;
 use shamir_storage::error::{DbError, DbResult};
+use shamir_storage::types::Store;
 use shamir_tx::{CancelHandle, RequestCancelled, WaitState};
 
+use crate::repo::index_undo::{discard_index_undo, save_index_undo_floor};
 #[cfg(any(test, feature = "test-util"))]
 use crate::tx::clean_horizon::checkpoint::test_seam;
 use crate::tx::commit::core::repo_core::LiveToken;
@@ -124,6 +126,17 @@ impl Drainer {
             None => ceiling,
         };
 
+        // The undo floor must cover a version before its WAL frame may go, and
+        // the marker must cover the floor, or a version below it is reused.
+        let undo_floor_stored = if marker_stored {
+            self.drop_index_undo(repo, durable).await
+        } else {
+            self.index_undo.is_empty()
+        };
+        if !undo_floor_stored {
+            return Ok(());
+        }
+
         // F6b — every record with `commit_version <= ceiling` is BOTH
         // durable in `history` AND has its interner delta durably persisted
         // (or has no delta at all), so the sealed WAL segments holding only
@@ -201,6 +214,37 @@ impl Drainer {
             }
         }
         Ok(())
+    }
+    /// Drop the index undo records of drained versions. False when the floor
+    /// that replaces them was not stored.
+    async fn drop_index_undo(&self, repo: &RepoCore, durable: u64) -> bool {
+        let due: Vec<((u64, u64), Arc<dyn Store>)> = {
+            let guard = scc::Guard::new();
+            self.index_undo
+                .iter(&guard)
+                .take_while(|(key, _)| key.0 <= durable)
+                .map(|(key, store)| (*key, Arc::clone(store)))
+                .collect()
+        };
+        if due.is_empty() {
+            return true;
+        }
+        let stored = match repo.tx_info_store().await {
+            Ok(info) => save_index_undo_floor(&info, durable).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = stored {
+            log::warn!("drain_step: index undo floor at {durable} not stored: {e}");
+            return false;
+        }
+        for (key, store) in due {
+            // Left over, it is below the floor and goes at the next open.
+            if let Err(e) = discard_index_undo(&store, key.0).await {
+                log::debug!("drain_step: index undo record {} not dropped: {e}", key.0);
+            }
+            self.index_undo.remove_sync(&key);
+        }
+        true
     }
     /// False when the stored marker is behind `durable`.
     async fn persist_drained_marker(
