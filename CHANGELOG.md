@@ -24,7 +24,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   order, after a restart.
 - Fixed: after a crash, a row recovered from the journal could be missing from
   vector search and from the ranked statistics.
-- Nothing to do: the indexes are rebuilt correctly at the next open.
+- Fixed: the same for a regular or unique index that the open builds itself,
+  after an interrupted rename or a format upgrade. An interrupted rename could
+  also leave the index built over the wrong fields.
+- A restart after a clean stop repeats none of this repair; after a crash it
+  runs once for the writes not yet covered.
+- Nothing to do for search indexes: they are rebuilt correctly at the next
+  open. A regular or unique index already damaged this way has to be created
+  again.
 
 ### Indexes forget a write lost in a power cut
 - Fixed: after a power loss, two rows could share a unique value. With the

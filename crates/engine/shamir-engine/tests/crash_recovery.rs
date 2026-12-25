@@ -52,6 +52,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use shamir_query_types::admin::CreateIndexOp;
 use shamir_query_types::read::{FieldId, IdPath};
+use shamir_storage::types::Repo;
 use shamir_tx::IsolationLevel;
 use shamir_types::core::interner::InternerKey;
 use shamir_types::mpack;
@@ -61,7 +62,7 @@ use shamir_types::types::value::InnerValue;
 use admitted_field_id::field_id;
 
 use shamir_engine::index2::backend::{FtsMode, IndexQuery, IndexResult};
-use shamir_engine::repo::repo_types::BoxRepoFactory;
+use shamir_engine::repo::repo_types::{BoxRepoFactory, RepoFactory};
 use shamir_engine::repo::RepoInstance;
 use shamir_engine::table::{TableConfig, TableManager};
 use shamir_index::tokenizer::token_identity;

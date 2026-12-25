@@ -73,18 +73,25 @@ fn vec_record(emb_key_id: u64, vec: &[f64]) -> InnerValue {
 /// Open a repo for the Phase 5d scenario. Adds the vector table alongside
 /// the FTS tables so the shared `open_repo` table-set is a superset.
 async fn open_repo_vec(path: &Path) -> RepoInstance {
-    let factory = BoxRepoFactory::fjall_raw(path.to_path_buf());
-    RepoInstance::from_factory(
-        REPO_NAME.into(),
-        factory,
-        vec![
-            TableConfig::new(TABLE),
-            TableConfig::new(TABLE_B),
-            TableConfig::new(TABLE_VEC),
-        ],
-    )
-    .await
-    .expect("open fjall repo (vec)")
+    let open = || {
+        RepoInstance::from_factory(
+            REPO_NAME.into(),
+            BoxRepoFactory::fjall_raw(path.to_path_buf()),
+            vec![
+                TableConfig::new(TABLE),
+                TableConfig::new(TABLE_B),
+                TableConfig::new(TABLE_VEC),
+            ],
+        )
+    };
+    // Windows releases the file lock of a dropped store late.
+    for _ in 0..10 {
+        if let Ok(repo) = open().await {
+            return repo;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    open().await.expect("open fjall repo (vec)")
 }
 
 /// The Phase 5d vector child scenario: open the repo, create a vector
@@ -136,31 +143,24 @@ async fn spawn_child_vec(phase: &str, repo_path: &Path) -> (std::process::ExitSt
     super::child_proc::run_crash_child(phase, cmd).await
 }
 
-/// Count the durable vector delta chunks the child wrote for this index's
-/// keyspace. The delta chunk key layout is `<keyspace>.delta.<idx>` where
-/// `<keyspace>` is `__vec_snap__<descriptor.id>` (see
-/// `VectorBackend::snapshot_keyspace`). This is the DIRECT proof of
-/// variant A: the pre-publish delta append wrote a chunk BEFORE the crash,
-/// so `phase5d_delta` leaves `count >= 1` while `phase5c` (the seam BEFORE
-/// the append) leaves `count == 0`.
-///
-/// NOTE: we cannot use `snapshot::highest_delta_index` directly because it
-/// returns 0 BOTH when no chunks exist AND when only chunk idx=0 exists
-/// (the first chunk). A prefix-scan count is the unambiguous oracle.
-async fn delta_chunk_count(tbl: &TableManager) -> usize {
-    let backends = tbl.index2_read_view().backends().await;
-    let Some(backend) = backends.first() else {
-        return 0;
-    };
-    let id = backend.descriptor().id;
-    let keyspace = format!("__vec_snap__{id}");
-    let prefix = format!("{keyspace}.delta.");
-    let view = tbl.info_store_read_view();
-    let mut stream = view.scan_prefix_stream(prefix.into(), 100);
+/// Delta chunk keys (`__vec_snap__<id>.delta.<idx>`) the child left on disk,
+/// read from the store itself: opening the repository recovers, and recovery
+/// writes chunks of its own.
+async fn delta_chunks_on_disk(path: &Path) -> usize {
+    let repo = BoxRepoFactory::fjall_raw(path.to_path_buf())
+        .create()
+        .await
+        .expect("open the raw store");
     let mut count = 0usize;
-    while let Some(batch) = stream.next().await {
-        if let Ok(rows) = batch {
-            count += rows.len();
+    for name in repo.stores_list().await.expect("list stores") {
+        let store = repo.store_get(name).await.expect("store");
+        let mut stream = store.scan_prefix_stream("__vec_snap__".into(), 100);
+        while let Some(batch) = stream.next().await {
+            count += batch
+                .expect("scan")
+                .iter()
+                .filter(|(key, _)| key.as_slice().windows(7).any(|part| part == b".delta."))
+                .count();
         }
     }
     count
@@ -185,7 +185,7 @@ async fn delta_chunk_count(tbl: &TableManager) -> usize {
 /// The vector is also searchable: the row reaches the version log only
 /// during WAL replay, after the table opened, so recovery re-derives the
 /// vectors of replayed rows (#2569). The chunk is counted before recovery,
-/// which writes a chunk of its own.
+/// which the open (`from_factory`) runs and which writes a chunk of its own.
 #[tokio::test]
 async fn crash_at_phase5d_delta_recovers_vector() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -197,10 +197,11 @@ async fn crash_at_phase5d_delta_recovers_vector() {
         "vec child must die abnormally at phase5d_delta; got {status:?}\n{child_output}"
     );
 
+    let chunks = delta_chunks_on_disk(&repo_path).await;
+
     // REOPEN over the same on-disk image.
     let repo = open_repo_vec(&repo_path).await;
     let tbl = repo.get_table(TABLE_VEC).await.unwrap();
-    let chunks = delta_chunk_count(&tbl).await;
 
     let replayed = repo.recover_v2_inflight().await.expect("recovery");
     assert_eq!(
@@ -238,15 +239,15 @@ async fn crash_at_phase5c_vector_delta_chunk_absent() {
         "vec child must die abnormally at phase5c; got {status:?}\n{child_output}"
     );
 
-    let repo = open_repo_vec(&repo_path).await;
-    let tbl = repo.get_table(TABLE_VEC).await.unwrap();
-    let chunks = delta_chunk_count(&tbl).await;
+    let chunks = delta_chunks_on_disk(&repo_path).await;
     assert_eq!(
         chunks, 0,
         "phase5c (pre-delta-append): no delta chunk must be on disk (got \
          {chunks} chunks); the seam fired before the append ran"
     );
 
+    let repo = open_repo_vec(&repo_path).await;
+    let tbl = repo.get_table(TABLE_VEC).await.unwrap();
     let replayed = repo.recover_v2_inflight().await.expect("recovery");
     assert_eq!(replayed, 1, "inflight entry replayed once");
 

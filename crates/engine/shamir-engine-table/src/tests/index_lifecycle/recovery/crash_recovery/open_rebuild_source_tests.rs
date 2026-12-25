@@ -6,7 +6,10 @@ use std::sync::Arc;
 use shamir_engine_repo::RepoWriteDomain;
 use shamir_index::backend::{FtsMode, IndexBackend, IndexQuery, IndexResult};
 use shamir_index::kind::IndexKind;
+use shamir_index::persistence::{load_index2_metadata, save_persisted_index2_metadata};
+use shamir_index::state::IndexState;
 use shamir_index::tokenizer::token_identity;
+use shamir_index::vector::VectorBackend;
 use shamir_query_types::admin::CreateIndexOp;
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_storage::storage_in_memory::InMemoryStore;
@@ -52,6 +55,7 @@ impl Stores {
             Arc::clone(&domain),
             &permit,
             Some(Arc::clone(&mvcc)),
+            None,
         )
         .await
         .unwrap()
@@ -190,9 +194,22 @@ async fn vector_index_with_a_damaged_snapshot_is_rebuilt_from_the_rows() {
     let stores = Stores::new();
     let tbl = stores.open().await;
     let expected = fill(&tbl).await;
-    let id = backend(&tbl, true).await.descriptor().id;
+    let vector = backend(&tbl, true).await;
+    let id = vector.descriptor().id;
+    vector
+        .as_any()
+        .downcast_ref::<VectorBackend>()
+        .unwrap()
+        .snapshot_now(&stores.info)
+        .await
+        .unwrap();
+    drop(vector);
     drop(tbl);
     let manifest = RecordKey::from_slice(format!("__vec_snap__{id}.manifest").as_bytes());
+    assert!(
+        stores.info.get(manifest.clone()).await.is_ok(),
+        "a snapshot"
+    );
     stores
         .info
         .set(manifest, bytes::Bytes::from_static(b"damaged"))
@@ -218,6 +235,46 @@ async fn ranked_search_scores_survive_a_restart() {
     assert_eq!(text_hits(&tbl).await, before);
 
     // The pass after WAL replay replaces the statistics, it does not add.
-    tbl.refresh_index2_after_replay().await;
+    tbl.refresh_index2_after_replay().await.unwrap();
     assert_eq!(text_hits(&tbl).await, before);
+}
+
+/// The open backfills a `Building` index, then the pass after replay starts it
+/// over and fails on a replayed row. Red before: the failure lived in memory
+/// only and the stored index stayed `Ready` with part of its postings.
+#[tokio::test]
+async fn failed_refresh_of_a_building_index_is_persisted() {
+    let stores = Stores::new();
+    let tbl = stores.open().await;
+    let body = key_id(&tbl, "body").await;
+    let emb = key_id(&tbl, "emb").await;
+    tbl.interner().persist().await.unwrap();
+    let mut op = index_op("fts_idx", "fts", body);
+    op.fts_tokenizer = Some("ngram3".into());
+    tbl.create_index_v2(&op).await.unwrap();
+    tbl.insert(&row(emb, body, [1.0, 0.0, 0.0], "fox"))
+        .await
+        .unwrap();
+    drop(tbl);
+    let (_, mut persisted) = load_index2_metadata(&stores.info).await.unwrap().unwrap();
+    persisted.descriptors[0].state = IndexState::Building;
+    save_persisted_index2_metadata(persisted, &stores.info)
+        .await
+        .unwrap();
+
+    let tbl = stores.open().await;
+    // A replayed row: in the version log, over the ngram token budget.
+    let huge = row(emb, body, [1.0, 0.0, 0.0], &"a".repeat(1_048_580));
+    tbl.mvcc_store_ref()
+        .unwrap()
+        .set_versioned(
+            RecordKey::from_slice(RecordId::new().as_bytes()),
+            huge.to_bytes().unwrap(),
+        )
+        .await
+        .unwrap();
+    tbl.refresh_index2_after_replay().await.unwrap();
+
+    let (_, persisted) = load_index2_metadata(&stores.info).await.unwrap().unwrap();
+    assert_eq!(persisted.descriptors[0].state, IndexState::Failed);
 }

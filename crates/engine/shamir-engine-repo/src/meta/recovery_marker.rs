@@ -51,6 +51,19 @@ pub async fn save_last_committed_flushed(
     info_store.flush().await
 }
 
+/// Highest version proven applied to history and indexes; `None` if nothing is.
+pub async fn load_index_repaired_through(info_store: &Arc<dyn Store>) -> DbResult<Option<u64>> {
+    load_u64(info_store, MetaKey::IndexRepairedThrough).await
+}
+
+/// Call only once history and index changes through `version` are durable.
+pub async fn save_index_repaired_through(
+    info_store: &Arc<dyn Store>,
+    version: u64,
+) -> DbResult<()> {
+    save_u64(info_store, MetaKey::IndexRepairedThrough, version).await
+}
+
 /// Load the persisted snapshot of `next_tx_id`. Returns `Ok(None)`
 /// if never written. On repo open the gate seeds its counter from
 /// `max(this, max(WAL active txn_id))` so issued ids never collide.

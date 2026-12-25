@@ -19,6 +19,8 @@ impl TableManager {
         if regular_renames.is_empty() && unique_renames.is_empty() {
             return Ok(());
         }
+        self.hash_renamed_this_open
+            .store(true, std::sync::atomic::Ordering::Release);
 
         log::info!(
             "#997: recovering {} regular + {} unique in-progress hash RENAME(s)",

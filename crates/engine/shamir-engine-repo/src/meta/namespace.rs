@@ -90,6 +90,10 @@ pub enum MetaKey {
     /// Highest version whose index undo records need no WAL frame
     /// ([`crate::index_undo`]).
     IndexUndoFloor,
+
+    /// Highest version whose rows are in history and in every index; an open
+    /// repairs only the WAL frames above it.
+    IndexRepairedThrough,
 }
 
 impl MetaKey {
@@ -120,6 +124,7 @@ impl MetaKey {
             MetaKey::ReplicationSources => "_t.rsr",
             MetaKey::ReplicationTrust => "_t.rtr",
             MetaKey::IndexUndoFloor => "_t.iuf",
+            MetaKey::IndexRepairedThrough => "_t.irt",
         }
     }
 

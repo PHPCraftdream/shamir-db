@@ -7,11 +7,13 @@ use crate::table_manager::TableManager;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::StreamExt;
+use shamir_engine_repo::RepoWritePermit;
 use shamir_index::kind::IndexKind;
 use shamir_index::state::IndexState;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{RecordKey, Store};
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 type RowStream =
@@ -82,10 +84,24 @@ impl TableManager {
         }
     }
 
+    /// Base family half of the same: an open that built regular or unique
+    /// indexes from the rows (RENAME recovery, identity migration) builds
+    /// them again, now that the replayed rows are there.
+    pub async fn refresh_base_indexes_after_replay(
+        &self,
+        permit: &RepoWritePermit,
+    ) -> DbResult<()> {
+        if self.identity_migrated_this_open() || self.hash_renamed_this_open.load(Ordering::Acquire)
+        {
+            self.rerun_identity_migration_admitted(permit).await?;
+        }
+        Ok(())
+    }
+
     /// Call after WAL replay, on a table that had rows replayed: they reached
     /// the version log after the table opened. Vector graphs are not handled
     /// here; the caller re-derives them row by row.
-    pub async fn refresh_index2_after_replay(&self) {
+    pub async fn refresh_index2_after_replay(&self) -> DbResult<()> {
         for backend in self.index2_registry.all_backends().await {
             let id = backend.descriptor().id;
             if matches!(backend.descriptor().kind, IndexKind::Vector(_))
@@ -99,6 +115,9 @@ impl TableManager {
                 .get()
                 .is_some_and(|ids| ids.contains(&id));
             let result = if built_now {
+                // Durably `Building` before the postings go: a crash or an
+                // error from here on makes the next open start over.
+                self.save_index2_state(id, IndexState::Building).await?;
                 match backend.drop_all().await {
                     Ok(()) => self.backfill_index2_backend(backend.as_ref()).await,
                     Err(e) => Err(e),
@@ -106,15 +125,41 @@ impl TableManager {
             } else {
                 backend.rebuild(self.index_rebuild_rows()).await
             };
-            if let Err(e) = result {
-                let reason = format!(
-                    "index2 refresh after WAL replay failed for index '{}' (id={id}): {e} — \
-                     call TableManager::repair()",
-                    backend.descriptor().name
-                );
-                log::error!("{reason}");
-                self.index2_registry.set_failed(id, reason).await;
+            match result {
+                Ok(()) if built_now => {
+                    self.save_index2_state(id, IndexState::Ready).await?;
+                    self.clear_index2_identity_failure(id).await?;
+                }
+                Ok(()) => {}
+                Err(e) => {
+                    let reason = format!(
+                        "index2 refresh after WAL replay failed for index '{}' (id={id}): {e} — \
+                         call TableManager::repair()",
+                        backend.descriptor().name
+                    );
+                    log::error!("{reason}");
+                    if built_now {
+                        self.save_index2_identity_failure(id, reason.clone())
+                            .await?;
+                        self.index2_registry.set_failed(id, reason).await;
+                        shamir_index::persistence::save_index2_metadata(
+                            &self.index2_registry,
+                            &self.info_store,
+                        )
+                        .await?;
+                    } else {
+                        self.index2_registry.set_failed(id, reason).await;
+                    }
+                }
             }
         }
+        Ok(())
+    }
+
+    async fn save_index2_state(&self, id: u32, state: IndexState) -> DbResult<()> {
+        self.index2_registry.set_state(id, state).await;
+        shamir_index::persistence::save_index2_metadata(&self.index2_registry, &self.info_store)
+            .await?;
+        self.info_store.flush().await
     }
 }

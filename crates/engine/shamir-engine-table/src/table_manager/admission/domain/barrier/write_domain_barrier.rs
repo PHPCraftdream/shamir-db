@@ -153,8 +153,16 @@ impl TableManager {
         write_domain: Arc<RepoWriteDomain>,
         permit: &RepoWritePermit,
     ) -> DbResult<Self> {
-        Self::open_with_domain_admitted(name, data_store, info_store, write_domain, permit, None)
-            .await
+        Self::open_with_domain_admitted(
+            name,
+            data_store,
+            info_store,
+            write_domain,
+            permit,
+            None,
+            None,
+        )
+        .await
     }
 
     /// The open/create body behind `create_with_domain_admitted`. The
@@ -171,6 +179,7 @@ impl TableManager {
         write_domain: Arc<RepoWriteDomain>,
         permit: &RepoWritePermit,
         mvcc: Option<Arc<shamir_tx::MvccStore>>,
+        repo_interner: Option<InternerManager>,
     ) -> DbResult<Self> {
         write_domain.debug_check_permit(permit);
         // Recovery and rebuilds below may take long and touch this table alone.
@@ -181,7 +190,10 @@ impl TableManager {
                 mvcc.set_retention(policy).map_err(DbError::Validation)?;
             }
         }
-        let interner = InternerManager::new(Arc::clone(&info_store));
+        // Open-time recovery interns names: it needs the dictionary the
+        // table will serve with.
+        let interner =
+            repo_interner.unwrap_or_else(|| InternerManager::new(Arc::clone(&info_store)));
         let counter = Arc::new(RecordCounter::new_with_domain(
             Arc::clone(&info_store),
             Arc::clone(&write_domain),
@@ -314,6 +326,7 @@ impl TableManager {
             verify_call_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             identity_migrated_this_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             index2_built_this_open: Arc::default(),
+            hash_renamed_this_open: Arc::default(),
         };
 
         // Resolve covering-index included_fields string paths to interned ids.
