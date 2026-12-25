@@ -1,6 +1,6 @@
 # @shamir/client
 
-Pure-TypeScript client for **S.H.A.M.I.R. Database** — one shared platform-agnostic core with thin Node.js and Browser adapters over WebSocket + MessagePack + SCRAM-Argon2id authentication. No native bindings required.
+Pure-TypeScript client for **ShamirDB** — one shared platform-agnostic core with thin Node.js and Browser adapters over WebSocket + MessagePack + SCRAM-Argon2id authentication. No native bindings required.
 
 Node IPC `connectLocal` is not available in the browser entry.
 
