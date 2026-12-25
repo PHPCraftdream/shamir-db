@@ -223,3 +223,11 @@ async fn deleting_a_store_with_queued_writes_leaves_the_others_writing() {
     assert!(matches!(queued.await, Err(DbError::Storage(_))));
     assert_eq!(count(&survivor).await, 1);
 }
+
+/// Waiting writes enter a full queue in the order they arrived.
+#[tokio::test]
+async fn full_queue_admits_in_arrival_order() {
+    let order =
+        crate::storage_fjall::write_worker_test_seam::admission_order_of_a_full_queue().await;
+    assert_eq!(order, [1, 2, 3]);
+}

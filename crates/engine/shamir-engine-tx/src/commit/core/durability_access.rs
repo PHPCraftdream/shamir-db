@@ -405,7 +405,8 @@ impl RepoCore {
     }
 
     /// [`Self::undo_lost_index_writes`] of the commits with no frame in `entries`.
-    pub(crate) async fn undo_unlogged_index_writes(
+    #[doc(hidden)]
+    pub async fn undo_unlogged_index_writes(
         &self,
         entries: &[WalEntryV2],
     ) -> DbResult<Vec<(String, Vec<LostVectors>)>> {

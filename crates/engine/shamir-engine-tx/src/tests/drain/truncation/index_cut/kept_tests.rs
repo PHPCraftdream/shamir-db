@@ -8,7 +8,7 @@ use serial_test::serial;
 use shamir_engine_repo::index_undo::{index_undo_op, settle_index_undo};
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
-use shamir_storage::types::{KvOp, Repo, Store};
+use shamir_storage::types::{KvOp, Repo};
 use shamir_tx::{CommitVisibility, IndexFamily, IndexWriteOp, IsolationLevel, Provenance};
 use shamir_types::types::value::InnerValue;
 use shamir_wal::WalSink;
