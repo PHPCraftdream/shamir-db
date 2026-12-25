@@ -336,3 +336,9 @@ paths = ["docs/guide-docs/guide/07-operations.md"]
 crates = ["shamir-server"]
 propagate = "tests"
 reason = "shell tests of shamir-server read headings and examples of the operations guide"
+
+[[edge]]
+paths = ["tools/fuzz/seeds/**"]
+crates = ["shamir-fuzz-checks"]
+propagate = "tests"
+reason = "the seed tests of shamir-fuzz-checks replay the fuzz corpus"
