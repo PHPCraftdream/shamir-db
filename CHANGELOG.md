@@ -25,6 +25,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   `JSON.stringify`. A reply with an `abort_code` above
   `Number.MAX_SAFE_INTEGER` is refused as malformed.
 
+### Documentation site
+- New: the sources of a documentation site (`website/`), built from
+  `docs/guide-docs/` in English and Russian, with search. CI builds it and checks
+  its links; it is not published yet.
+
 ### Stop during the start
 - Fixed: a stop (`docker stop`, SIGTERM) that came while the server was starting
   was lost in a container, and the server ran until it was killed. The stop is
