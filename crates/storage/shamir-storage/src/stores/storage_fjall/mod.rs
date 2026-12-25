@@ -5,7 +5,6 @@ pub use store::FjallStore;
 
 mod persist;
 mod repo;
-mod shared_writer;
 mod store;
 mod worker;
 
@@ -22,3 +21,7 @@ pub(crate) mod write_worker_test_seam;
 
 #[cfg(test)]
 pub(crate) mod atomic_batch_test_seam;
+
+#[cfg(test)]
+#[path = "../../tests/stores/storage_fjall_tests/write_thread/idle_tests.rs"]
+mod idle_tests;

@@ -1,7 +1,6 @@
 //! `FjallStore` — one keyspace behind the `Store` trait.
 use super::persist::persist_sync_all;
-use super::shared_writer::SharedWriter;
-use super::worker::{submit, WriteJob};
+use super::worker::{submit, WorkerSettings, WriteJob, WriteWorker};
 use crate::error::{DbError, DbResult};
 use crate::types::{KvOp, RecordKey, Store};
 use async_stream::stream;
@@ -21,11 +20,16 @@ pub struct FjallStore {
     /// to a per-database WAL, not per-keyspace, so durability is
     /// the database's concern.
     pub(super) db: Arc<Database>,
-    /// The database's write thread. `insert` and `transact` of every store
-    /// run on it one at a time in channel admission order; ordering against
-    /// other routes is not guaranteed. `set`/`remove` and reads stay on
-    /// `spawn_blocking`: see the worker's module comment.
-    pub(super) writer: Arc<SharedWriter>,
+    /// Write queue (task #536), created on first `insert`/`transact`. Those
+    /// two have NO embedded read and run on the queue's thread one at a time
+    /// in channel admission order. Concurrent invocation order and ordering
+    /// across handles or routes are not guaranteed. `set`/`remove` and reads
+    /// stay on `spawn_blocking`: see the worker's module comment.
+    ///
+    /// The thread starts with a job and ends when idle, so a store that no
+    /// longer writes holds none.
+    pub(super) worker: std::sync::OnceLock<WriteWorker>,
+    pub(super) worker_settings: WorkerSettings,
 }
 
 impl FjallStore {
@@ -41,6 +45,16 @@ impl FjallStore {
             .rotate_memtable_and_wait()
             .expect("memtable rotation + flush must succeed");
     }
+
+    pub(super) fn worker(&self) -> &WriteWorker {
+        self.worker.get_or_init(|| {
+            WriteWorker::new(
+                self.keyspace.clone(),
+                self.db.clone(),
+                self.worker_settings.clone(),
+            )
+        })
+    }
 }
 
 #[async_trait]
@@ -48,12 +62,12 @@ impl Store for FjallStore {
     async fn insert(&self, value: Bytes) -> DbResult<RecordKey> {
         // No collision probe is made; see exec_insert for the probabilistic
         // uniqueness and overwrite contract.
-        let keyspace = self.keyspace.clone();
-        submit(self.writer.worker()?.sender(), |reply| WriteJob::Insert {
-            keyspace,
-            value,
-            reply,
-        })
+        let worker = self.worker();
+        submit(
+            worker.sender(),
+            || worker.ensure_thread(),
+            |reply| WriteJob::Insert { value, reply },
+        )
         .await
     }
 
@@ -294,12 +308,12 @@ impl Store for FjallStore {
         }
         // This worker orders jobs by channel admission, not against writes
         // through other routes or handles.
-        let keyspace = self.keyspace.clone();
-        submit(self.writer.worker()?.sender(), |reply| WriteJob::Transact {
-            keyspace,
-            ops,
-            reply,
-        })
+        let worker = self.worker();
+        submit(
+            worker.sender(),
+            || worker.ensure_thread(),
+            |reply| WriteJob::Transact { ops, reply },
+        )
         .await
     }
 

@@ -8,40 +8,27 @@ use crate::error::DbResult;
 use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
 
-/// A keyspace of a throwaway database; the hand-driven queues never write it.
-fn scratch_keyspace() -> (tempfile::TempDir, fjall::Database, fjall::Keyspace) {
-    let dir = tempfile::tempdir().unwrap();
-    let db = fjall::Database::builder(dir.path()).open().unwrap();
-    let keyspace = db
-        .keyspace("seam", fjall::KeyspaceCreateOptions::default)
-        .unwrap();
-    (dir, db, keyspace)
-}
-
-fn tjob(keyspace: &fjall::Keyspace) -> impl FnOnce(oneshot::Sender<DbResult<()>>) -> WriteJob + '_ {
-    move |reply| WriteJob::Transact {
-        keyspace: keyspace.clone(),
+fn tjob(reply: oneshot::Sender<DbResult<()>>) -> WriteJob {
+    WriteJob::Transact {
         ops: Vec::new(),
         reply,
     }
 }
 
 pub async fn submit_closed() -> DbResult<()> {
-    let (_dir, _db, keyspace) = scratch_keyspace();
     let (tx, rx) = mpsc::channel(1);
     drop(rx);
-    submit(&tx, tjob(&keyspace)).await
+    submit(&tx, || {}, tjob).await
 }
 
 pub async fn submit_dropped_reply() -> DbResult<()> {
-    let (_dir, _db, keyspace) = scratch_keyspace();
     let (tx, mut rx) = mpsc::channel(1);
     let worker = std::thread::spawn(move || {
         if let Some(WriteJob::Transact { reply, .. }) = rx.blocking_recv() {
             drop(reply);
         }
     });
-    let result = submit(&tx, tjob(&keyspace)).await;
+    let result = submit(&tx, || {}, tjob).await;
     drop(tx);
     let _ = worker.join();
     result
@@ -74,9 +61,8 @@ pub(crate) fn notify_submit_full_for_tests() {
 pub async fn submit_full_queue_pends_until_released(
     release_rx: oneshot::Receiver<()>,
 ) -> DbResult<()> {
-    let (_dir, _db, keyspace) = scratch_keyspace();
     let (tx, mut rx) = mpsc::channel::<WriteJob>(1);
-    tx.try_send(tjob(&keyspace)(oneshot::channel().0)).ok();
+    tx.try_send(tjob(oneshot::channel().0)).ok();
     let worker = std::thread::spawn(move || {
         if release_rx.blocking_recv().is_err() {
             return;
@@ -87,7 +73,7 @@ pub async fn submit_full_queue_pends_until_released(
             }
         }
     });
-    let result = submit(&tx, tjob(&keyspace)).await;
+    let result = submit(&tx, || {}, tjob).await;
     drop(tx);
     let _ = worker.join();
     result
@@ -97,20 +83,17 @@ pub async fn submit_full_queue_pends_until_released(
 /// arrives after a slot has just been freed: the order the jobs reach the
 /// consumer in.
 pub async fn admission_order_of_a_full_queue() -> Vec<usize> {
-    let (_dir, _db, keyspace) = scratch_keyspace();
     let (tx, mut rx) = mpsc::channel::<WriteJob>(1);
-    tx.try_send(tjob(&keyspace)(oneshot::channel().0)).ok();
+    tx.try_send(tjob(oneshot::channel().0)).ok();
     let tagged = |tag: usize| {
-        let keyspace = keyspace.clone();
         move |reply| WriteJob::Insert {
-            keyspace,
             value: Bytes::from(vec![tag as u8]),
             reply,
         }
     };
-    let mut a = Box::pin(submit::<crate::types::RecordKey>(&tx, tagged(1)));
-    let mut b = Box::pin(submit::<crate::types::RecordKey>(&tx, tagged(2)));
-    let mut c = Box::pin(submit::<crate::types::RecordKey>(&tx, tagged(3)));
+    let mut a = Box::pin(submit::<crate::types::RecordKey>(&tx, || {}, tagged(1)));
+    let mut b = Box::pin(submit::<crate::types::RecordKey>(&tx, || {}, tagged(2)));
+    let mut c = Box::pin(submit::<crate::types::RecordKey>(&tx, || {}, tagged(3)));
     assert!(futures::poll!(&mut a).is_pending());
     assert!(futures::poll!(&mut b).is_pending());
     // Frees the only slot; `c` must not take it ahead of `a` and `b`.

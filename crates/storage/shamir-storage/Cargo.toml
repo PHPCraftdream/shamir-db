@@ -15,9 +15,6 @@ default = ["all-backends"]
 # Convenience meta-feature: enables every concrete backend.
 all-backends = ["fjall"]
 
-# Test-only observers (never enabled by a production dependency).
-test-util = []
-
 # Per-backend features. Each one toggles its `dep:<crate>` so the
 # corresponding storage engine + the `storage_*` module + the matching
 # `BoxRepo` / `BoxRepoFactory` variant only compile when asked for.

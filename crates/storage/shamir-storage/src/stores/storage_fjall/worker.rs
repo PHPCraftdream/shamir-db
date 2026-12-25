@@ -4,26 +4,37 @@ use bytes::Bytes;
 use fjall::{Database, Keyspace};
 use shamir_types::types::record_id::RecordId;
 use std::io;
-use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::sync::atomic::{fence, AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{JoinHandle, Thread};
+use std::time::{Duration, Instant};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task;
 
 #[cfg(test)]
 use super::write_worker_test_seam;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+#[cfg(test)]
+use tokio::sync::watch;
 
 // ============================================================================
-// Write worker (task #536) — one dedicated OS thread per open Database that
-// serializes the writes with NO embedded read (insert / transact) of all its
-// stores (#2552).
+// Write worker (task #536) — at most one OS thread per FjallStore that
+// serializes point-writes with NO embedded read (insert / transact) submitted
+// against this store. The thread ends when idle (#2552).
 //
-// Why writes but NOT reads: fjall 3.1.13 `Keyspace::insert`/`remove` and
-// `WriteBatch::commit` hold the per-Database journal-writer `Mutex` for the
-// journal write and the memtable apply. Outside it, and so parallel across
-// threads before #2552, are only the key/value copies and the backpressure
-// after the write; the latter can sleep while a keyspace is stalled, which
-// now delays the queued writes of every store. Reads, by contrast, clone an immutable snapshot under
+// Why a thread per store and not one per Database: fjall sleeps inside a write
+// while a keyspace is throttled, so on a shared thread a bulk-loaded store
+// makes its neighbours wait for seconds.
+//
+// Why writes but NOT reads: fjall's `Keyspace::insert`/`remove` each acquire
+// the per-Database journal-writer `Mutex` (`journal.get_writer()`) for the
+// full duration of the op (verified against fjall 3.1.6
+// `src/keyspace/mod.rs`), so every write in a Database ALREADY serializes on
+// one mutex regardless of the calling thread — routing them onto one worker
+// loses NO parallelism. Reads, by contrast, clone an immutable snapshot under
 // a brief shared lock and then proceed lock-free, so many threads read a hot
 // keyspace truly in parallel; funnelling reads through one worker would cap a
 // hot table's read throughput at a single thread's serial rate. Reads
@@ -54,13 +65,11 @@ use super::write_worker_test_seam;
 pub(super) enum WriteJob {
     /// `insert(value)` — generates a fresh key on the worker, returns it.
     Insert {
-        keyspace: Keyspace,
         value: Bytes,
         reply: oneshot::Sender<DbResult<RecordKey>>,
     },
     /// `transact(ops)` — mixed-op batch.
     Transact {
-        keyspace: Keyspace,
         ops: Vec<KvOp>,
         reply: oneshot::Sender<DbResult<()>>,
     },
@@ -73,40 +82,170 @@ pub(super) enum WriteJob {
 }
 
 /// Bound chosen well above realistic in-flight write fan-out.
-const QUEUE_DEPTH: usize = 1024;
+pub(super) const QUEUE_DEPTH: usize = 1024;
 
-/// Owns the dedicated write thread and the channel into it. One per open
-/// Database. On drop the sender is closed and the thread is joined so the
-/// worker is reaped deterministically.
-///
-/// The thread holds only the `Database` and the keyspaces inside queued jobs,
-/// never the owner of this struct, so it cannot drop (and join) itself.
-pub(super) struct WriteWorker {
-    /// `Option` so `Drop` can close the channel (take → drop) BEFORE joining
-    /// the thread; joining while the sender is still open would deadlock.
-    tx: Option<mpsc::Sender<WriteJob>>,
+/// A write thread ends after this long without a job.
+const IDLE_BEFORE_END: Duration = Duration::from_secs(10);
+
+/// What the repository hands to the write worker of each of its stores.
+#[derive(Clone)]
+pub(super) struct WorkerSettings {
+    pub(super) idle: Duration,
+    #[cfg(test)]
+    pub(super) probe: Arc<ThreadProbe>,
+}
+
+impl Default for WorkerSettings {
+    fn default() -> Self {
+        Self {
+            idle: IDLE_BEFORE_END,
+            #[cfg(test)]
+            probe: Arc::default(),
+        }
+    }
+}
+
+/// cfg(test): write threads of one repository, and seams into their life.
+#[cfg(test)]
+pub(super) struct ThreadProbe {
+    pub(super) threads: watch::Sender<Threads>,
+    /// Thread starts still to be refused.
+    pub(super) fail_spawns: AtomicUsize,
+    /// Hold the next ending thread at this point: `(point, entered, release)`.
+    pub(super) pause: Mutex<Option<Pause>>,
+}
+
+#[cfg(test)]
+pub(super) type Pause = (
+    EndPoint,
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct Threads {
+    pub(super) live: usize,
+    pub(super) started: usize,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum EndPoint {
+    /// Marked as not running, queue not yet looked at.
+    Deciding,
+    /// Queue seen empty, the lock still held.
+    Decided,
+}
+
+#[cfg(test)]
+impl Default for ThreadProbe {
+    fn default() -> Self {
+        Self {
+            threads: watch::channel(Threads::default()).0,
+            fail_spawns: AtomicUsize::new(0),
+            pause: Mutex::new(None),
+        }
+    }
+}
+
+#[cfg(test)]
+impl ThreadProbe {
+    fn reach(&self, point: EndPoint) {
+        let pause = {
+            let mut armed = self.pause.lock().unwrap_or_else(PoisonError::into_inner);
+            armed.take_if(|(at, _, _)| *at == point)
+        };
+        if let Some((_, entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
+    }
+}
+
+/// Owned by the slot while no thread runs, by the thread while one does.
+struct Slot {
+    queue: Option<mpsc::Receiver<WriteJob>>,
     handle: Option<JoinHandle<()>>,
 }
 
+struct Shared {
+    /// Thread start and end only: never per job, never across `.await`.
+    slot: Mutex<Slot>,
+    /// Written under `slot`, read without it.
+    running: AtomicBool,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Debug)]
+struct WorkerStartError(Arc<io::Error>);
+
+impl std::fmt::Display for WorkerStartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for WorkerStartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// The write queue of one [`FjallStore`] and the thread that drains it. The
+/// queue lives as long as the store; the thread comes and goes.
+///
+/// No job is lost when a thread ends, by this argument. A submitter sends,
+/// fences, then reads `running`. An ending thread, holding `slot`, clears
+/// `running`, fences, then looks at the queue. With the two fences either the
+/// submitter reads `false`, or the thread sees the job and stays. A submitter
+/// that read `false` takes `slot`, so it comes after the thread has either
+/// stayed (`running` is `true` again) or returned the queue, and then starts a
+/// new thread. There is one queue for the life of the store, so jobs keep their
+/// admission order over a restart.
+///
+/// A thread releases the keyspace and database before it gives up `slot` at its
+/// end, and never holds the store, so it cannot join itself.
+pub(super) struct WriteWorker {
+    /// `Option` so `Drop` can close the queue BEFORE joining the thread.
+    tx: Option<mpsc::Sender<WriteJob>>,
+    shared: Arc<Shared>,
+    keyspace: Keyspace,
+    db: Arc<Database>,
+    settings: WorkerSettings,
+}
+
 impl WriteWorker {
-    /// Spawn the worker thread. It drains jobs one-at-a-time in channel
-    /// admission order. Concurrent invocation order is not guaranteed; await
-    /// preceding writes when ordering matters. Other write routes and
-    /// repository batches are not sequenced by this worker.
-    ///
-    /// The channel is bounded so a burst of submitters applies backpressure;
-    /// waiting submitters are admitted first come, first served.
-    pub(super) fn spawn(db: Arc<Database>) -> io::Result<Self> {
+    /// Starts no thread. The queue is bounded so a burst of submitters applies
+    /// backpressure; waiting submitters are admitted first come, first served.
+    pub(super) fn new(keyspace: Keyspace, db: Arc<Database>, settings: WorkerSettings) -> Self {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
-
-        let handle = std::thread::Builder::new()
-            .name("fjall-write-worker".to_string())
-            .spawn(move || Self::run(rx, db))?;
-
-        Ok(Self {
+        Self {
             tx: Some(tx),
-            handle: Some(handle),
-        })
+            shared: Arc::new(Shared {
+                slot: Mutex::new(Slot {
+                    queue: Some(rx),
+                    handle: None,
+                }),
+                running: AtomicBool::new(false),
+            }),
+            keyspace,
+            db,
+            settings,
+        }
     }
 
     /// The live sender. `tx` is only ever `None` inside `Drop`, so this never
@@ -117,23 +256,121 @@ impl WriteWorker {
             .expect("fjall write worker sender used after drop")
     }
 
-    /// The drain loop. Exits when the sender is dropped and the queue is
-    /// empty. A dropped reply receiver (caller went away) is ignored.
-    fn run(mut rx: mpsc::Receiver<WriteJob>, db: Arc<Database>) {
-        while let Some(job) = rx.blocking_recv() {
+    /// Call after every send: starts a thread unless one is running. If none
+    /// can be started, every queued job is answered with the error and not
+    /// executed; the next job tries again.
+    pub(super) fn ensure_thread(&self) {
+        fence(Ordering::SeqCst);
+        if self.shared.running.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut slot = self.shared.lock();
+        if self.shared.running.load(Ordering::SeqCst) {
+            return;
+        }
+        match self.spawn() {
+            Ok(handle) => {
+                // A replaced handle belongs to a thread that holds nothing.
+                slot.handle = Some(handle);
+                self.shared.running.store(true, Ordering::SeqCst);
+            }
+            Err(error) => {
+                let error = Arc::new(error);
+                if let Some(queue) = slot.queue.as_mut() {
+                    for _ in 0..queue.len() {
+                        let Ok(job) = queue.try_recv() else { break };
+                        job.fail(DbError::Io(io::Error::new(
+                            error.kind(),
+                            WorkerStartError(Arc::clone(&error)),
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    fn spawn(&self) -> io::Result<JoinHandle<()>> {
+        #[cfg(test)]
+        if self
+            .settings
+            .probe
+            .fail_spawns
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected spawn failure",
+            ));
+        }
+        let shared = Arc::clone(&self.shared);
+        let keyspace = self.keyspace.clone();
+        let db = Arc::clone(&self.db);
+        let settings = self.settings.clone();
+        // Counted before the start so that the thread's own decrement follows.
+        #[cfg(test)]
+        settings.probe.threads.send_modify(|t| t.live += 1);
+        let spawned = std::thread::Builder::new()
+            .name("fjall-write-worker".to_string())
+            .spawn(move || Self::run(shared, keyspace, db, settings));
+        #[cfg(test)]
+        self.settings.probe.threads.send_modify(|t| match &spawned {
+            Ok(_) => t.started += 1,
+            Err(_) => t.live -= 1,
+        });
+        spawned
+    }
+
+    /// The drain loop. Ends when the queue is closed and empty, or after
+    /// `idle` without a job. A dropped reply receiver is ignored.
+    fn run(shared: Arc<Shared>, keyspace: Keyspace, db: Arc<Database>, settings: WorkerSettings) {
+        // Blocks until the starter has marked the thread as running.
+        let Some(mut queue) = shared.lock().queue.take() else {
+            return;
+        };
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let mut end_at = None;
+        loop {
+            let job = match queue.poll_recv(&mut cx) {
+                Poll::Ready(Some(job)) => job,
+                Poll::Ready(None) => break,
+                Poll::Pending => {
+                    // The clock is read only when there is nothing to do.
+                    let now = Instant::now();
+                    let at = *end_at.get_or_insert(now + settings.idle);
+                    if now < at {
+                        std::thread::park_timeout(at - now);
+                        continue;
+                    }
+                    let mut slot = shared.lock();
+                    shared.running.store(false, Ordering::SeqCst);
+                    fence(Ordering::SeqCst);
+                    #[cfg(test)]
+                    settings.probe.reach(EndPoint::Deciding);
+                    match queue.try_recv() {
+                        Ok(job) => {
+                            shared.running.store(true, Ordering::SeqCst);
+                            job
+                        }
+                        Err(_) => {
+                            #[cfg(test)]
+                            settings.probe.reach(EndPoint::Decided);
+                            drop((keyspace, db));
+                            slot.queue = Some(queue);
+                            #[cfg(test)]
+                            settings.probe.threads.send_modify(|t| t.live -= 1);
+                            return;
+                        }
+                    }
+                }
+            };
+            end_at = None;
             match job {
-                WriteJob::Insert {
-                    keyspace,
-                    value,
-                    reply,
-                } => {
+                WriteJob::Insert { value, reply } => {
                     let _ = reply.send(exec_insert(&keyspace, value));
                 }
-                WriteJob::Transact {
-                    keyspace,
-                    ops,
-                    reply,
-                } => {
+                WriteJob::Transact { ops, reply } => {
                     let _ = reply.send(exec_transact(&db, &keyspace, ops));
                 }
                 #[cfg(test)]
@@ -143,10 +380,29 @@ impl WriteWorker {
                 }
             }
         }
+        drop((keyspace, db));
+        #[cfg(test)]
+        settings.probe.threads.send_modify(|t| t.live -= 1);
     }
 }
 
-/// Submit a job to the worker and await its oneshot reply.
+impl WriteJob {
+    fn fail(self, error: DbError) {
+        match self {
+            WriteJob::Insert { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            WriteJob::Transact { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            #[cfg(test)]
+            WriteJob::Park { .. } => {}
+        }
+    }
+}
+
+/// Submit a job and await its oneshot reply. `admitted` runs right after the
+/// job is queued, with no `.await` between.
 ///
 /// Worker-gone (closed channel) and dropped-reply failures map onto
 /// `DbError::Internal`, matching the old `spawn_blocking` path's
@@ -156,6 +412,7 @@ impl WriteWorker {
 /// a full queue parks this TASK in the channel's FIFO wait list.
 pub(super) async fn submit<T>(
     tx: &mpsc::Sender<WriteJob>,
+    admitted: impl FnOnce(),
     build: impl FnOnce(oneshot::Sender<DbResult<T>>) -> WriteJob,
 ) -> DbResult<T> {
     let closed =
@@ -171,6 +428,7 @@ pub(super) async fn submit<T>(
     };
     let (reply_tx, reply_rx) = oneshot::channel();
     permit.send(build(reply_tx));
+    admitted();
     match reply_rx.await {
         Ok(result) => result,
         Err(_) => Err(DbError::Internal(
@@ -181,10 +439,10 @@ pub(super) async fn submit<T>(
 
 impl Drop for WriteWorker {
     fn drop(&mut self) {
-        // Close the channel FIRST so the drain loop exits, THEN join. Queued
-        // jobs are drained before the loop sees the closed channel.
+        // Close the queue FIRST so a running thread drains it and exits.
         drop(self.tx.take());
-        if let Some(handle) = self.handle.take() {
+        let handle = self.shared.lock().handle.take();
+        if let Some(handle) = handle {
             // A panic inside the worker would surface here as an `Err`; ignore
             // it rather than double-panic during unwind.
             join_off_the_runtime(handle);

@@ -55,8 +55,7 @@
 //! - `one_db/<op>/stores_<n>/writers_<m>` — `m` concurrent `insert` or
 //!   `transact` calls spread over `n` stores of one database (#2552). A filter
 //!   starting with `one_db` runs only these and skips the large seed. Public
-//!   API only: `crates/storage/shamir-storage/benches/write_thread_ab.py` builds this file against two
-//!   revisions.
+//!   API only, so this file also builds against older revisions.
 //! - `throttle_scenario` — run alone by that argument: a bulk load throttles
 //!   store A while store B gets paced small inserts; prints B's latency and
 //!   A's total time, and fails if A was never throttled.

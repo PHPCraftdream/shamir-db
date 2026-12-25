@@ -82,12 +82,19 @@ def throttle(binaries, checkouts, scratch, work, pairs):
             runs[side].append({key: int(fields[key]) for key in SCENARIO_KEYS})
         (work / "throttle.json").write_text(json.dumps(runs, indent=2) + "\n")
     lines = [f"Throttled store A, paced inserts into store B, median of {pairs} runs:", "",
-             "| value | baseline | candidate | ratio |", "|---|---:|---:|---:|"]
+             "| value | baseline | baseline min..max | candidate | ratio |",
+             "|---|---:|---:|---:|---:|"]
+    worse = []
     for key in SCENARIO_KEYS:
-        base = statistics.median(r[key] for r in runs["baseline"])
+        old = [r[key] for r in runs["baseline"]]
+        base = statistics.median(old)
         cand = statistics.median(r[key] for r in runs["candidate"])
         ratio = f"{cand / base:.3f}" if base else "-"
-        lines.append(f"| {key} | {base:.0f} | {cand:.0f} | {ratio} |")
+        lines.append(f"| {key} | {base:.0f} | {min(old)}..{max(old)} | {cand:.0f} | {ratio} |")
+        if key in ("b_p50_us", "b_p99_us") and cand > max(old):
+            worse.append(key)
+    lines.append("")
+    lines.append(f"Neighbour worse than every baseline run: {', '.join(worse) or 'no'}")
     return "\n".join(lines) + "\n"
 
 
