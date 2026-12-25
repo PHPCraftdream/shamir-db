@@ -955,11 +955,6 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   invisible), torn or reordered sectors, a drive that ignores flushes, the
   network server, `backup`, `restore` and replication, and Windows and macOS.
 
-- **Vector search after a restart.** Without a snapshot of a vector index the
-  graph is rebuilt from the table's raw data store, which does not hold the rows
-  of a versioned table: check vector results after a restart and create the
-  index again if rows are missing.
-
 ## 10. Repo engines
 
 - **`hybrid` repo engine.** `CREATE REPO

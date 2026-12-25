@@ -19,6 +19,10 @@ impl TableManager {
         if regular_renames.is_empty() && unique_renames.is_empty() {
             return Ok(());
         }
+        // Stored before the tombstones can be cleared.
+        self.mark_needs_refresh(|mark| mark.base = true).await?;
+        self.base_needs_refresh
+            .store(true, std::sync::atomic::Ordering::Release);
 
         log::info!(
             "#997: recovering {} regular + {} unique in-progress hash RENAME(s)",

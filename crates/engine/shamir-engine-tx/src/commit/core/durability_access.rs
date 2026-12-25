@@ -1,6 +1,9 @@
 use super::repo_core::RepoCore;
+use crate::index2::kind::IndexKind;
+use crate::index2::state::IndexState;
 use crate::meta::recovery_marker::{
-    load_count_seal, load_last_committed, save_count_seal, CountSeal,
+    load_count_seal, load_index_repaired_through, load_last_committed, save_count_seal,
+    save_index_repaired_through, CountSeal,
 };
 use crate::meta::repo_identity::RepoIdentity;
 use crate::repo::changelog_store::write_domain::RepoWriteDomain;
@@ -11,16 +14,76 @@ use crate::repo::index_undo::{
 };
 use crate::repo::journal::backend::durability_handle::retention_gate::RetentionGate;
 use crate::repo::RepoWritePermit;
-use crate::table::table_store_names;
+use crate::table::{table_store_names, TableManager};
 use crate::tx::drain::truncation_lease::TruncationLease;
 use crate::tx::drain::truncation_pin_guard::TruncationPinGuard;
-use shamir_collections::TFxSet;
+use shamir_collections::{TFxMap, TFxSet};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{Repo as _, Store};
 use shamir_types::types::record_id::RecordId;
+use shamir_wal::{WalEntryV2, WalOpV2};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Rows read and written per delta chunk.
+const VECTOR_REPAIR_BATCH: usize = 1000;
+
+/// Give each row the vector its surviving state has, as a new delta chunk and
+/// in the live graph. Only `Ready` vector backends are written: the delta
+/// counter of a `Failed` one is not seeded and chunk 0 would be overwritten.
+async fn rewrite_row_vectors(table: &TableManager, ids: TFxSet<RecordId>) -> DbResult<()> {
+    let registry = table.index2_registry();
+    let mut backends = Vec::new();
+    for backend in registry.all_backends().await {
+        let descriptor = backend.descriptor();
+        if matches!(descriptor.kind, IndexKind::Vector(_))
+            && registry.state_of(descriptor.id).await == Some(IndexState::Ready)
+        {
+            backends.push(backend);
+        }
+    }
+    if backends.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<RecordId> = ids.into_iter().collect();
+    for batch in ids.chunks(VECTOR_REPAIR_BATCH) {
+        let mut rows = Vec::with_capacity(batch.len());
+        for &id in batch {
+            match table.get(id).await {
+                Ok(row) => rows.push((id, Some(row))),
+                Err(DbError::NotFound(_)) => rows.push((id, None)),
+                Err(e) => return Err(e),
+            }
+        }
+        for backend in &backends {
+            let mut vecs = Vec::new();
+            let mut deleted = Vec::new();
+            for (id, row) in &rows {
+                match row.as_ref().and_then(|row| backend.vector_of(row)) {
+                    Some(vector) => vecs.push((*id, vector)),
+                    None => deleted.push(*id),
+                }
+            }
+            let reserved = backend
+                .append_vector_delta(table.info_store(), &vecs, &deleted)
+                .await
+                .map_err(DbError::from)?;
+            let Some(chunk) = reserved else {
+                continue;
+            };
+            let turn = shamir_index::promote_ticket(Arc::clone(backend), chunk);
+            backend.wait_promote_turn(chunk).await;
+            backend
+                .promote_graph_batch(&vecs, &deleted)
+                .await
+                .map_err(DbError::from)?;
+            backend.mark_delta_applied(chunk);
+            drop(turn);
+        }
+    }
+    Ok(())
+}
 
 /// Shutdown-stage timing threshold: stages slower than this are logged.
 const STAGE_WARN_THRESHOLD: Duration = Duration::from_secs(1);
@@ -390,44 +453,72 @@ impl RepoCore {
         for (name, lost) in tables {
             let table = self.get_table_admitted(&name, permit).await?;
             let ids: TFxSet<RecordId> = lost.iter().flat_map(|l| l.rows.clone()).collect();
-            let mut rows = Vec::with_capacity(ids.len());
-            for id in ids {
-                match table.get(id).await {
-                    Ok(row) => rows.push((id, Some(row))),
-                    Err(DbError::NotFound(_)) => rows.push((id, None)),
-                    Err(e) => return Err(e),
-                }
-            }
-            for backend in table.index2_registry().all_backends().await {
-                let mut vecs = Vec::new();
-                let mut deleted = Vec::new();
-                for (id, row) in &rows {
-                    match row.as_ref().and_then(|row| backend.vector_of(row)) {
-                        Some(vector) => vecs.push((*id, vector)),
-                        None => deleted.push(*id),
-                    }
-                }
-                let reserved = backend
-                    .append_vector_delta(table.info_store(), &vecs, &deleted)
-                    .await
-                    .map_err(DbError::from)?;
-                let Some(chunk) = reserved else {
-                    continue;
-                };
-                let turn = shamir_index::promote_ticket(Arc::clone(&backend), chunk);
-                backend.wait_promote_turn(chunk).await;
-                backend
-                    .promote_graph_batch(&vecs, &deleted)
-                    .await
-                    .map_err(DbError::from)?;
-                backend.mark_delta_applied(chunk);
-                drop(turn);
-            }
+            rewrite_row_vectors(&table, ids).await?;
             table.info_store().flush().await?;
             self.repo.persist_once().await?;
             for l in lost {
                 discard_index_undo(table.info_store(), l.version).await?;
             }
+        }
+        Ok(())
+    }
+
+    /// Bring indexes up to date for the rows of the frames nothing proves
+    /// applied, then record them as proven. For the open (and offline replay)
+    /// only: a table the replay opened rebuilt its indexes before the replayed
+    /// rows were in history, and a live repository would race with writers.
+    pub async fn repair_replayed_index_state(
+        &self,
+        permit: &RepoWritePermit,
+        entries: &[WalEntryV2],
+    ) -> DbResult<()> {
+        let info = self.tx_info_store().await?;
+        let proven = load_index_repaired_through(&info).await?;
+        let mut replayed: TFxMap<u64, TFxSet<RecordId>> = TFxMap::default();
+        let mut repaired = Vec::new();
+        for entry in entries {
+            if proven.is_some_and(|through| entry.commit_version <= through) {
+                continue;
+            }
+            let replaced = self.replaced_tables(entry);
+            for op in &entry.ops {
+                if let WalOpV2::Put {
+                    table_id_interned,
+                    rid,
+                    ..
+                }
+                | WalOpV2::Delete {
+                    table_id_interned,
+                    rid,
+                } = op
+                {
+                    if !replaced.contains(table_id_interned) {
+                        replayed.entry(*table_id_interned).or_default().insert(*rid);
+                    }
+                }
+            }
+        }
+        if replayed.is_empty() {
+            return Ok(());
+        }
+        for (token, ids) in replayed {
+            let Some(table) = self.table_by_token_admitted(token, permit).await? else {
+                continue;
+            };
+            Box::pin(table.refresh_base_indexes_after_replay(permit)).await?;
+            table.refresh_index2_after_replay().await?;
+            rewrite_row_vectors(&table, ids).await?;
+            table.info_store().flush().await?;
+            repaired.push(table);
+        }
+        // History and postings first, then the record that vouches for them.
+        self.flush_all_history().await?;
+        self.repo.persist_once().await?;
+        let through = self.tx_gate().await?.last_committed();
+        save_index_repaired_through(&info, through).await?;
+        info.flush().await?;
+        for table in repaired {
+            table.clear_refresh_mark().await?;
         }
         Ok(())
     }
@@ -669,6 +760,11 @@ impl RepoCore {
             },
             _ => None,
         };
+        // A clean stop (commits quiesced, WAL drained, stores flushed) left
+        // every version through `marker` in history and in the indexes.
+        if kept.is_some() {
+            save_index_repaired_through(&info, marker).await?;
+        }
         let epoch = kept.unwrap_or_else(|| RecordId::new().0);
         // No fsync: a commit that survives a power loss raises the version
         // above `clean_at`, which voids the seal by itself.
