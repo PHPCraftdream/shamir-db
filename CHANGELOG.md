@@ -16,6 +16,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Power-loss test
+- Added: a weekly Linux check that drops unsynced data under the running engine
+  and verifies what survives. Until now the crash tests only killed the process,
+  which cannot show a missing fsync. What it does not cover is listed in
+  `docs/guide-docs/KNOWN_LIMITATIONS.md`.
+
 ### Stop during the start
 - Fixed: a stop (`docker stop`, SIGTERM) that came while the server was starting
   was lost in a container, and the server ran until it was killed. The stop is

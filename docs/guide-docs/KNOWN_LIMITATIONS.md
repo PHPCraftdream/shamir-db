@@ -942,8 +942,18 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   that step is only logged: the affected entries may be lost if the power fails
   before the directory reaches the disk. On Windows directory entries are not
   synced at all. There is no strict mode; run the manifest check again after a
-  suspected power loss. Survival of a real power loss is not covered by an
-  automatic test.
+  suspected power loss. Survival of a power loss by `backup` and `restore` is
+  not covered by an automatic test.
+
+- **What the power-loss test checks, and what it does not.** A weekly Linux job
+  (`power-loss.yml`, not a merge gate) runs the engine on a file system that
+  drops everything not fsync'd (LazyFS), cuts it at chosen points and reopens:
+  acknowledged `synced` writes are there, transactions are whole, indexes agree
+  with a scan, and with the default durability what survives is a prefix of the
+  writes. Not covered: a lost directory entry (the test file system keeps every
+  created, renamed and removed name, so a forgotten directory fsync stays
+  invisible), torn or reordered sectors, a drive that ignores flushes, the
+  network server, `backup`, `restore` and replication, and Windows and macOS.
 
 ## 10. Repo engines
 
