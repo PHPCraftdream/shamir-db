@@ -362,14 +362,14 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   conditions by `and`). Elsewhere rows are read one by one and are not ranked;
   their words are still compared as the field's `fts` index compares them.
   Words are compared as written, without word endings, on a field with no `fts`
-  index and in the filter of a live subscription.
+  index, in a `$cond` condition and in the filter of a live subscription.
 - **One vector index per table.** DDL refuses to create a second vector
   index on a table that already has one, regardless of field or
   dimension — `staged_vectors` in `TxContext` keys by table token (not
   index), and post-commit `promote_vectors` fans the same batch of
   vectors out to every vector backend on the table, so two indexes with
   different `dim` would cause a `DimMismatch` on promote. See
-  `docs/guide-docs/guide/06-search.md:151-160`.
+  `docs/guide-docs/guide/06-search.md:168-177`.
 - **No partial indexes, no TTL indexes, no geo indexes.**
 - **A crash during an index2 (`fts`/`functional`/`vector`) build always
   re-does the O(N) backfill on the next table open, even if the crash
