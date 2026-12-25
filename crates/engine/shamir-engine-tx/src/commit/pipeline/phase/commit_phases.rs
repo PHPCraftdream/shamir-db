@@ -344,7 +344,7 @@ pub(crate) async fn materialize_async_tail(
         }
         for (token, ops) in by_token {
             if let Err(e) = retry_materialize(MATERIALIZE_ATTEMPTS, || {
-                apply_index_batch(repo, token, &ops, tx_id, commit_version)
+                apply_index_batch(repo, token, &ops, tx_id, commit_version, false)
             })
             .await
             {
@@ -582,6 +582,51 @@ pub(crate) async fn promote_vectors(tx: &TxContext, repo: &RepoCore, commit_vers
     }
 }
 
+/// AsyncIndex writes its postings after the version is published, so after the
+/// drain may have truncated its frame: their undo record is written before. A
+/// table whose record fails is left to the drain, which writes postings only
+/// behind a durable WAL.
+pub(crate) async fn record_index_undo_ahead(
+    tx: &mut TxContext,
+    repo: &RepoCore,
+    commit_version: u64,
+) {
+    if !repo.has_persistent_wal() || tx.index_write_set.is_empty() {
+        return;
+    }
+    let mut by_token: TFxMap<u64, Vec<IndexWriteOp>> = TFxMap::default();
+    for (token, op) in &tx.index_write_set {
+        by_token.entry(*token).or_default().push(op.clone());
+    }
+    for (token, ops) in by_token {
+        if let Err(e) = record_table_undo(repo, token, &ops, commit_version).await {
+            log::warn!(
+                "commit_tx (async) index undo record failed for commit_version \
+                 {commit_version} table {token}: {e}; postings left to the drain"
+            );
+            tx.index_write_set.retain(|(table, _)| *table != token);
+            tx.async_prefix_failed = true;
+        }
+    }
+}
+
+async fn record_table_undo(
+    repo: &RepoCore,
+    token: u64,
+    ops: &[IndexWriteOp],
+    commit_version: u64,
+) -> Result<(), DbError> {
+    let Some(tbl) = repo.table_by_token(token).await? else {
+        return Ok(());
+    };
+    repo.note_index_undo(commit_version, token, tbl.name(), tbl.info_store())
+        .await?;
+    if let Some(record) = index_undo_op(tbl.info_store(), commit_version, ops).await? {
+        tbl.info_store().transact(vec![record]).await?;
+    }
+    Ok(())
+}
+
 /// Apply one table's staged index ops (Phase 5c).
 ///
 /// F-53b Step 2 (#878) / F-67 (#893) / F-74 (#901): advance the PER-INDEX
@@ -633,6 +678,7 @@ pub(crate) async fn apply_index_batch(
     ops: &[IndexWriteOp],
     _tx_id: u64,
     commit_version: u64,
+    record_undo: bool,
 ) -> Result<(), DbError> {
     // Test-only failure injection: simulate a persistent Phase 5c storage
     // error for a specific tx so a post-commit-point failure can be
@@ -669,9 +715,9 @@ pub(crate) async fn apply_index_batch(
 
         // These postings reach the store before the commit's WAL frame is on
         // disk: record how to take them back (see `repo::index_undo`).
-        let undo = if repo.has_persistent_wal() {
-            repo.drainer()
-                .note_index_undo(commit_version, token, tbl.info_store());
+        let undo = if record_undo && repo.has_persistent_wal() {
+            repo.note_index_undo(commit_version, token, tbl.name(), tbl.info_store())
+                .await?;
             index_undo_op(tbl.info_store(), commit_version, ops).await?
         } else {
             None

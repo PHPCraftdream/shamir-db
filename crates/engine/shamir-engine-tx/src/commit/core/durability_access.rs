@@ -6,7 +6,8 @@ use crate::meta::repo_identity::RepoIdentity;
 use crate::repo::changelog_store::write_domain::RepoWriteDomain;
 use crate::repo::durability_policy::DurabilityPolicy;
 use crate::repo::index_undo::{
-    discard_index_undo, load_index_undo_floor, settle_index_undo, LostVectors,
+    add_index_undo_table, discard_index_undo, forget_index_undo_tables, index_undo_tables,
+    load_index_undo_floor, settle_index_undo, LostVectors,
 };
 use crate::repo::journal::backend::durability_handle::retention_gate::RetentionGate;
 use crate::repo::RepoWritePermit;
@@ -216,11 +217,14 @@ impl RepoCore {
     /// Also exposes the recoverability watermark to embedded callers.
     pub async fn wal_group(&self) -> DbResult<Arc<shamir_wal::WalGroupCommit>> {
         self.repo_wal().await?;
-        self.durability_handle
+        let group = self
+            .durability_handle
             .wal_group
             .get()
             .cloned()
-            .ok_or_else(|| DbError::Internal("wal group not initialized".to_string()))
+            .ok_or_else(|| DbError::Internal("wal group not initialized".to_string()))?;
+        self.durability_handle.write_domain.set_wal(&group);
+        Ok(group)
     }
 
     pub(crate) async fn settle_unwritten_version(&self, version: u64) {
@@ -308,9 +312,38 @@ impl RepoCore {
         }
     }
 
+    /// Announce the undo record of `version` before it is written: the table
+    /// goes on the repository's list, the record to the drainer.
+    pub(crate) async fn note_index_undo(
+        &self,
+        version: u64,
+        token: u64,
+        table: &str,
+        store: &Arc<dyn Store>,
+    ) -> DbResult<()> {
+        let drainer = self.drainer();
+        if !drainer.index_undo_table_named(token) {
+            add_index_undo_table(&self.tx_info_store().await?, table).await?;
+            drainer.mark_index_undo_table_named(token);
+        }
+        drainer.remember_index_undo(version, token, store);
+        Ok(())
+    }
+
+    /// Empty the list of tables with undo records, so that the next open
+    /// touches none. Clean shutdown only, with commits stopped and drained.
+    async fn clear_index_undo_tables(&self) -> DbResult<()> {
+        if !self.drainer().forget_index_undo_tables() {
+            return Ok(());
+        }
+        let info = self.tx_info_store().await?;
+        let tables = index_undo_tables(&info).await?;
+        forget_index_undo_tables(&info, &tables).await
+    }
+
     /// Take back the postings of commits `lost` names, before anything reads
     /// them; returns the rows whose vectors must be repaired after replay.
-    /// Reads each info store without opening its table.
+    /// Reads the info stores of the listed tables without opening the tables.
     pub(crate) async fn undo_lost_index_writes(
         &self,
         lost: &(dyn Fn(u64) -> bool + Send + Sync),
@@ -319,10 +352,15 @@ impl RepoCore {
         if !self.has_persistent_wal() {
             return Ok(vectors);
         }
-        let floor = load_index_undo_floor(&self.tx_info_store().await?).await?;
+        let tx_info = self.tx_info_store().await?;
+        let listed = index_undo_tables(&tx_info).await?;
+        if listed.is_empty() {
+            return Ok(vectors);
+        }
+        let floor = load_index_undo_floor(&tx_info).await?;
         let lost_above_floor = |version: u64| version > floor && lost(version);
         let mut undone = false;
-        for name in self.list_table_names() {
+        for name in listed {
             let Some(config) = self.catalog.table_config(&name) else {
                 continue;
             };
@@ -666,6 +704,7 @@ impl RepoCore {
                 table.info_store_read_view().flush_drain().await?;
             }
         }
+        self.clear_index_undo_tables().await?;
         drop(permit);
         // The counts are durable before the record that vouches for them.
         self.repo.persist_once().await?;

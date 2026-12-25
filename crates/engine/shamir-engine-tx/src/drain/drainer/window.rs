@@ -108,9 +108,27 @@ impl Drainer {
         }
     }
 
+    pub(crate) fn index_undo_table_named(&self, table: u64) -> bool {
+        self.index_undo_tables.contains_sync(&table)
+    }
+
+    pub(crate) fn mark_index_undo_table_named(&self, table: u64) {
+        let _ = self.index_undo_tables.insert_sync(table, ());
+    }
+
+    /// True when no undo record is waiting; then no table is named any more.
+    /// Only with commits stopped.
+    pub(crate) fn forget_index_undo_tables(&self) -> bool {
+        let none_waiting = self.index_undo.is_empty();
+        if none_waiting {
+            self.index_undo_tables.retain_sync(|_, _| false);
+        }
+        none_waiting
+    }
+
     /// Remember an index undo record, to drop it once `version` is drained.
     /// Must be called before the version is published.
-    pub(crate) fn note_index_undo(&self, version: u64, table: u64, store: &Arc<dyn Store>) {
+    pub(crate) fn remember_index_undo(&self, version: u64, table: u64, store: &Arc<dyn Store>) {
         let _ = self
             .index_undo
             .insert_sync((version, table), Arc::clone(store));

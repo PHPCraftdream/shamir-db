@@ -14,7 +14,7 @@ use futures::StreamExt;
 use shamir_collections::{TFxMap, TFxSet};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{KvOp, RecordKey, Store};
-use shamir_tx::{IndexFamily, IndexWriteOp};
+use shamir_tx::IndexWriteOp;
 use shamir_types::types::record_id::RecordId;
 
 use crate::meta::recovery_marker::{encode_marker, load_u64};
@@ -22,6 +22,9 @@ use crate::meta::MetaKey;
 
 /// Key prefix of the records; the version follows, big-endian.
 const PREFIX: &[u8] = b"__index_undo__";
+/// Key prefix, in the repository's transaction store, of the tables that may
+/// hold records; the table name follows. An open visits only these.
+const TABLE_PREFIX: &[u8] = b"__index_undo_table__";
 const FORMAT: u8 = 1;
 const SCAN_BATCH: usize = 256;
 
@@ -55,14 +58,20 @@ pub struct IndexUndoOutcome {
     pub vectors: Vec<LostVectors>,
 }
 
-/// The batch entry that records `ops` of `version`, to be written together with
+/// The batch entry that records `ops` of `version`, to be written no later than
 /// them. `None` if nothing changes or an earlier attempt recorded it already.
+/// Call it while the locks that keep other commits off these keys are held.
 pub async fn index_undo_op(
     store: &Arc<dyn Store>,
     version: u64,
     ops: &[IndexWriteOp],
 ) -> DbResult<Option<KvOp>> {
-    if read(store, record_key(version)).await?.is_some() {
+    // The vector rows of the commit may be on record already.
+    let mut record = match read(store, record_key(version)).await? {
+        Some(bytes) => decode(&bytes)?,
+        None => Record::default(),
+    };
+    if !record.changes.is_empty() {
         return Ok(None);
     }
     let mut seen: TFxMap<Bytes, usize> = TFxMap::default();
@@ -77,18 +86,9 @@ pub async fn index_undo_op(
             changes[at].written = written;
             continue;
         }
-        // A posting without a value is named by its row and value: adding it
-        // means it was absent. Every other change reads what it replaces.
-        let adds_bare_posting = matches!(
-            op,
-            IndexWriteOp::SetPosting { value, provenance, .. }
-                if value.is_empty() && provenance.family != IndexFamily::Unique
-        );
-        let previous = if adds_bare_posting {
-            None
-        } else {
-            read(store, RecordKey::from(key.clone())).await?
-        };
+        // Always read: a staged posting may be in the store already, put there
+        // by a commit that came after this one was planned.
+        let previous = read(store, RecordKey::from(key.clone())).await?;
         seen.insert(key.clone(), changes.len());
         changes.push(Change {
             key: key.clone(),
@@ -100,10 +100,7 @@ pub async fn index_undo_op(
     if changes.is_empty() {
         return Ok(None);
     }
-    let record = Record {
-        changes,
-        vector_rows: Vec::new(),
-    };
+    record.changes = changes;
     Ok(Some(KvOp::Set(record_key(version), encode(&record))))
 }
 
@@ -193,6 +190,41 @@ pub async fn settle_index_undo(
     Ok(outcome)
 }
 
+/// Name `table` as one that may hold records. Call it before its first record.
+pub async fn add_index_undo_table(info_store: &Arc<dyn Store>, table: &str) -> DbResult<()> {
+    info_store
+        .transact(vec![KvOp::Set(table_key(table), Bytes::new())])
+        .await
+}
+
+pub async fn index_undo_tables(info_store: &Arc<dyn Store>) -> DbResult<Vec<String>> {
+    let mut tables = Vec::new();
+    let mut stream = info_store.scan_prefix_stream(Bytes::from_static(TABLE_PREFIX), SCAN_BATCH);
+    while let Some(batch) = stream.next().await {
+        for (key, _) in batch? {
+            let name = key
+                .as_slice()
+                .strip_prefix(TABLE_PREFIX)
+                .and_then(|name| std::str::from_utf8(name).ok())
+                .ok_or_else(corrupt)?;
+            tables.push(name.to_string());
+        }
+    }
+    Ok(tables)
+}
+
+/// Only for tables that hold no record and get none meanwhile.
+pub async fn forget_index_undo_tables(
+    info_store: &Arc<dyn Store>,
+    tables: &[String],
+) -> DbResult<()> {
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let ops = tables.iter().map(|name| KvOp::Remove(table_key(name)));
+    info_store.transact(ops.collect()).await
+}
+
 /// Highest version whose records need no WAL frame any more.
 pub async fn load_index_undo_floor(info_store: &Arc<dyn Store>) -> DbResult<u64> {
     Ok(load_u64(info_store, MetaKey::IndexUndoFloor)
@@ -215,6 +247,12 @@ fn record_key(version: u64) -> RecordKey {
     let mut key = Vec::with_capacity(PREFIX.len() + 8);
     key.extend_from_slice(PREFIX);
     key.extend_from_slice(&version.to_be_bytes());
+    RecordKey::from(Bytes::from(key))
+}
+
+fn table_key(table: &str) -> RecordKey {
+    let mut key = TABLE_PREFIX.to_vec();
+    key.extend_from_slice(table.as_bytes());
     RecordKey::from(Bytes::from(key))
 }
 

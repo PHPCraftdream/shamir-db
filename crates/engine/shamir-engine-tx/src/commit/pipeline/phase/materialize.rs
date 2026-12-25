@@ -210,7 +210,7 @@ pub(in crate::tx) async fn materialize(
             .into_iter()
             .map(|(token, ops)| async move {
                 let res = retry_materialize(MATERIALIZE_ATTEMPTS, || {
-                    apply_index_batch(repo, token, &ops, tx_id, commit_version)
+                    apply_index_batch(repo, token, &ops, tx_id, commit_version, true)
                 })
                 .await;
                 (token, res)
@@ -740,8 +740,8 @@ pub(crate) async fn apply_vector_delta_batch(
         backends.sort_by_key(|b| shamir_index::IndexBackend::descriptor(b.as_ref()).id);
         // The rows go on record before their chunk (see `repo::index_undo`).
         if repo.has_persistent_wal() && !(vecs.is_empty() && deleted.is_empty()) {
-            repo.drainer()
-                .note_index_undo(commit_version, token, &info_store);
+            repo.note_index_undo(commit_version, token, tbl.name(), &info_store)
+                .await?;
             let mut rows: Vec<_> = vecs.iter().map(|(rid, _)| *rid).collect();
             rows.extend_from_slice(deleted);
             record_vector_rows(&info_store, commit_version, rows).await?;

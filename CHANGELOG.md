@@ -24,8 +24,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   and a vector search could miss a row or rank a lost one.
 - Fixed: the change journal could serve an event of a lost write, and after a
   second power loss the repository could refuse to open.
+- Creating, renaming, dropping or repairing an index now waits for the
+  write-ahead log to reach the disk first.
 - Repositories written by an earlier version open as before; damage already in
   them is not repaired (create the index again).
+- Unsupported: opening a repository with a build from before this change after
+  this one has written to it, and then with this one again. As before,
+  pre-release versions have no in-place upgrade or downgrade.
 
 ### A new directory survives a power loss
 - On Linux a folder that had just been created (the data directory, a database
