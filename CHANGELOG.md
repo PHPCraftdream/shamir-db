@@ -60,6 +60,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   or dropped and a new table took its name, a late write of the old table could
   appear in the new one.
 - A table rename copies rows only after the write-ahead log is on disk.
+- Fixed: a read of the state at a point in time, made right after a
+  transaction, could return the state before it, or fail with "no committed
+  version" on a new table.
 
 ### A new directory survives a power loss
 - On Linux a folder that had just been created (the data directory, a database

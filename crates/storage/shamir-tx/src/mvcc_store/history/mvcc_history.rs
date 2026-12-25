@@ -87,13 +87,23 @@ impl MvccStore {
     /// rebuild. The first lookup scans history once; each rebuild and lookup
     /// costs O(N) and O(log N + K), respectively. Rebuild failures are returned.
     ///
+    /// A version not yet in `history` counts by its pending commit time.
+    ///
     /// Read-only; no cell mutation. A version without a recorded timestamp is
     /// invisible, consistent with `vacuum_key` treating unknown-age versions conservatively.
     pub async fn version_at_or_before_ts(&self, ts_millis: u64) -> DbResult<Option<u64>> {
+        // Before the index: a stamp is dropped only once the index has it.
+        let mut pending: Option<u64> = None;
+        self.pending_ts.iter_sync(|&version, &ts| {
+            if ts <= ts_millis {
+                pending = pending.max(Some(version));
+            }
+            true
+        });
         if !self.ts_index_ready.load(Ordering::Acquire) {
             self.ts_index_rebuild().await?;
         }
-        Ok(self.ts_index_query(ts_millis))
+        Ok(self.ts_index_query(ts_millis).max(pending))
     }
     /// Legacy O(total) scan fallback — kept for reference and as a test oracle.
     /// Not used on the production hot path (replaced by ts_index_query).
