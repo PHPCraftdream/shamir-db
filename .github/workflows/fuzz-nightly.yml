@@ -89,6 +89,10 @@ jobs:
       - name: install the pinned toolchain
         working-directory: tools/fuzz
         run: rustup toolchain install
+      # `cargo fuzz` has no --locked: a stale lock would resolve versions that
+      # never passed the cooldown gate.
+      - name: the lockfile is current
+        run: cargo metadata --locked --format-version 1 --manifest-path tools/fuzz/Cargo.toml > /dev/null
       - name: install cargo-fuzz
         working-directory: tools/fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked

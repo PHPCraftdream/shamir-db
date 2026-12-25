@@ -14,7 +14,7 @@
 | Target | Property |
 |---|---|
 | `request` | `decode_db_request` does not panic, round-trips, and accepts the canonical form of whatever the full decoder reads |
-| `response` | the same for `decode_db_response`; preflight and full decoder agree |
+| `response` | no panic and a stable round trip of `decode_db_response` |
 | `push`, `grant`, `subscription_data` | the decoder does not panic and round-trips |
 | `tcp_frame`, `http_head` | the result does not depend on how the stream is cut (first nine input bytes: the cut) |
 | `record_view` | `RecordView` gives the values of the full decoder |
