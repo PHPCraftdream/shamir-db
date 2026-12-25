@@ -86,6 +86,10 @@ pub enum MetaKey {
 
     /// The replica tables that follow their source table on trust.
     ReplicationTrust,
+
+    /// Highest version whose index undo records need no WAL frame
+    /// ([`crate::index_undo`]).
+    IndexUndoFloor,
 }
 
 impl MetaKey {
@@ -115,6 +119,7 @@ impl MetaKey {
             MetaKey::ReplicationReceipt => "_t.rrc",
             MetaKey::ReplicationSources => "_t.rsr",
             MetaKey::ReplicationTrust => "_t.rtr",
+            MetaKey::IndexUndoFloor => "_t.iuf",
         }
     }
 

@@ -14,6 +14,7 @@ use super::materialize::{apply_vector_delta_batch, apply_vector_graph_batch};
 use crate::meta::recovery_marker::{
     load_last_committed, load_next_tx_id_snapshot, save_last_committed, save_next_tx_id_snapshot,
 };
+use crate::repo::index_undo::index_undo_op;
 use crate::tx::commit::core::RepoCore;
 use crate::tx::tx_outcome::MaterializationState;
 
@@ -238,7 +239,7 @@ pub(crate) async fn apply_data_phase(tx: &mut TxContext, repo: &RepoCore, commit
 pub(crate) async fn apply_vector_delta_phase(
     tx: &mut TxContext,
     repo: &RepoCore,
-    _commit_version: u64,
+    commit_version: u64,
 ) {
     let tx_id = tx.tx_id.0;
 
@@ -283,13 +284,13 @@ pub(crate) async fn apply_vector_delta_phase(
         let result = if has_inserts {
             retry_materialize(MATERIALIZE_ATTEMPTS, || {
                 let vecs = tx.staged_vectors_for(token).unwrap_or(&[]);
-                apply_vector_delta_batch(repo, token, vecs, &deleted, tx_id)
+                apply_vector_delta_batch(repo, token, vecs, &deleted, tx_id, commit_version)
             })
             .await
         } else {
             // Delete-only table: empty vecs, tombstones only.
             retry_materialize(MATERIALIZE_ATTEMPTS, || {
-                apply_vector_delta_batch(repo, token, &[], &deleted, tx_id)
+                apply_vector_delta_batch(repo, token, &[], &deleted, tx_id, commit_version)
             })
             .await
         };
@@ -308,7 +309,7 @@ pub(crate) async fn apply_vector_delta_phase(
             Err(e) => {
                 log::warn!(
                     "commit_tx Phase 5d (delta-append, pre-publish) failed for tx {tx_id} \
-                 commit_version {_commit_version} table {token}: {e}; tx will be reported \
+                 commit_version {commit_version} table {token}: {e}; tx will be reported \
                  Deferred — the vector mutation has no durable delta echo and recovery will \
                  NOT re-apply it (vectors are derived, not WAL-replayed); client should retry"
                 );
@@ -666,9 +667,23 @@ pub(crate) async fn apply_index_batch(
         // already happened before any posting can change).
         fire_index_batch_bump_apply_test_hook().await;
 
-        crate::index2::write_ops::apply_index_ops_at_commit(ops, tbl.info_store(), &backends)
-            .await
-            .map_err(DbError::from)?;
+        // These postings reach the store before the commit's WAL frame is on
+        // disk: record how to take them back (see `repo::index_undo`).
+        let undo = if repo.has_persistent_wal() {
+            repo.drainer()
+                .note_index_undo(commit_version, token, tbl.info_store());
+            index_undo_op(tbl.info_store(), commit_version, ops).await?
+        } else {
+            None
+        };
+        crate::index2::write_ops::apply_index_ops_at_commit_with(
+            ops,
+            tbl.info_store(),
+            &backends,
+            undo,
+        )
+        .await
+        .map_err(DbError::from)?;
         // Invalidate the base_index IndexManager's posting cache for every
         // SetPosting / RemovePosting that was just durably applied, so
         // the next lookup_by_index re-fetches from the store instead of

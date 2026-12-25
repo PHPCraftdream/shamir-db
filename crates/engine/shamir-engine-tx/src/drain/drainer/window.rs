@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use shamir_collections::TFxMap;
 use shamir_storage::error::DbResult;
+use shamir_storage::types::Store;
 use shamir_wal::{WalEntryV2, WalOpV2};
 
 use super::Drainer;
@@ -105,6 +106,14 @@ impl Drainer {
                 .index_applied
                 .insert_sync((entry.commit_version, table), (false, keys));
         }
+    }
+
+    /// Remember an index undo record, to drop it once `version` is drained.
+    /// Must be called before the version is published.
+    pub(crate) fn note_index_undo(&self, version: u64, table: u64, store: &Arc<dyn Store>) {
+        let _ = self
+            .index_undo
+            .insert_sync((version, table), Arc::clone(store));
     }
 
     pub(crate) fn mark_counter_applied(&self, version: u64, table: u64) {

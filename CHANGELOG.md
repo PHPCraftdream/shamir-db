@@ -16,6 +16,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Indexes forget a write lost in a power cut
+- Fixed: after a power loss, two rows could share a unique value. With the
+  default `buffered` durability the index could keep the changes of a delete or
+  update that did not survive: the old row was back, but not in the index.
+- Fixed in the same way: the unique value of a lost insert was refused as taken,
+  and a vector search could miss a row or rank a lost one.
+- Fixed: the change journal could serve an event of a lost write, and after a
+  second power loss the repository could refuse to open.
+- Repositories written by an earlier version open as before; damage already in
+  them is not repaired (create the index again).
+
 ### A new directory survives a power loss
 - On Linux a folder that had just been created (the data directory, a database
   or repository, the WAL, the folder of a new table or index inside the storage
