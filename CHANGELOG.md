@@ -16,6 +16,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Slow-query log
+- Fixed: a slow `Execute` that was refused or cancelled, for example
+  `server_busy` after waiting for the response budget, left no slow-query line.
+  Every `Execute` over the threshold now writes exactly one, and `outcome` names
+  the refusal.
+- Changed: `elapsed_us` of an `Execute` is measured from its arrival, so waits
+  count. A slow `AsOf` visibility timeout of `TxExecute` or a cursor request is
+  no longer logged as `ok`.
+
 ### Stop during the start
 - Fixed: a stop (`docker stop`, SIGTERM) that came while the server was starting
   was lost in a container, and the server ran until it was killed. The stop is

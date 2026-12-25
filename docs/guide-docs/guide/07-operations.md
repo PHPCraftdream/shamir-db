@@ -1457,9 +1457,13 @@ logging: {
 }
 ```
 
-Батч, выполняющийся дольше `slow_query_threshold_ms`, логируется на
-уровне WARN при любом исходе: `elapsed_us`, `db`, `user`, `queries`,
-`request_exec_id`, `client_rid`, `outcome` (`ok` или код ошибки). Запросы
+`Execute`, занявший дольше `slow_query_threshold_ms`, даёт ровно одну строку
+WARN при любом исходе: `elapsed_us`, `db`, `user`, `queries`,
+`request_exec_id`, `client_rid`, `outcome` (`ok` или код отказа, например
+`server_busy`, `cancelled`, `result_too_large`). Время считается от
+поступления запроса, вместе с ожиданиями (в том числе бюджета ответов).
+Если клиент отключился, не дождавшись ответа, `outcome` — `cancelled`. У
+запроса, отклонённого до регистрации, нет `request_exec_id`. Запросы
 внутри интерактивной транзакции (`TxExecute`), открытие курсора и его
 страницы пишутся в тот же журнал с полем `request` (`tx_execute`,
 `create_cursor`, `fetch_next`); у `fetch_next` поле `db` пустое.
