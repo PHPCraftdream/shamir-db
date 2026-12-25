@@ -16,6 +16,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### A new directory survives a power loss
+- On Linux a folder that had just been created (the data directory, a database
+  or repository, the WAL, the folder of a new table or index inside the storage
+  backend) could vanish in a power cut, with a commit already acknowledged as
+  synced. The backend did not report it: the database opened and the table came
+  back empty. Each such folder is now synced into its parent before it is used,
+  and again when it is next opened; a failed sync of a new folder fails the
+  operation.
+
 ### One form of `tx_id` and `abort_code` in the JavaScript clients
 - Breaking: in every reply of the TypeScript and Node clients `tx_id` of a
   transaction is a `bigint`, also when small, and `abort_code` is a `number`.
