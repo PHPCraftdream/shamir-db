@@ -16,6 +16,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Long reads keep the rows updated under them
+- Fixed: a read outside a transaction that ran longer than about half a minute
+  could silently leave out rows updated after it began: missing from the answer,
+  and from counts and sums. The same held for a read as of a version, and a row
+  rewritten twice during a short read could be left out too. Old versions now
+  stay while a read that needs them is running.
+- Fixed: the memory held by commit records of serializable transactions grew
+  until a restart.
+- Fixed: `shamir_gc_runs_total` and `shamir_gc_entries_deleted_total` stayed at
+  zero.
+
 ### Search indexes rebuilt at open see the rows
 - Fixed: a vector index without a usable snapshot (never written yet, damaged,
   or of an older format) came back empty after a restart, or with only the

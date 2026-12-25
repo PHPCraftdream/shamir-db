@@ -16,6 +16,7 @@ use super::super::{ts_key, MvccStore, RecordCell};
 use super::mvcc_gc::{commit_time_value, decode_commit_time};
 use super::version_entry::{StreamingGroupByState, VersionEntry};
 use crate::version_codec::{decode_version_key, encode_version_key};
+use crate::SnapshotGuard;
 
 /// Entries asked per trip when looking for the newest version of a key.
 const NEWEST_SEEK_BATCH: usize = 4;
@@ -663,21 +664,21 @@ impl MvccStore {
     /// round 4 as part of the layout budget alongside the publication-bounded
     /// `seek_latest_published` scan.)
     ///
-    /// `at_version` is the explicit version floor (usually `gate.last_committed()` for
-    /// the current-stream variants).
+    /// `pin` holds the version floor of the scan (`gate.last_committed()` for
+    /// the current-stream variants); it lives as long as the stream, so GC
+    /// keeps every version visible at the floor.
     /// `include_tombstones` selects which of the two semantics
     /// `StreamingGroupByState`'s flush points apply — see
     /// `version_entry.rs`'s `flush_group`/`drain_overlay`.
     pub(crate) fn snapshot_stream_impl(
         &self,
         batch: usize,
-        at_version: u64,
+        pin: SnapshotGuard,
         include_tombstones: bool,
         bounds: crate::mvcc_store::history::version_entry::ChunkBounds,
     ) -> impl futures::Stream<Item = DbResult<Vec<(Bytes, Bytes)>>> + Send {
         let history = Arc::clone(&self.history);
-        // R3: capture committed floor at stream-open time (explicit parameter).
-        let floor = at_version;
+        let floor = pin.version();
         // P1b: materialise the overlay's per-key winner ≤ floor at open. The
         // overlay is the SMALL side of the merge (bounded window), so loading
         // it into a map and merging during the history group-by is cheap.
@@ -750,6 +751,8 @@ impl MvccStore {
                 bounds,
             },
             move |state| {
+                // The closure owns the pin: it goes with the stream.
+                let _pinned = &pin;
                 // FnMut: clone per call, then move the clone into the future.
                 let history_start = history_start.clone();
                 let history_end = history_end.clone();
