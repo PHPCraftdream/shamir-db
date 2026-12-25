@@ -2,10 +2,11 @@ use crate::error::{DbError, DbResult};
 use crate::types::{KvOp, RecordKey};
 use bytes::Bytes;
 use fjall::{Database, Keyspace};
+use parking_lot::{Mutex, MutexGuard};
 use shamir_types::types::record_id::RecordId;
 use std::io;
 use std::sync::atomic::{fence, AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
@@ -153,7 +154,7 @@ impl Default for ThreadProbe {
 impl ThreadProbe {
     fn reach(&self, point: EndPoint) {
         let pause = {
-            let mut armed = self.pause.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut armed = self.pause.lock();
             armed.take_if(|(at, _, _)| *at == point)
         };
         if let Some((_, entered, release)) = pause {
@@ -170,7 +171,8 @@ struct Slot {
 }
 
 struct Shared {
-    /// Thread start and end only: never per job, never across `.await`.
+    /// Contention model: taken when a thread starts or ends, at most once per
+    /// idle period of a store; never per job, never across `.await`.
     slot: Mutex<Slot>,
     /// Written under `slot`, read without it.
     running: AtomicBool,
@@ -178,7 +180,7 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Slot> {
-        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+        self.slot.lock()
     }
 }
 

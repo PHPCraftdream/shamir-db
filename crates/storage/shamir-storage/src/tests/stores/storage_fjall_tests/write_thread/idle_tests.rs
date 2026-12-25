@@ -119,7 +119,7 @@ fn a_job_sent_while_the_thread_ends_is_answered() {
         let store = open(&database(&dir), "ending", &settings);
         let (entered_tx, entered) = std::sync::mpsc::channel();
         let (release, release_rx) = std::sync::mpsc::channel();
-        *settings.probe.pause.lock().unwrap() = Some((point, entered_tx, release_rx));
+        *settings.probe.pause.lock() = Some((point, entered_tx, release_rx));
 
         block_on(store.insert(Bytes::from_static(b"first"))).unwrap();
         entered.recv().unwrap();
