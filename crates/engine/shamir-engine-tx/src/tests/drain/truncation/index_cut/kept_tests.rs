@@ -311,14 +311,22 @@ async fn a_record_holds_the_value_before_each_posting() {
     };
     for (key, value) in [("b", "b0"), ("c", "c0")] {
         store
-            .transact(vec![KvOp::Set(bytes::Bytes::from(key).into(), value.into())])
+            .transact(vec![KvOp::Set(
+                bytes::Bytes::from(key).into(),
+                value.into(),
+            )])
             .await
             .unwrap();
     }
     let row = RecordId([7; 16]);
     record_vector_rows(&store, 1, [row]).await.unwrap();
 
-    let ops = [set("a", "a1"), set("c", "c1"), set("b", "b1"), set("c", "c2")];
+    let ops = [
+        set("a", "a1"),
+        set("c", "c1"),
+        set("b", "b1"),
+        set("c", "c2"),
+    ];
     let mut batch = vec![index_undo_op(&store, 1, &ops).await.unwrap().unwrap()];
     for (key, value) in [("a", "a1"), ("b", "b1"), ("c", "c2")] {
         batch.push(KvOp::Set(bytes::Bytes::from(key).into(), value.into()));
