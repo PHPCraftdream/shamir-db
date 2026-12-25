@@ -375,6 +375,8 @@ class DeclaredEdgeAndPathRuleTest(unittest.TestCase):
                  (["Cargo.lock"], "all", {"deny": True}),
                  (["crates/client/shamir-client-ts/package-lock.json"], "none", {"deny": True, "ts": True, "docs_only": False}),
                  (["scripts/ci/gates/npm_licenses_check.py"], "none", {"deny": True}),
+                 (["website/scripts/sync.mjs", "website/astro.config.mjs"], "none", {"ts": False, "node": False, "live": False}),
+                 (["website/package-lock.json"], "none", {"deny": True, "ts": False}),
                  (["deny.toml"], "none", {"deny": True}), (["clippy.toml"], "bounded", {}),
                  (["crates/client/shamir-client-ts/src/a.ts"], "none", {"ts": True, "docs_only": False}),
                  (["mystery/file.bin"], "all", {})]
