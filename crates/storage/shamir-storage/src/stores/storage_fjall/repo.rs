@@ -2,7 +2,10 @@
 #[cfg(test)]
 use super::atomic_batch_test_seam;
 use super::persist::persist_sync_all;
+use super::shared_writer::SharedWriter;
 use super::store::FjallStore;
+#[cfg(test)]
+use super::worker::WriteJob;
 use crate::commit_window_park_seam;
 use crate::error::{DbError, DbResult};
 use crate::types::{AtomicBatch, AtomicCommitOutcome, KvOp, RecordKey, Repo, Store};
@@ -15,6 +18,7 @@ use tokio::task;
 
 pub struct FjallRepo {
     db: Arc<Database>,
+    writer: Arc<SharedWriter>,
 }
 
 /// Mirrors fjall 3.1.10 `keyspace::name::is_valid_keyspace_name` (non-empty,
@@ -126,7 +130,32 @@ impl FjallRepo {
         let db = Database::builder(path.as_ref())
             .open()
             .map_err(|e| DbError::Storage(e.to_string()))?;
-        Ok(Self { db: Arc::new(db) })
+        let db = Arc::new(db);
+        let writer = Arc::new(SharedWriter::new(db.clone()));
+        Ok(Self { db, writer })
+    }
+
+    /// Write threads this database has started (0 or 1).
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn write_threads_started(&self) -> usize {
+        self.writer.threads_started()
+    }
+
+    /// cfg(test): hold the write thread until the returned sender is sent to
+    /// or dropped. Queued jobs stay queued meanwhile.
+    #[cfg(test)]
+    pub(crate) async fn park_write_thread_for_test(&self) -> std::sync::mpsc::Sender<()> {
+        let (release_tx, release) = std::sync::mpsc::channel();
+        let (entered, entered_rx) = tokio::sync::oneshot::channel();
+        let worker = self.writer.worker().expect("write thread");
+        worker
+            .sender()
+            .send(WriteJob::Park { entered, release })
+            .await
+            .unwrap_or_else(|_| panic!("write thread gone"));
+        entered_rx.await.expect("write thread parked");
+        release_tx
     }
 
     /// Dead once this repo and every store it handed out are dropped.
@@ -156,8 +185,7 @@ impl FjallRepo {
         let store_handle = FjallStore {
             keyspace,
             db,
-            worker: std::sync::OnceLock::new(),
-            spawn_worker: None,
+            writer: self.writer.clone(),
         };
         task::spawn_blocking(move || store_handle.persist_memtables_for_test())
             .await
@@ -183,9 +211,7 @@ impl Repo for FjallRepo {
         Ok(Arc::new(FjallStore {
             keyspace,
             db: self.db.clone(),
-            worker: std::sync::OnceLock::new(),
-            #[cfg(test)]
-            spawn_worker: None,
+            writer: self.writer.clone(),
         }))
     }
 
@@ -213,9 +239,7 @@ impl Repo for FjallRepo {
             Arc::new(FjallStore {
                 keyspace,
                 db: self.db.clone(),
-                worker: std::sync::OnceLock::new(),
-                #[cfg(test)]
-                spawn_worker: None,
+                writer: self.writer.clone(),
             }) as Arc<dyn Store>
         }))
     }

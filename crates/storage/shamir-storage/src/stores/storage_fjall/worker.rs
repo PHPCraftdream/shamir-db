@@ -4,27 +4,26 @@ use bytes::Bytes;
 use fjall::{Database, Keyspace};
 use shamir_types::types::record_id::RecordId;
 use std::io;
-use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use tokio::runtime::{Handle, RuntimeFlavor};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task;
 
 #[cfg(test)]
 use super::write_worker_test_seam;
 
 // ============================================================================
-// Write worker (task #536) — single dedicated OS thread per FjallStore that
-// serializes point-writes with NO embedded read (insert / transact) submitted
-// against this store.
+// Write worker (task #536) — one dedicated OS thread per open Database that
+// serializes the writes with NO embedded read (insert / transact) of all its
+// stores (#2552).
 //
-// Why writes but NOT reads: fjall's `Keyspace::insert`/`remove` each acquire
-// the per-Database journal-writer `Mutex` (`journal.get_writer()`) for the
-// full duration of the op (verified against fjall 3.1.6
-// `src/keyspace/mod.rs`), so every write in a Database ALREADY serializes on
-// one mutex regardless of the calling thread — routing them onto one worker
-// loses NO parallelism. Reads, by contrast, clone an immutable snapshot under
+// Why writes but NOT reads: fjall 3.1.13 `Keyspace::insert`/`remove` and
+// `WriteBatch::commit` hold the per-Database journal-writer `Mutex` for the
+// journal write and the memtable apply. Outside it, and so parallel across
+// threads before #2552, are only the key/value copies and the backpressure
+// after the write; the latter can sleep while a keyspace is stalled, which
+// now delays the queued writes of every store. Reads, by contrast, clone an immutable snapshot under
 // a brief shared lock and then proceed lock-free, so many threads read a hot
 // keyspace truly in parallel; funnelling reads through one worker would cap a
 // hot table's read throughput at a single thread's serial rate. Reads
@@ -55,48 +54,54 @@ use super::write_worker_test_seam;
 pub(super) enum WriteJob {
     /// `insert(value)` — generates a fresh key on the worker, returns it.
     Insert {
+        keyspace: Keyspace,
         value: Bytes,
         reply: oneshot::Sender<DbResult<RecordKey>>,
     },
     /// `transact(ops)` — mixed-op batch.
     Transact {
+        keyspace: Keyspace,
         ops: Vec<KvOp>,
         reply: oneshot::Sender<DbResult<()>>,
     },
+    /// Holds the thread until `release` is sent or dropped.
+    #[cfg(test)]
+    Park {
+        entered: oneshot::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    },
 }
 
-/// Owns the dedicated write thread and the channel into it. One per
-/// [`FjallStore`]. On drop the sender is closed and the thread is joined so
-/// the worker is reaped deterministically (important because the test suite
-/// and DDL churn create/drop many stores).
+/// Bound chosen well above realistic in-flight write fan-out.
+const QUEUE_DEPTH: usize = 1024;
+
+/// Owns the dedicated write thread and the channel into it. One per open
+/// Database. On drop the sender is closed and the thread is joined so the
+/// worker is reaped deterministically.
+///
+/// The thread holds only the `Database` and the keyspaces inside queued jobs,
+/// never the owner of this struct, so it cannot drop (and join) itself.
 pub(super) struct WriteWorker {
     /// `Option` so `Drop` can close the channel (take → drop) BEFORE joining
-    /// the thread; joining while the sender is still open would deadlock, as
-    /// the worker's `recv()` never returns.
-    tx: Option<SyncSender<WriteJob>>,
+    /// the thread; joining while the sender is still open would deadlock.
+    tx: Option<mpsc::Sender<WriteJob>>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl WriteWorker {
-    /// Spawn the worker thread. It owns one clone of the keyspace + database
-    /// handle and drains jobs one-at-a-time in channel admission order.
-    /// Concurrent invocation order is not guaranteed; await preceding writes
-    /// when ordering matters. Other handles, write routes, and repository
-    /// batches are not sequenced by this worker.
+    /// Spawn the worker thread. It drains jobs one-at-a-time in channel
+    /// admission order. Concurrent invocation order is not guaranteed; await
+    /// preceding writes when ordering matters. Other write routes and
+    /// repository batches are not sequenced by this worker.
     ///
-    /// The channel is bounded (`sync_channel`) so a burst of submitters
-    /// applies natural backpressure instead of letting an unbounded queue
-    /// grow without limit — the depth is generous enough that steady-state
-    /// submitters never block, but a pathological fan-out can't OOM the queue.
-    pub(super) fn spawn(keyspace: Keyspace, db: Arc<Database>) -> io::Result<Self> {
-        // Bound chosen well above realistic in-flight write fan-out; a full
-        // queue simply parks the submitting task until the worker drains one.
-        let (tx, rx): (SyncSender<WriteJob>, Receiver<WriteJob>) =
-            std::sync::mpsc::sync_channel(1024);
+    /// The channel is bounded so a burst of submitters applies backpressure;
+    /// waiting submitters are admitted first come, first served.
+    pub(super) fn spawn(db: Arc<Database>) -> io::Result<Self> {
+        let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
 
         let handle = std::thread::Builder::new()
             .name("fjall-write-worker".to_string())
-            .spawn(move || Self::run(rx, keyspace, db))?;
+            .spawn(move || Self::run(rx, db))?;
 
         Ok(Self {
             tx: Some(tx),
@@ -104,27 +109,37 @@ impl WriteWorker {
         })
     }
 
-    /// The live sender. `tx` is only ever `None` transiently inside `Drop`,
-    /// which cannot overlap a method call on the owning `FjallStore` (drop
-    /// takes `&mut self` by value), so this never panics in practice.
-    pub(super) fn sender(&self) -> &SyncSender<WriteJob> {
+    /// The live sender. `tx` is only ever `None` inside `Drop`, so this never
+    /// panics in practice.
+    pub(super) fn sender(&self) -> &mpsc::Sender<WriteJob> {
         self.tx
             .as_ref()
             .expect("fjall write worker sender used after drop")
     }
 
-    /// The drain loop. Blocks on `recv()`; exits when every `tx` is dropped
-    /// (the owning `FjallStore` was dropped). Each job is executed
-    /// synchronously and its result sent back on the job's oneshot. A dropped
-    /// receiver (caller went away before the reply) is ignored.
-    fn run(rx: Receiver<WriteJob>, keyspace: Keyspace, db: Arc<Database>) {
-        while let Ok(job) = rx.recv() {
+    /// The drain loop. Exits when the sender is dropped and the queue is
+    /// empty. A dropped reply receiver (caller went away) is ignored.
+    fn run(mut rx: mpsc::Receiver<WriteJob>, db: Arc<Database>) {
+        while let Some(job) = rx.blocking_recv() {
             match job {
-                WriteJob::Insert { value, reply } => {
+                WriteJob::Insert {
+                    keyspace,
+                    value,
+                    reply,
+                } => {
                     let _ = reply.send(exec_insert(&keyspace, value));
                 }
-                WriteJob::Transact { ops, reply } => {
+                WriteJob::Transact {
+                    keyspace,
+                    ops,
+                    reply,
+                } => {
                     let _ = reply.send(exec_transact(&db, &keyspace, ops));
+                }
+                #[cfg(test)]
+                WriteJob::Park { entered, release } => {
+                    let _ = entered.send(());
+                    let _ = release.recv();
                 }
             }
         }
@@ -133,36 +148,29 @@ impl WriteWorker {
 
 /// Submit a job to the worker and await its oneshot reply.
 ///
-/// Worker-gone (`try_send` `Disconnected`) and dropped-reply failures map
-/// onto `DbError::Internal`, matching the old `spawn_blocking` path's
+/// Worker-gone (closed channel) and dropped-reply failures map onto
+/// `DbError::Internal`, matching the old `spawn_blocking` path's
 /// `JoinError → DbError::Internal` mapping so error shapes are unchanged.
 ///
-/// RV-STORAGE-9E9A0A71: admission never blocks the executing runtime
-/// thread — `try_send` first; only when the bounded queue is full do we
-/// cooperatively `yield_now` and retry, so saturation parks this TASK,
-/// never the executor thread.
+/// RV-STORAGE-9E9A0A71: admission never blocks the executing runtime thread —
+/// a full queue parks this TASK in the channel's FIFO wait list.
 pub(super) async fn submit<T>(
-    tx: &SyncSender<WriteJob>,
+    tx: &mpsc::Sender<WriteJob>,
     build: impl FnOnce(oneshot::Sender<DbResult<T>>) -> WriteJob,
 ) -> DbResult<T> {
-    let (reply_tx, reply_rx) = oneshot::channel();
-    let mut job = build(reply_tx);
-    loop {
-        match tx.try_send(job) {
-            Ok(()) => break,
-            Err(std::sync::mpsc::TrySendError::Full(returned)) => {
-                job = returned;
-                #[cfg(test)]
-                write_worker_test_seam::notify_submit_full_for_tests();
-                task::yield_now().await;
-            }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                return Err(DbError::Internal(
-                    "fjall write worker channel closed (worker thread gone)".to_string(),
-                ));
-            }
+    let closed =
+        || DbError::Internal("fjall write worker channel closed (worker thread gone)".to_string());
+    let permit = match tx.try_reserve() {
+        Ok(permit) => permit,
+        Err(mpsc::error::TrySendError::Closed(())) => return Err(closed()),
+        Err(mpsc::error::TrySendError::Full(())) => {
+            #[cfg(test)]
+            write_worker_test_seam::notify_submit_full_for_tests();
+            tx.reserve().await.map_err(|_| closed())?
         }
-    }
+    };
+    let (reply_tx, reply_rx) = oneshot::channel();
+    permit.send(build(reply_tx));
     match reply_rx.await {
         Ok(result) => result,
         Err(_) => Err(DbError::Internal(
@@ -173,16 +181,12 @@ pub(super) async fn submit<T>(
 
 impl Drop for WriteWorker {
     fn drop(&mut self) {
-        // Close the channel FIRST (take + drop the sender) so the worker's
-        // `recv()` returns `Err` and the drain loop exits, THEN join. Any jobs
-        // still queued are drained before the loop sees the closed channel, so
-        // in-flight writes complete and their oneshots fire — no lost replies.
+        // Close the channel FIRST so the drain loop exits, THEN join. Queued
+        // jobs are drained before the loop sees the closed channel.
         drop(self.tx.take());
         if let Some(handle) = self.handle.take() {
-            // Best-effort join: reaps the thread promptly. A panic inside the
-            // worker (shouldn't happen — every exec fn returns Result) would
-            // surface here as an `Err`; we ignore it rather than double-panic
-            // during unwind.
+            // A panic inside the worker would surface here as an `Err`; ignore
+            // it rather than double-panic during unwind.
             join_off_the_runtime(handle);
         }
     }

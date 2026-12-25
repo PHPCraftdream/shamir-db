@@ -52,10 +52,15 @@
 //!   concurrent point-reads at pseudo-random keys across the 256 MiB corpus.
 //!   Measures cold-cache read throughput under contention (MUST show no
 //!   regression — reads are untouched).
+//! - `one_db/<op>/stores_<n>/writers_<m>` — `m` concurrent `insert` or
+//!   `transact` calls spread over `n` stores of one database (#2552). A filter
+//!   starting with `one_db` runs only these and skips the large seed. Public
+//!   API only: `crates/storage/shamir-storage/benches/write_thread_ab.py` builds this file against two
+//!   revisions.
 
 use bench_scale_tool::Harness;
 use bytes::Bytes;
-use shamir_storage::types::{RecordKey, Repo, Store};
+use shamir_storage::types::{KvOp, RecordKey, Repo, Store};
 use std::sync::Arc;
 
 /// Value size per record. 2 KiB × 128k records ≈ 256 MiB total corpus.
@@ -199,8 +204,80 @@ fn bench_write_insert(h: &mut Harness, store: Arc<dyn Store>) {
     });
 }
 
+/// Small values: the matrix measures dispatch, not the disk.
+const MATRIX_VALUE: usize = 256;
+
+/// Ops in one `transact` call of the matrix.
+const BATCH_OPS: u64 = 4;
+
+fn bench_one_db(h: &mut Harness, stores: usize, writers: usize, transact: bool) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let repo = shamir_storage::storage_fjall::FjallRepo::new(dir.path()).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let handles: Vec<Arc<dyn Store>> = rt.block_on(async {
+        let mut handles = Vec::with_capacity(stores);
+        for i in 0..stores {
+            handles.push(repo.store_get(format!("s{i}")).await.unwrap());
+        }
+        handles
+    });
+    std::mem::forget(dir);
+    let handles = Arc::new(handles);
+    let value = Bytes::from(vec![7u8; MATRIX_VALUE]);
+    let op = if transact { "transact" } else { "insert" };
+    let mut next: u64 = 0;
+    h.bench_async(
+        &format!("one_db/{op}/stores_{stores}/writers_{writers}"),
+        move || {
+            let handles = Arc::clone(&handles);
+            let value = value.clone();
+            let base = next;
+            next = next.wrapping_add(writers as u64);
+            async move {
+                let mut tasks = Vec::with_capacity(writers);
+                for j in 0..writers as u64 {
+                    let n = base.wrapping_add(j);
+                    let store = Arc::clone(&handles[(n % handles.len() as u64) as usize]);
+                    let value = value.clone();
+                    tasks.push(tokio::spawn(async move {
+                        if transact {
+                            let ops = (0..BATCH_OPS)
+                                .map(|i| {
+                                    let key = (n * BATCH_OPS + i).to_be_bytes();
+                                    KvOp::Set(RecordKey::from_slice(&key), value.clone())
+                                })
+                                .collect();
+                            store.transact(ops).await.unwrap();
+                        } else {
+                            std::hint::black_box(store.insert(value).await.unwrap());
+                        }
+                    }));
+                }
+                for task in tasks {
+                    task.await.unwrap();
+                }
+            }
+        },
+    );
+}
+
+fn register_one_db(h: &mut Harness) {
+    for transact in [false, true] {
+        for stores in [1, 8, 64] {
+            for writers in [1, 32] {
+                bench_one_db(h, stores, writers, transact);
+            }
+        }
+    }
+}
+
 fn main() {
     let mut h = Harness::new("storage_fjall_write_worker", env!("CARGO_MANIFEST_DIR"));
+    register_one_db(&mut h);
+    if std::env::args().any(|arg| arg.starts_with("one_db")) {
+        h.run();
+        return;
+    }
 
     // One big shared corpus for reads + set-contention; a separate store for
     // insert so its fresh-key growth doesn't perturb the read corpus.

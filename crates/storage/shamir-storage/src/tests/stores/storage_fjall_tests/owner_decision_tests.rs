@@ -1,3 +1,4 @@
+use super::shared_writer::SharedWriter;
 use super::worker::WriteWorker;
 use super::*;
 use crate::error::DbError;
@@ -86,17 +87,27 @@ async fn rv_storage_0a9e3a41_spawn_failure_is_cached_and_preserves_source() {
         .unwrap();
     let attempts = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&attempts);
-    let store = Arc::new(FjallStore {
-        keyspace,
-        db,
-        worker: std::sync::OnceLock::new(),
-        spawn_worker: Some(Box::new(move |_, _| {
+    let writer = Arc::new(SharedWriter::with_spawn(
+        db.clone(),
+        Box::new(move |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "injected spawn failure",
             ))
-        })),
+        }),
+    ));
+    let other = FjallStore {
+        keyspace: db
+            .keyspace("worker-failure-other", KeyspaceCreateOptions::default)
+            .unwrap(),
+        db: db.clone(),
+        writer: writer.clone(),
+    };
+    let store = Arc::new(FjallStore {
+        keyspace,
+        db,
+        writer,
     });
     let key = RecordKey::from_slice(b"not-written");
     let (insert, transact) = tokio::join!(
@@ -107,6 +118,7 @@ async fn rv_storage_0a9e3a41_spawn_failure_is_cached_and_preserves_source() {
         insert.unwrap_err(),
         transact.unwrap_err(),
         store.insert(Bytes::new()).await.unwrap_err(),
+        other.insert(Bytes::new()).await.unwrap_err(),
         store
             .transact(vec![KvOp::Remove(key.clone())])
             .await
@@ -139,14 +151,17 @@ fn rv_storage_0a9e3a41_concurrent_first_use_spawns_one_worker() {
         .unwrap();
     let attempts = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&attempts);
+    let writer = Arc::new(SharedWriter::with_spawn(
+        db.clone(),
+        Box::new(move |db| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            WriteWorker::spawn(db)
+        }),
+    ));
     let store = Arc::new(FjallStore {
         keyspace,
         db,
-        worker: std::sync::OnceLock::new(),
-        spawn_worker: Some(Box::new(move |keyspace, db| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            WriteWorker::spawn(keyspace, db)
-        })),
+        writer,
     });
     let barrier = Arc::new(std::sync::Barrier::new(8));
     std::thread::scope(|scope| {
@@ -155,7 +170,7 @@ fn rv_storage_0a9e3a41_concurrent_first_use_spawns_one_worker() {
             let barrier = Arc::clone(&barrier);
             scope.spawn(move || {
                 barrier.wait();
-                assert!(store.worker().is_ok());
+                assert!(store.writer.worker().is_ok());
             });
         }
     });

@@ -16,6 +16,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### One write thread per database
+- Changed: the storage layer started one write thread per store, about two per
+  table, so a database with 1000 tables held about 2000 threads. All stores of a
+  repository now share one, started on the first write. While fjall throttles one
+  store (compaction backlog), queued `insert`/`transact` writes of the others
+  wait behind it.
+
 ### Stop during the start
 - Fixed: a stop (`docker stop`, SIGTERM) that came while the server was starting
   was lost in a container, and the server ran until it was killed. The stop is

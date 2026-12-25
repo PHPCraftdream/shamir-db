@@ -5,6 +5,7 @@ pub use store::FjallStore;
 
 mod persist;
 mod repo;
+mod shared_writer;
 mod store;
 mod worker;
 
@@ -16,7 +17,7 @@ use repo::exec_atomic_commit;
 mod owner_decision_tests;
 
 #[cfg(test)]
-#[path = "../../tests/stores/storage_fjall_tests/write_worker_seam.rs"]
+#[path = "../../tests/stores/storage_fjall_tests/write_thread/write_worker_seam.rs"]
 pub(crate) mod write_worker_test_seam;
 
 #[cfg(test)]
