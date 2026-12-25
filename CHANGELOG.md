@@ -16,6 +16,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### One form of `tx_id` and `abort_code` in the JavaScript clients
+- Breaking: in every reply of the TypeScript and Node clients `tx_id` of a
+  transaction is a `bigint`, also when small, and `abort_code` is a `number`.
+  Before, the Node client gave `7` or a `bigint` by size, and `abort_code` came
+  as a `bigint` from the TypeScript client, so `===` against a constant failed
+  without a word. Compare with `7n`, and convert `tx_id` before
+  `JSON.stringify`. A reply with an `abort_code` above
+  `Number.MAX_SAFE_INTEGER` is refused as malformed.
+
 ### Stop during the start
 - Fixed: a stop (`docker stop`, SIGTERM) that came while the server was starting
   was lost in a container, and the server ran until it was killed. The stop is
