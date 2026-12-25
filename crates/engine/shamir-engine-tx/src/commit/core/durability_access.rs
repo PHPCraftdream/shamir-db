@@ -404,6 +404,16 @@ impl RepoCore {
         forget_index_undo_tables(&info, &tables).await
     }
 
+    /// [`Self::undo_lost_index_writes`] of the commits with no frame in `entries`.
+    pub(crate) async fn undo_unlogged_index_writes(
+        &self,
+        entries: &[WalEntryV2],
+    ) -> DbResult<Vec<(String, Vec<LostVectors>)>> {
+        let logged: TFxSet<u64> = entries.iter().map(|e| e.commit_version).collect();
+        self.undo_lost_index_writes(&|version| !logged.contains(&version))
+            .await
+    }
+
     /// Take back the postings of commits `lost` names, before anything reads
     /// them; returns the rows whose vectors must be repaired after replay.
     /// Reads the info stores of the listed tables without opening the tables.

@@ -37,6 +37,15 @@ async fn entries_of_a_commit_with_a_durable_frame_survive() {
 
     // Fsynced and not drained: the record is still there at the cut.
     let stalled = stall_undrained(&repo, dir.path()).await;
+    // The step of the reopen alone: a replay would hide a wrong undo.
+    let entries = repo.repo_wal().await.unwrap().recover().await.unwrap();
+    repo.core
+        .undo_unlogged_index_writes(&entries)
+        .await
+        .unwrap();
+    let table = repo.get_table("t").await.unwrap();
+    assert_eq!(owner(&table, "a@x").await, Some(rid), "undone");
+    drop(table);
     insert(&repo, "filler", &InnerValue::Str("lost".into())).await;
     let repo = power_cut(repo, dir.path(), stalled).await;
 

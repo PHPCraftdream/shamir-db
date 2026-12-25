@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use shamir_engine_repo::meta::recovery_marker::load_refresh_mark;
 use shamir_engine_repo::RepoWriteDomain;
 use shamir_index::backend::{FtsMode, IndexBackend, IndexQuery, IndexResult};
 use shamir_index::kind::IndexKind;
@@ -332,6 +333,16 @@ async fn vector_index_that_failed_to_restore_is_built_from_the_rows() {
 /// Red before: the duplicates failed the repair, and with it every open.
 #[tokio::test]
 async fn unique_index_rebuilt_over_duplicates_refuses_writes_of_its_fields() {
+    duplicates_close_only_their_index(false).await;
+}
+
+/// The process dies in the rebuild, before the index is marked as unusable.
+#[tokio::test]
+async fn interrupted_rebuild_over_duplicates_still_opens_the_table() {
+    duplicates_close_only_their_index(true).await;
+}
+
+async fn duplicates_close_only_their_index(interrupted: bool) {
     let stores = Stores::new();
     let tbl = stores.open().await;
     let emb = key_id(&tbl, "emb").await;
@@ -351,11 +362,23 @@ async fn unique_index_rebuilt_over_duplicates_refuses_writes_of_its_fields() {
         .await
         .unwrap();
 
-    let permit = tbl.write_domain.admit().await.unwrap();
-    tbl.rerun_identity_migration_admitted(&permit)
-        .await
-        .unwrap();
-    drop(permit);
+    if interrupted {
+        tbl.mark_needs_refresh(|mark| mark.base = true)
+            .await
+            .unwrap();
+        shamir_index::persistence::clear_identity_markers(tbl.info_store())
+            .await
+            .unwrap();
+    } else {
+        let permit = tbl.write_domain.admit().await.unwrap();
+        tbl.rerun_identity_migration_admitted(&permit)
+            .await
+            .unwrap();
+        assert!(
+            load_refresh_mark(tbl.info_store()).await.unwrap().base,
+            "a repair that dies must be known as one"
+        );
+    }
     drop(tbl);
 
     let tbl = stores.open().await;

@@ -38,6 +38,7 @@ use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::RecordKey;
 
 use super::TableManager;
+use shamir_engine_repo::meta::recovery_marker::load_refresh_mark;
 use shamir_engine_repo::RepoWritePermit;
 
 use crate::index_metrics::{observe_build, IndexMetricKind};
@@ -270,15 +271,16 @@ impl TableManager {
             "identity migration: rebuilding base index postings in identity v2 for table '{}'",
             self.name
         );
-        // Stored before `idv` = 2: this pass may lack the rows only the WAL
-        // holds. A forced pass is the repair itself.
-        if !force
-            && (self.index_manager_ref().iter_indexes().next().is_some()
-                || self
-                    .index_manager_ref()
-                    .iter_unique_indexes()
-                    .next()
-                    .is_some())
+        // A repair after replay, or one that a crash interrupted.
+        let repairing = force || load_refresh_mark(&self.info_store).await?.base;
+        // Stored before the markers go and before `idv` = 2: this pass may lack
+        // the rows only the WAL holds, and a repair may be interrupted.
+        if self.index_manager_ref().iter_indexes().next().is_some()
+            || self
+                .index_manager_ref()
+                .iter_unique_indexes()
+                .next()
+                .is_some()
         {
             self.mark_needs_refresh(|mark| mark.base = true).await?;
         }
@@ -344,7 +346,7 @@ impl TableManager {
                     .await;
                 match built {
                     // The repair after replay must not keep the repository shut.
-                    Err(DbError::UniqueIndexCreationFailed(_, count, _)) if force => {
+                    Err(DbError::UniqueIndexCreationFailed(_, count, _)) if repairing => {
                         self.disable_unique_index(def.name_interned, count).await?;
                         continue;
                     }

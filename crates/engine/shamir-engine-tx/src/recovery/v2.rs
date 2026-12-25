@@ -453,9 +453,7 @@ pub async fn recover_inflight_v2_entries(
         repo.sync_wal().await?;
     }
     // Index changes of commits with no frame go first; replay comes on top.
-    let logged: TFxSet<u64> = entries.iter().map(|e| e.commit_version).collect();
-    let vectors =
-        Box::pin(repo.undo_lost_index_writes(&|version| !logged.contains(&version))).await?;
+    let vectors = Box::pin(repo.undo_unlogged_index_writes(&entries)).await?;
     Box::pin(recover_entries(
         repo,
         permit,
