@@ -25,6 +25,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   and again when it is next opened; a failed sync of a new folder fails the
   operation.
 
+### A write lost in a power cut stays lost
+- Fixed: with the default `buffered` durability, a write that was absent after a
+  power loss could appear again once later writes were made, and a transaction
+  over two tables could come back in part. The table store now receives a commit
+  only after the write-ahead log of that commit is on disk. No fsync is added per
+  commit; the background move into the store waits for the log's own fsync, so
+  it runs a fraction of a second later than before.
+
 ### One form of `tx_id` and `abort_code` in the JavaScript clients
 - Breaking: in every reply of the TypeScript and Node clients `tx_id` of a
   transaction is a `bigint`, also when small, and `abort_code` is a `number`.
