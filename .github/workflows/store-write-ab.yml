@@ -55,4 +55,5 @@ jobs:
           path: |
             ${{ runner.temp }}/write-ab/samples.json
             ${{ runner.temp }}/write-ab/report.md
+            ${{ runner.temp }}/write-ab/throttle.json
           if-no-files-found: ignore
