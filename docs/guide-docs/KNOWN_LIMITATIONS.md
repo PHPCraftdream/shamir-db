@@ -1,6 +1,6 @@
 # Known Limitations
 
-S.H.A.M.I.R. is an alpha-stage database (see the [Project Status](../../README.md#-project-status)
+ShamirDB is an alpha-stage database (see the [Project Status](../../README.md#project-status)
 section in the root README). This document is a single, honest,
 citation-backed list of the architectural limitations known to exist in the
 current codebase. Every bullet cites the source file/line (or the
