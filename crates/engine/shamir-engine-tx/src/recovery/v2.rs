@@ -905,6 +905,11 @@ async fn seed_version_cache_for_entry(
     // watermark stays below it and F6 truncation cannot unlink the WAL
     // segment holding its only copy.
     // A missing MVCC target is a refusal during strict replay.
+    let committed_at_ms = entry
+        .event
+        .as_ref()
+        .map(|event| event.timestamp_ns / 1_000_000)
+        .filter(|ms| *ms > 0);
     let mut first_err: Option<DbError> = None;
     for (table_id, ops) in by_table {
         // DEADLOCK FIX (same class as #589 / `cells` map commit `7a4abf62`,
@@ -959,7 +964,8 @@ async fn seed_version_cache_for_entry(
                     entry.txn_id
                 )))
             } else {
-                mvcc.write_committed_to_history(&ops, v).await
+                mvcc.write_replayed_to_history(&ops, v, committed_at_ms)
+                    .await
             };
 
             if let Err(e) = write_result {

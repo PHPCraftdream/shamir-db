@@ -574,9 +574,11 @@ impl MvccStore {
             // rare on the hot read path.
             match (hist_v, ov_v) {
                 (Some(h), Some(o)) => {
-                    // Seed the cell from history's max (the durable anchor);
-                    // the overlay value, if newer, wins in resolve_read below.
-                    self.seed_version(RecordKey::from_slice(key), h).await;
+                    // The cell names the newest version: seeded with an older
+                    // one it would hide the overlay from the next read.
+                    if h >= o {
+                        self.seed_version(RecordKey::from_slice(key), h).await;
+                    }
                     h.max(o)
                 }
                 (Some(h), None) => {

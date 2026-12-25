@@ -436,6 +436,24 @@ impl MvccStore {
         Ok(())
     }
 
+    /// [`write_committed_to_history`](Self::write_committed_to_history) for a
+    /// commit replayed from the WAL, which knows when it was made.
+    pub async fn write_replayed_to_history(
+        &self,
+        ops: &[KvOp],
+        commit_version: u64,
+        committed_at_ms: Option<u64>,
+    ) -> DbResult<()> {
+        // A stamp of this process, if there is one, stays.
+        let stamped = committed_at_ms
+            .is_some_and(|ts| self.pending_ts.insert_sync(commit_version, ts).is_ok());
+        let written = self.write_committed_to_history(ops, commit_version).await;
+        if stamped {
+            self.pending_ts.remove_sync(&commit_version);
+        }
+        written
+    }
+
     /// cancel-safe: NO — applies a batch of `KvOp` via multi-step sequences
     /// (history transact, version_cache updates). One durable write (history
     /// transact). Cancellation mid-batch leaves some phases applied, others

@@ -63,6 +63,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 - Fixed: a read of the state at a point in time, made right after a
   transaction, could return the state before it, or fail with "no committed
   version" on a new table.
+- Fixed: after a restart, transactions still in the write-ahead log were given
+  the time of the restart, so a read of the state at an earlier time missed
+  them, and history kept by age was kept too long.
+- Fixed, for programs that embed the engine and call its history collection: a
+  repeated read could return the value before the last commit.
 
 ### A new directory survives a power loss
 - On Linux a folder that had just been created (the data directory, a database
