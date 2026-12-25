@@ -82,6 +82,17 @@ pub(super) async fn logged_versions(repo: &RepoInstance) -> Vec<u64> {
 /// Drain what is committed; from here on no WAL fsync completes.
 pub(super) async fn stall(repo: &RepoInstance, dir: &Path) -> Stall {
     drain(repo).await;
+    arm(repo, dir).await
+}
+
+/// [`stall`] with what is committed fsynced but left in the WAL.
+pub(super) async fn stall_undrained(repo: &RepoInstance, dir: &Path) -> Stall {
+    repo.repo_interner().await.unwrap().persist().await.unwrap();
+    repo.core.sync_wal().await.unwrap();
+    arm(repo, dir).await
+}
+
+async fn arm(repo: &RepoInstance, dir: &Path) -> Stall {
     let kept = repo.tx_gate().await.unwrap().last_committed();
     let segments = segments(dir)
         .into_iter()
@@ -96,6 +107,16 @@ pub(super) async fn stall(repo: &RepoInstance, dir: &Path) -> Stall {
 
 /// Needs a commit after `stall`: its fsync is the parked one.
 pub(super) async fn power_cut(repo: RepoInstance, dir: &Path, stall: Stall) -> RepoInstance {
+    power_cut_to(repo, dir, stall, configs()).await
+}
+
+/// [`power_cut`] of a repository whose tables are now `tables`.
+pub(super) async fn power_cut_to(
+    repo: RepoInstance,
+    dir: &Path,
+    stall: Stall,
+    tables: Vec<TableConfig>,
+) -> RepoInstance {
     WalSink::wait_file_sync_paused().await;
     let info = repo.tx_info_store().await.unwrap();
     save_last_committed(&info, stall.kept).await.unwrap();
@@ -111,11 +132,7 @@ pub(super) async fn power_cut(repo: RepoInstance, dir: &Path, stall: Stall) -> R
             None => std::fs::remove_file(&path).unwrap(),
         }
     }
-    reopen(dir).await
-}
-
-async fn reopen(dir: &Path) -> RepoInstance {
-    super::super::truncation_tests::reopen_disk_repo("cut", dir.join("cut"), configs()).await
+    super::super::truncation_tests::reopen_disk_repo("cut", dir.join("cut"), tables).await
 }
 
 pub(super) async fn row(table: &TableManager, fields: &[(&str, &str)]) -> InnerValue {

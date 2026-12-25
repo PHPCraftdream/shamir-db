@@ -639,7 +639,12 @@ impl Drainer {
                     // mark_index_applied, then materialize drops them without
                     // acquiring replaying. Index-only manually staged ops do
                     // not participate in that writer-drain protocol.
-                    let posting_guards = if orphan_tables.contains_key(&table_id) {
+                    // An orphan, or a published commit whose index write failed.
+                    let unguarded = orphan_tables.contains_key(&table_id)
+                        || ops
+                            .iter()
+                            .any(|(version, _)| self.index_unwritten(*version, table_id));
+                    let posting_guards = if unguarded {
                         Some(
                             tbl.begin_write_barrier(
                                 crate::index::write_barrier_flags::SCHEMA_ACTIVATION,

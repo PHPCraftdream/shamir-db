@@ -1,6 +1,7 @@
 use shamir_collections::TFxMap;
 use shamir_collections::THasher;
 use shamir_storage::error::DbError;
+use shamir_storage::types::KvOp;
 #[cfg(any(test, feature = "test-util"))]
 use shamir_storage::types::Store;
 use shamir_tunables::instance_defaults::INTERNER_CHECKPOINT_INTERVAL;
@@ -15,6 +16,7 @@ use crate::meta::recovery_marker::{
     load_last_committed, load_next_tx_id_snapshot, save_last_committed, save_next_tx_id_snapshot,
 };
 use crate::repo::index_undo::index_undo_op;
+use crate::table::TableManager;
 use crate::tx::commit::core::RepoCore;
 use crate::tx::tx_outcome::MaterializationState;
 
@@ -33,6 +35,11 @@ pub const MATERIALIZE_ATTEMPTS: u32 = 3;
 /// the failure is treated as persistent → deferral.
 #[cfg(any(test, feature = "test-util"))]
 pub static FAIL_PHASE_5C_TX_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test-only injection: the undo record of the matching tx cannot be written.
+#[cfg(any(test, feature = "test-util"))]
+pub static FAIL_INDEX_UNDO_TX_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Test-only injection (audit MED multi-table deferral): when
 /// [`FAIL_PHASE_5A_TX_ID`] matches the committing tx AND
@@ -352,6 +359,9 @@ pub(crate) async fn materialize_async_tail(
                     "commit_tx (async) Phase 5c (index) failed for tx {tx_id} \
                      commit_version {commit_version} table {token}: {e}; deferring to recovery"
                 );
+                // Published, so no orphan: the drain writes these postings and
+                // must keep commits out while it does.
+                repo.drainer().mark_index_unwritten(commit_version, token);
                 ok = false;
             }
         }
@@ -583,9 +593,7 @@ pub(crate) async fn promote_vectors(tx: &TxContext, repo: &RepoCore, commit_vers
 }
 
 /// AsyncIndex writes its postings after the version is published, so after the
-/// drain may have truncated its frame: their undo record is written before. A
-/// table whose record fails is left to the drain, which writes postings only
-/// behind a durable WAL.
+/// drain may have truncated its frame: their undo record is written before.
 pub(crate) async fn record_index_undo_ahead(
     tx: &mut TxContext,
     repo: &RepoCore,
@@ -594,17 +602,19 @@ pub(crate) async fn record_index_undo_ahead(
     if !repo.has_persistent_wal() || tx.index_write_set.is_empty() {
         return;
     }
+    let tx_id = tx.tx_id.0;
     let mut by_token: TFxMap<u64, Vec<IndexWriteOp>> = TFxMap::default();
     for (token, op) in &tx.index_write_set {
         by_token.entry(*token).or_default().push(op.clone());
     }
     for (token, ops) in by_token {
-        if let Err(e) = record_table_undo(repo, token, &ops, commit_version).await {
+        if let Err(e) = record_table_undo(repo, token, &ops, tx_id, commit_version).await {
+            // The postings are applied all the same, under the locks still
+            // held: a missing one would let another commit take its value.
             log::warn!(
-                "commit_tx (async) index undo record failed for commit_version \
-                 {commit_version} table {token}: {e}; postings left to the drain"
+                "commit_tx (async) no undo record and no WAL fsync for commit_version \
+                 {commit_version} table {token}: {e}"
             );
-            tx.index_write_set.retain(|(table, _)| *table != token);
             tx.async_prefix_failed = true;
         }
     }
@@ -614,17 +624,64 @@ async fn record_table_undo(
     repo: &RepoCore,
     token: u64,
     ops: &[IndexWriteOp],
+    tx_id: u64,
     commit_version: u64,
 ) -> Result<(), DbError> {
     let Some(tbl) = repo.table_by_token(token).await? else {
         return Ok(());
     };
-    repo.note_index_undo(commit_version, token, tbl.name(), tbl.info_store())
-        .await?;
-    if let Some(record) = index_undo_op(tbl.info_store(), commit_version, ops).await? {
-        tbl.info_store().transact(vec![record]).await?;
+    let record = index_undo_or_synced(repo, &tbl, token, ops, tx_id, commit_version).await?;
+    if let Some(record) = record {
+        if let Err(e) = tbl.info_store().transact(vec![record]).await {
+            log::warn!("index undo record of commit_version {commit_version} not written: {e}");
+            repo.sync_wal().await?;
+        }
     }
     Ok(())
+}
+
+/// The undo record of one table's postings. When it cannot be had the WAL is
+/// synced instead: the postings of a durable commit need none. An error means
+/// that the sync failed.
+async fn index_undo_or_synced(
+    repo: &RepoCore,
+    tbl: &TableManager,
+    token: u64,
+    ops: &[IndexWriteOp],
+    _tx_id: u64,
+    commit_version: u64,
+) -> Result<Option<KvOp>, DbError> {
+    if !repo.has_persistent_wal() {
+        return Ok(None);
+    }
+    match index_undo(repo, tbl, token, ops, _tx_id, commit_version).await {
+        Ok(record) => Ok(record),
+        Err(e) => {
+            log::warn!(
+                "index undo record of commit_version {commit_version} table {token} failed: \
+                 {e}; syncing the WAL instead"
+            );
+            repo.sync_wal().await?;
+            Ok(None)
+        }
+    }
+}
+
+async fn index_undo(
+    repo: &RepoCore,
+    tbl: &TableManager,
+    token: u64,
+    ops: &[IndexWriteOp],
+    _tx_id: u64,
+    commit_version: u64,
+) -> Result<Option<KvOp>, DbError> {
+    #[cfg(any(test, feature = "test-util"))]
+    if _tx_id != 0 && FAIL_INDEX_UNDO_TX_ID.load(std::sync::atomic::Ordering::SeqCst) == _tx_id {
+        return Err(DbError::Internal("injected undo record failure".into()));
+    }
+    repo.note_index_undo(commit_version, token, tbl.name(), tbl.info_store())
+        .await?;
+    index_undo_op(tbl.info_store(), commit_version, ops).await
 }
 
 /// Apply one table's staged index ops (Phase 5c).
@@ -715,10 +772,8 @@ pub(crate) async fn apply_index_batch(
 
         // These postings reach the store before the commit's WAL frame is on
         // disk: record how to take them back (see `repo::index_undo`).
-        let undo = if record_undo && repo.has_persistent_wal() {
-            repo.note_index_undo(commit_version, token, tbl.name(), tbl.info_store())
-                .await?;
-            index_undo_op(tbl.info_store(), commit_version, ops).await?
+        let undo = if record_undo {
+            index_undo_or_synced(repo, &tbl, token, ops, _tx_id, commit_version).await?
         } else {
             None
         };

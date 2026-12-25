@@ -64,6 +64,8 @@ impl Drainer {
             .retain_sync(|(version, _), _| *version > durable);
         self.posting_applied
             .retain_sync(|_, highest| *highest > durable);
+        self.index_unwritten
+            .retain_sync(|(version, _), _| *version > durable);
     }
 
     pub(super) fn clear_index_applied(&self, entry: &WalEntryV2) {
@@ -106,6 +108,15 @@ impl Drainer {
                 .index_applied
                 .insert_sync((entry.commit_version, table), (false, keys));
         }
+    }
+
+    /// Must be called while the commit still holds its locks.
+    pub(crate) fn mark_index_unwritten(&self, version: u64, table: u64) {
+        let _ = self.index_unwritten.insert_sync((version, table), ());
+    }
+
+    pub(super) fn index_unwritten(&self, version: u64, table: u64) -> bool {
+        self.index_unwritten.contains_sync(&(version, table))
     }
 
     pub(crate) fn index_undo_table_named(&self, table: u64) -> bool {

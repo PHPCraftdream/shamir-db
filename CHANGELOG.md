@@ -24,8 +24,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   and a vector search could miss a row or rank a lost one.
 - Fixed: the change journal could serve an event of a lost write, and after a
   second power loss the repository could refuse to open.
-- Creating, renaming, dropping or repairing an index now waits for the
-  write-ahead log to reach the disk first.
+- Creating, renaming, dropping or repairing an index, and renaming a table, now
+  wait for the write-ahead log to reach the disk first. A table rename could
+  store a write the log had not, and leave its unique value taken.
 - Repositories written by an earlier version open as before; damage already in
   them is not repaired (create the index again).
 - Unsupported: opening a repository with a build from before this change after

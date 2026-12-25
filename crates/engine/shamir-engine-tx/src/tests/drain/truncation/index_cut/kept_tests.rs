@@ -1,18 +1,21 @@
 //! Nothing of a durable commit is taken back.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use futures::StreamExt;
 use serial_test::serial;
 use shamir_engine_repo::index_undo::{index_undo_op, settle_index_undo};
+use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_storage::types::{KvOp, Repo, Store};
 use shamir_tx::{CommitVisibility, IndexFamily, IndexWriteOp, IsolationLevel, Provenance};
 use shamir_types::types::value::InnerValue;
+use shamir_wal::WalSink;
 
 use super::harness::*;
 use crate::tx::commit::{AsyncIndexTailHook, TEST_ASYNC_INDEX_TAIL_HOOK};
+use crate::tx::commit_phases::FAIL_INDEX_UNDO_TX_ID;
 
 async fn lose_something(
     repo: crate::repo::RepoInstance,
@@ -32,7 +35,10 @@ async fn entries_of_a_commit_with_a_durable_frame_survive() {
     drop(table);
     let rid = insert(&repo, "t", &value).await;
 
-    let repo = lose_something(repo, dir.path()).await;
+    // Fsynced and not drained: the record is still there at the cut.
+    let stalled = stall_undrained(&repo, dir.path()).await;
+    insert(&repo, "filler", &InnerValue::Str("lost".into())).await;
+    let repo = power_cut(repo, dir.path(), stalled).await;
 
     let table = repo.get_table("t").await.unwrap();
     assert_eq!(owner(&table, "a@x").await, Some(rid));
@@ -85,7 +91,9 @@ async fn a_posting_another_commit_put_first_survives() {
     let (mut late, late_guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     assert!(table.update_tx(rid, &done, Some(&mut late)).await.unwrap());
     update(&repo, rid, &done).await;
+    let version = repo.tx_gate().await.unwrap().last_committed();
     drain_and_truncate(&repo).await;
+    assert!(!logged_versions(&repo).await.contains(&version));
     drop(table);
 
     let stalled = stall(&repo, dir.path()).await;
@@ -194,4 +202,84 @@ async fn undo_stopped_half_way_is_finished_later() {
         settle_index_undo(&store, &|_| true).await.unwrap();
         assert!(store.get(key.clone().into()).await.is_err());
     }
+}
+
+/// The rename's copy holds what a cut may not take from the WAL: whatever
+/// owns the unique value afterwards is a row that can be read.
+#[tokio::test]
+#[serial]
+async fn cut_after_a_rename_leaves_no_value_without_its_row() {
+    let Fixture { dir, repo } = unique_fixture().await;
+    let table = repo.get_table("t").await.unwrap();
+    let value = row(&table, &[("email", "a@x")]).await;
+    drop(table);
+
+    let stalled = stall(&repo, dir.path()).await;
+    insert(&repo, "t", &value).await;
+    WalSink::wait_file_sync_paused().await;
+    let group = repo.wal_group().await.unwrap();
+    let synced = {
+        let rename = repo.rename_table_stores("t", "u");
+        tokio::pin!(rename);
+        tokio::select! {
+            done = &mut rename => {
+                assert!(done.unwrap());
+                false
+            }
+            _ = group.wait_sync_waiters(2) => {
+                WalSink::resume_file_sync();
+                assert!(rename.await.unwrap());
+                true
+            }
+        }
+    };
+    let tables = vec![
+        repo.table_config("u").expect("renamed table"),
+        repo.table_config("filler").expect("filler"),
+    ];
+    // What was fsynced survives the cut.
+    let stalled = if synced {
+        let stalled = stall(&repo, dir.path()).await;
+        insert(&repo, "filler", &InnerValue::Str("lost".into())).await;
+        stalled
+    } else {
+        stalled
+    };
+    drop(group);
+    let repo = power_cut_to(repo, dir.path(), stalled, tables).await;
+
+    let table = repo.get_table("u").await.unwrap();
+    match owner(&table, "a@x").await {
+        Some(rid) => assert!(table.get(rid).await.is_ok(), "value without a row"),
+        None => {
+            let again = row(&table, &[("email", "a@x")]).await;
+            try_insert(&repo, "u", &again).await.expect("value is free");
+        }
+    }
+}
+
+/// Without its record an AsyncIndex posting is written all the same: nothing
+/// else would keep another commit off its value.
+#[tokio::test]
+#[serial]
+async fn a_failed_undo_record_keeps_the_unique_value_taken() {
+    let Fixture { dir: _dir, repo } = unique_fixture().await;
+    let table = repo.get_table("t").await.unwrap();
+    let value = row(&table, &[("email", "a@x")]).await;
+
+    let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+    tx.set_visibility(CommitVisibility::AsyncIndex);
+    table.insert_tx(&value, Some(&mut tx)).await.unwrap();
+    FAIL_INDEX_UNDO_TX_ID.store(tx.tx_id.0, Ordering::SeqCst);
+    let mut outcome = repo.commit_tx(tx).await.unwrap();
+    let tail = outcome.take_background().expect("AsyncIndex tail");
+    tail.join().await;
+    FAIL_INDEX_UNDO_TX_ID.store(0, Ordering::SeqCst);
+    drop(guard);
+
+    let refused = try_insert(&repo, "t", &value).await;
+    assert!(
+        matches!(refused, Err(DbError::DuplicateKey(_))),
+        "{refused:?}"
+    );
 }

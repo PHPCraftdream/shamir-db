@@ -51,3 +51,26 @@ async fn index_drop_waits_for_the_wal_fsync() {
     WalSink::resume_file_sync();
     assert!(dropping.await.unwrap());
 }
+
+/// RENAME drains rows to the history and copies the index entries.
+#[tokio::test]
+#[serial]
+async fn table_rename_waits_for_the_wal_fsync() {
+    let Fixture { dir, repo } = unique_fixture().await;
+    let table = repo.get_table("t").await.unwrap();
+    let value = row(&table, &[("email", "a@x")]).await;
+    drop(table);
+
+    let _stalled = stall(&repo, dir.path()).await;
+    insert(&repo, "t", &value).await;
+    WalSink::wait_file_sync_paused().await;
+    let group = repo.wal_group().await.unwrap();
+    let rename = repo.rename_table_stores("t", "u");
+    tokio::pin!(rename);
+    tokio::select! {
+        done = &mut rename => panic!("renamed before the WAL fsync: {done:?}"),
+        _ = group.wait_sync_waiters(2) => {}
+    }
+    WalSink::resume_file_sync();
+    assert!(rename.await.unwrap());
+}
