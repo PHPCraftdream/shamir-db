@@ -16,6 +16,18 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
 
 ## [Unreleased]
 
+### Replacing a stolen server identity key
+- Added: `shamir-server replace-server-key` (server stopped) for a copy of the
+  server identity key in the wrong hands. Before, only a new data directory got
+  a new key. It stores a new key at once, with no overlap with the old one, and
+  replaces `server_secret`, `lockout_secret` and the ticket key. Passwords,
+  login keys and data stay.
+- Breaking: after it, every client, shell profile and follower refuses the
+  server until it is given the new pin, which the command prints. Failed-login
+  counters and account lockouts start again.
+- The audit-log chain key is not replaced, and backups made earlier still hold
+  the old key.
+
 ### Stop during the start
 - Fixed: a stop (`docker stop`, SIGTERM) that came while the server was starting
   was lost in a container, and the server ran until it was killed. The stop is

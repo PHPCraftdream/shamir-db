@@ -519,7 +519,7 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
   not affected. A rule of that kind added after a seed changes the digest, and
   the seeded follower stops with `seed_wrong_schema` (state `resync_required`);
   it could not be served at all before. Unseeded followers do not compare it.
-- **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment, and are checked before the password is proven (so is a learned one on reconnect). Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. A key that does not match never receives the password proof and does not end the subscription: it is retried with back-off and shown at once in `status_message` (`leader key mismatch: ...`, with the presented key). If the leader's key really changed, confirm the new one out of band, set it in `upstream_pins` and restart the follower. There is no command that rotates the server identity key; a leader gets a new one only with a new data directory ([compromise recovery](client-server-protocol-spec/IMPLEMENTATION_GUIDE.md#53-утёк-ключ-личности-сервера-или-server_meta)). Sources: `crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-sync/src/sync/replication/transport/config/replication_config.rs`.
+- **Upstream identity pinning.** `[replication].upstream_pins` maps a normalized upstream address (so `tcp://`, `tls://` and bare `host:port` identify the same key) to a list of 64-hex SHA256 hashes of the leader Ed25519 public key. Configured pins are the only durable, verified enrollment, and are checked before the password is proven (so is a learned one on reconnect). Without one, the first successful connection in each process is trusted (TOFU), logged at `warn` with a ready-to-paste enrollment line, then enforced for the rest of that process; learned pins are not persisted and must be re-learned after every restart. The leader logs its own identity pin at `info` on boot for out-of-band comparison. A key that does not match never receives the password proof and does not end the subscription: it is retried with back-off and shown at once in `status_message` (`leader key mismatch: ...`, with the presented key). If the leader's key really changed, confirm the new one out of band, set it in `upstream_pins` and restart the follower. A leader's key is replaced only offline, with `replace-server-key` for a stolen key, without an overlap ([compromise recovery](client-server-protocol-spec/IMPLEMENTATION_GUIDE.md#53-утёк-ключ-личности-сервера-или-server_meta)). Sources: `crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs` and `crates/server/shamir-sync/src/sync/replication/transport/config/replication_config.rs`.
 - **Follower secondary indexes are unsupported and fail closed.** An event
   touching a table with any index (hash, unique, sorted, FTS, functional or
   vector) is rejected before any data or version is applied; the typed
@@ -1087,9 +1087,12 @@ read cache.
 - No at-rest encryption (`security/data-protection.md`); the audit log covers
   authentication events and a few administrative operations (such as
   `ALTER REPO`); most DDL and access changes are not in it.
-- No command changes the server identity key or the other server secrets; only
-  a new data directory gets new ones
+- A stolen server identity key is replaced offline with `replace-server-key`
   ([compromise recovery](client-server-protocol-spec/IMPLEMENTATION_GUIDE.md#5-compromise-recovery--detailed-runbooks)).
+  It has no overlap: every client, shell profile and follower needs the new pin.
+  A planned change with an overlap window has no command. `audit_chain_key` is
+  not replaced by any command (only a new data directory gets a new one), and a
+  backup made before the replacement brings the old key back on restore.
 - Keys in memory are not locked (`mlock` is not used); core dumps are disabled
   by the shipped systemd unit only.
 
