@@ -883,7 +883,8 @@ const resp = await Batch.create('tx')
   .execute(client, 'my_app');
 
 resp.transaction.status;   // 'committed'
-resp.transaction.tx_id;    // number | bigint
+resp.transaction.tx_id;    // bigint, also when small
+resp.transaction.abort_code; // number, only for an abort that has a code
 ```
 
 ### Options
