@@ -97,8 +97,6 @@ crates/
 ```
 
 Documentation:
-- **[docs/guide-docs/architecture/LOGIC_FLOW.md](docs/guide-docs/architecture/LOGIC_FLOW.md)** — view from above: how a request travels through the crates
-- **[docs/guide-docs/architecture/ARCHITECTURE.md](docs/guide-docs/architecture/ARCHITECTURE.md)** — DB internals (storage, types, indexes)
 - **[docs/guide-docs/client-server-protocol-spec/](docs/guide-docs/client-server-protocol-spec/README.md)** — wire protocol (auth, session, transports)
 - **[docs/guide-docs/guide/](docs/guide-docs/guide/README.md)** — progressive user and operator guide
 - **[docs/dev-artifacts/roadmap/](docs/dev-artifacts/roadmap/ROADMAP.md)** — production hardening, server plan, feature roadmap
@@ -164,7 +162,6 @@ Issues and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING
 
 - [Documentation index](docs/README.md)
 - [Guided usage documentation](docs/guide-docs/guide/README.md)
-- [Architecture](docs/guide-docs/architecture/ARCHITECTURE.md)
 - [Client/server protocol](docs/guide-docs/client-server-protocol-spec/README.md)
 - [Roadmap](docs/dev-artifacts/roadmap/ROADMAP.md)
 - [Security model and data protection](docs/guide-docs/security/data-protection.md)

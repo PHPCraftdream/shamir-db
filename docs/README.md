@@ -17,8 +17,6 @@ Two top-level categories:
 - [Guided documentation](guide-docs/guide/README.md) — progressive tour from basic queries to operations and interconnection.
 - [OQL reference](guide-docs/reference/OQL.md) — reading and writing data: every filter, expression, batch and transaction form.
 - [DDL reference](guide-docs/reference/DDL.md) — databases, tables, indexes, schema rules, functions and rights.
-- [Architecture](guide-docs/architecture/ARCHITECTURE.md) — storage, execution, transactions, indexes, and security boundaries.
-- [Logic flow](guide-docs/architecture/LOGIC_FLOW.md) — how a request moves through the system.
 - [Protocol specification](guide-docs/client-server-protocol-spec/README.md) — authentication, sessions, subscriptions, and transports.
 - [Security and data protection](guide-docs/security/data-protection.md) — current guarantees and limitations.
 - [Compatibility policy](guide-docs/COMPATIBILITY_POLICY.md) — protocol, storage-format and proposed release policy, separated from observed facts.
@@ -31,7 +29,7 @@ Two top-level categories:
 
 - `guide-docs/guide/` — progressive user and operator guide.
 - `guide-docs/reference/` — OQL and DDL references.
-- `guide-docs/architecture/` — DB internals (storage, types, indexes, transactions).
+- `guide-docs/architecture/` — the seed format (`SEED_FORMAT.md`).
 - `guide-docs/client-server-protocol-spec/` — wire protocol specification.
 - `guide-docs/security/` — security model and data-protection guarantees.
 - `guide-docs/COMPATIBILITY_POLICY.md` and `guide-docs/LIMITS_REFERENCE.md` — compatibility facts/proposals and hard limits.
