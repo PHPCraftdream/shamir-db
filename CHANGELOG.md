@@ -91,6 +91,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com) conventions loo
   which cannot show a missing fsync. What it does not cover is listed in
   `docs/guide-docs/KNOWN_LIMITATIONS.md`.
 
+### Idle write threads
+- Changed: each store that had written kept its own write thread until it was
+  closed, about two per table, so a database with 1000 tables held about 2000
+  threads, almost all asleep. A write thread now ends after 10 s without a write
+  and the next write starts a new one. A store that could not start its thread
+  refused writes until it was reopened; the next write now tries again.
+
 ### Stop during the start
 - Fixed: a stop (`docker stop`, SIGTERM) that came while the server was starting
   was lost in a container, and the server ran until it was killed. The stop is
