@@ -66,14 +66,6 @@ pub async fn index_undo_op(
     version: u64,
     ops: &[IndexWriteOp],
 ) -> DbResult<Option<KvOp>> {
-    // The vector rows of the commit may be on record already.
-    let mut record = match read(store, record_key(version)).await? {
-        Some(bytes) => decode(&bytes)?,
-        None => Record::default(),
-    };
-    if !record.changes.is_empty() {
-        return Ok(None);
-    }
     let mut seen: TFxMap<Bytes, usize> = TFxMap::default();
     let mut changes: Vec<Change> = Vec::with_capacity(ops.len());
     for op in ops {
@@ -86,15 +78,30 @@ pub async fn index_undo_op(
             changes[at].written = written;
             continue;
         }
-        // Always read: a staged posting may be in the store already, put there
-        // by a commit that came after this one was planned.
-        let previous = read(store, RecordKey::from(key.clone())).await?;
         seen.insert(key.clone(), changes.len());
         changes.push(Change {
             key: key.clone(),
             written,
-            previous,
+            previous: None,
         });
+    }
+    // One read for all: a trip to the store per posting doubled the commit
+    // time. Every key is read, since a staged posting may be in the store
+    // already, put there by a commit that came after this one was planned.
+    let mut keys = Vec::with_capacity(changes.len() + 1);
+    keys.push(record_key(version));
+    keys.extend(changes.iter().map(|c| RecordKey::from(c.key.clone())));
+    let mut stored = store.get_many(keys).await?.into_iter();
+    // The vector rows of the commit may be on record already.
+    let mut record = match stored.next().flatten() {
+        Some(bytes) => decode(&bytes)?,
+        None => Record::default(),
+    };
+    if !record.changes.is_empty() {
+        return Ok(None);
+    }
+    for (change, previous) in changes.iter_mut().zip(stored) {
+        change.previous = previous;
     }
     changes.retain(|change| change.written != change.previous);
     if changes.is_empty() {
