@@ -471,7 +471,7 @@ impl Drainer {
                 drop(this);
                 tokio::time::sleep(interval).await;
             }
-            let mut sweep = HistorySweep::default();
+            let mut sweep = HistorySweep::deferred();
             let mut journal = JournalRetention::default();
             // Resolves only when the last foreground clone is gone.
             let Some(mut closed) = live.upgrade().map(|token| token.subscribe()) else {
